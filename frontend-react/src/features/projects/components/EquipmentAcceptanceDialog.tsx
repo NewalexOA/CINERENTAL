@@ -1,9 +1,12 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
+  type ChangeEvent,
   type Dispatch,
+  type KeyboardEvent as ReactKeyboardEvent,
   type SetStateAction,
 } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -29,11 +32,21 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '../../../components/ui/popover';
+import { useBarcodeScanner } from '../../../hooks/useBarcodeScanner';
 import { API_DATE_FORMAT, DATE_FORMAT } from '../../../lib/date-formats';
 import { cn } from '../../../lib/utils';
 import { Booking, BookingStatus } from '../../../services/bookings';
 import { projectsService } from '../../../services/projects';
+import { Equipment } from '../../../types/equipment';
 import { Project, ProjectStatus } from '../../../types/project';
+import { equipmentApi } from '../../scanner/api/equipmentApi';
+import { useScanFeedback } from '../../scanner/hooks/useScanFeedback';
+import { BARCODE_REGEX, SCANNER_CONSTANTS } from '../../scanner/types/scanner.types';
+import {
+  ACCEPTABLE_SCAN_STATUSES,
+  classifyScanMatch,
+  findProjectBookingMatches,
+} from '../utils/acceptanceScan';
 import { comparePrintOrder } from '../utils/bookingOrder';
 import { getPositionStatus, moscowCalendarDay } from '../utils/positionStatus';
 
@@ -41,14 +54,100 @@ interface EquipmentAcceptanceDialogProps {
   project: Project;
 }
 
-/** Statuses the acceptance endpoint accepts (it rejects PENDING/CONFIRMED/CANCELLED). */
-const ACCEPTABLE_STATUSES: BookingStatus[] = [
-  BookingStatus.ACTIVE,
-  BookingStatus.OVERDUE,
-  BookingStatus.COMPLETED,
-];
-
 const UNAVAILABLE_ROW_TITLE = 'Эту бронь нельзя принять в этом статусе';
+
+/** What the preview zone shows after a scan. */
+type ScanPreview =
+  | { kind: 'project'; bookingId: number }
+  | { kind: 'foreign'; equipment: Equipment };
+
+/** `equipmentApi.getByBarcode` rejects with `ApiError`; 404 means "not in system". */
+function isNotFoundError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'status' in error &&
+    (error as { status?: unknown }).status === 404
+  );
+}
+
+function ScanPreviewCard({
+  project,
+  equipment,
+  booking,
+  accepted,
+  reverted,
+}: {
+  project: Project;
+  equipment: Equipment | null;
+  booking: Booking | null;
+  accepted: boolean;
+  reverted: boolean;
+}) {
+  if (equipment) {
+    const category = equipment.category_name ?? equipment.category?.name;
+
+    return (
+      <div
+        data-testid="acceptance-preview-foreign"
+        className="rounded-md border border-amber-500/60 bg-amber-500/10 p-2"
+      >
+        <div className="flex items-center gap-2">
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-xs font-medium">{equipment.name}</div>
+            <div className="truncate text-[10px] text-muted-foreground">
+              <span className="font-mono">{equipment.barcode}</span>
+              {equipment.serial_number && (
+                <span className="ml-2 font-mono">S/N {equipment.serial_number}</span>
+              )}
+              {category && <span className="ml-2">{category}</span>}
+            </div>
+          </div>
+          <Badge variant="warning" className="whitespace-nowrap text-[10px]">
+            Не из этого проекта
+          </Badge>
+        </div>
+      </div>
+    );
+  }
+
+  if (!booking) return null;
+
+  // The card reflects the session mark first; the database status is only the
+  // fallback for a position the scan did not touch.
+  const badge = reverted
+    ? { label: 'На откате', variant: 'warning' as const }
+    : accepted
+      ? { label: 'Будет принято', variant: 'success' as const }
+      : getPositionStatus(project.status, booking.booking_status, booking.actual_return_date);
+
+  return (
+    <div data-testid="acceptance-preview-project" className="rounded-md border bg-card p-2">
+      <div className="flex items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-xs font-medium">
+            {booking.equipment_name || `Позиция #${booking.equipment_id}`}
+          </div>
+          <div className="truncate text-[10px] text-muted-foreground">
+            <span className="font-mono">{booking.barcode}</span>
+            {booking.serial_number && (
+              <span className="ml-2 font-mono">S/N {booking.serial_number}</span>
+            )}
+            {booking.category_name && <span className="ml-2">{booking.category_name}</span>}
+          </div>
+        </div>
+        {booking.quantity > 1 && (
+          <Badge variant="warning" className="whitespace-nowrap text-[10px]">
+            ×{booking.quantity}
+          </Badge>
+        )}
+        <Badge variant={badge.variant} className="whitespace-nowrap text-[10px]">
+          {badge.label}
+        </Badge>
+      </div>
+    </div>
+  );
+}
 
 function AcceptanceDatePanel({
   value,
@@ -107,7 +206,7 @@ function AcceptanceRow({
   onToggle,
 }: AcceptanceRowProps) {
   const isCancelled = booking.booking_status === BookingStatus.CANCELLED;
-  const isAcceptableStatus = ACCEPTABLE_STATUSES.includes(booking.booking_status);
+  const isAcceptableStatus = ACCEPTABLE_SCAN_STATUSES.includes(booking.booking_status);
   const isAcceptedInDb = Boolean(booking.actual_return_date);
   const isBulk = booking.quantity > 1;
   const equipmentName = booking.equipment_name || `Позиция #${booking.equipment_id}`;
@@ -220,7 +319,11 @@ export function EquipmentAcceptanceDialog({ project }: EquipmentAcceptanceDialog
   const [search, setSearch] = useState('');
   const [acceptedIds, setAcceptedIds] = useState<Set<number>>(() => new Set());
   const [revertedIds, setRevertedIds] = useState<Set<number>>(() => new Set());
+  const [preview, setPreview] = useState<ScanPreview | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const scanSeqRef = useRef(0);
+  const lastSearchInputAtRef = useRef(0);
+  const { triggerFeedback, feedbackClass } = useScanFeedback();
 
   const defaultDate = useMemo(
     () => moscowCalendarDay(project.end_date) ?? undefined,
@@ -243,6 +346,172 @@ export function EquipmentAcceptanceDialog({ project }: EquipmentAcceptanceDialog
       ),
     );
   }, [bookings, query]);
+
+  /**
+   * The single scan handler behind both entrances: Enter in the search input
+   * and the global HID hook. A project hit never leaves the list filtered —
+   * the code is consumed and the full list stays visible.
+   */
+  const handleScan = useCallback(
+    async (rawBarcode: string) => {
+      if (!isModalOpen || isSubmitting) return;
+
+      const barcode = rawBarcode.trim();
+      // Both entrances validate here: a manual search term or a malformed code
+      // must never reach the lookup.
+      if (
+        barcode.length < SCANNER_CONSTANTS.MIN_BARCODE_LENGTH ||
+        !BARCODE_REGEX.test(barcode)
+      ) {
+        return;
+      }
+
+      setSearch('');
+
+      // Any newer scan, typing or close invalidates an in-flight lookup.
+      const scanId = ++scanSeqRef.current;
+      const matches = findProjectBookingMatches(bookings, barcode);
+
+      if (matches.length > 1) {
+        // One barcode, several bookings: marking either of them would be a guess.
+        setPreview({ kind: 'project', bookingId: matches[0].id });
+        triggerFeedback('not_found');
+        toast.error('Найдено несколько позиций с этим штрих-кодом');
+        return;
+      }
+
+      const match = matches[0];
+      if (match) {
+        setPreview({ kind: 'project', bookingId: match.id });
+
+        switch (classifyScanMatch(match, acceptedIds, revertedIds)) {
+          case 'unavailable':
+            triggerFeedback('not_found');
+            toast.error('Эту бронь нельзя принять');
+            return;
+          case 'revert-cancel':
+            // Scanning a position queued for revert means "accepted again".
+            setRevertedIds((current) => {
+              const next = new Set(current);
+              next.delete(match.id);
+              return next;
+            });
+            triggerFeedback('success');
+            toast.info('Откат отменён');
+            return;
+          case 'duplicate':
+            triggerFeedback('duplicate');
+            toast.info('Уже принято');
+            return;
+          case 'accept':
+            setAcceptedIds((current) => {
+              const next = new Set(current);
+              next.add(match.id);
+              return next;
+            });
+            setRevertedIds((current) => {
+              if (!current.has(match.id)) return current;
+              const next = new Set(current);
+              next.delete(match.id);
+              return next;
+            });
+            triggerFeedback('success');
+            return;
+        }
+      }
+
+      // Not a project booking: only now ask the system whether it exists at all.
+      try {
+        const equipment = await equipmentApi.getByBarcode(barcode);
+        if (scanId !== scanSeqRef.current) return;
+
+        if (equipment) {
+          setPreview({ kind: 'foreign', equipment });
+          triggerFeedback('not_found');
+          toast.error('Позиция не из этого проекта');
+        } else {
+          setPreview(null);
+          triggerFeedback('not_found');
+          toast.error('Штрих-код не найден');
+        }
+      } catch (error) {
+        if (scanId !== scanSeqRef.current) return;
+
+        setPreview(null);
+        triggerFeedback('not_found');
+        toast.error(
+          isNotFoundError(error)
+            ? 'Штрих-код не найден'
+            : error instanceof Error
+              ? error.message
+              : 'Не удалось проверить штрих-код',
+        );
+      }
+    },
+    [acceptedIds, bookings, isModalOpen, isSubmitting, revertedIds, triggerFeedback],
+  );
+
+  const { start: startScanner, stop: stopScanner } = useBarcodeScanner({
+    onScan: handleScan,
+    autoStart: false,
+    minLength: SCANNER_CONSTANTS.MIN_BARCODE_LENGTH,
+  });
+
+  // The global listener runs only while the modal is open and idle.
+  useEffect(() => {
+    if (!isModalOpen || isSubmitting) {
+      stopScanner();
+      return;
+    }
+    startScanner();
+  }, [isModalOpen, isSubmitting, startScanner, stopScanner]);
+
+  const previewBooking = useMemo(() => {
+    if (preview?.kind !== 'project') return null;
+    return bookings.find((booking) => booking.id === preview.bookingId) ?? null;
+  }, [bookings, preview]);
+
+  // A refetch can drop the previewed booking: never keep a card of a position
+  // that is no longer in the project.
+  useEffect(() => {
+    if (preview?.kind === 'project' && !previewBooking) setPreview(null);
+  }, [preview, previewBooking]);
+
+  const handleSearchChange = (event: ChangeEvent<HTMLInputElement>) => {
+    lastSearchInputAtRef.current = Date.now();
+    setSearch(event.target.value);
+    // Manual typing is search, not scanning: the last scanned card no longer applies.
+    setPreview(null);
+    // A lookup still in flight must not repaint the preview over the typing.
+    scanSeqRef.current += 1;
+  };
+
+  const handleClearSearch = () => {
+    lastSearchInputAtRef.current = 0;
+    setSearch('');
+    setPreview(null);
+    // A lookup still in flight must not repaint the preview after the clear.
+    scanSeqRef.current += 1;
+  };
+
+  const handleSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== 'Enter') return;
+
+    const value = search.trim();
+    if (!value) return;
+
+    // Enter is a scan only when it completes an HID burst, or when the value is
+    // exactly a project barcode the manager typed or pasted on purpose. Any
+    // other Enter belongs to the manual search: the text and the filter stay.
+    const isHidBurst =
+      Date.now() - lastSearchInputAtRef.current <= SCANNER_CONSTANTS.SCANNER_THRESHOLD_MS;
+    const isProjectBarcode = findProjectBookingMatches(bookings, value).length > 0;
+
+    if (!isHidBurst && !isProjectBarcode) return;
+
+    event.preventDefault();
+    void handleScan(value);
+  };
 
   const wasApplicableRef = useRef(canApplyAcceptance);
 
@@ -270,7 +539,9 @@ export function EquipmentAcceptanceDialog({ project }: EquipmentAcceptanceDialog
     setSessionDate(null);
     setAcceptedIds(new Set());
     setRevertedIds(new Set());
+    setPreview(null);
     setSearch('');
+    scanSeqRef.current += 1;
     toast.info('Приёмка недоступна для этого проекта');
   }, [canApplyAcceptance]);
 
@@ -290,11 +561,14 @@ export function EquipmentAcceptanceDialog({ project }: EquipmentAcceptanceDialog
   };
 
   const resetSession = () => {
+    // An in-flight lookup must not repaint the preview after the close.
+    scanSeqRef.current += 1;
     setIsModalOpen(false);
     setIsDateChipOpen(false);
     setSessionDate(null);
     setAcceptedIds(new Set());
     setRevertedIds(new Set());
+    setPreview(null);
     setSearch('');
   };
 
@@ -424,10 +698,12 @@ export function EquipmentAcceptanceDialog({ project }: EquipmentAcceptanceDialog
               <Input
                 aria-label="Поиск позиций"
                 className="h-8 pl-7 pr-7 text-xs"
-                placeholder="Поиск: название, штрихкод, серийный номер, категория"
+                placeholder="Поиск или сканирование: название, штрихкод, S/N, категория"
+                title="Поиск или сканирование: название, штрихкод, S/N, категория"
                 disabled={isSubmitting}
                 value={search}
-                onChange={(event) => setSearch(event.target.value)}
+                onChange={handleSearchChange}
+                onKeyDown={handleSearchKeyDown}
               />
               {search && (
                 <button
@@ -436,7 +712,7 @@ export function EquipmentAcceptanceDialog({ project }: EquipmentAcceptanceDialog
                   data-testid="acceptance-search-clear"
                   disabled={isSubmitting}
                   className="absolute right-2 top-2 text-muted-foreground hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
-                  onClick={() => setSearch('')}
+                  onClick={handleClearSearch}
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -444,8 +720,34 @@ export function EquipmentAcceptanceDialog({ project }: EquipmentAcceptanceDialog
             </div>
           </div>
 
+          {/* Preview zone: the last scanned position, hidden when empty */}
+          {previewBooking ? (
+            <div className="shrink-0" data-testid="acceptance-preview" aria-live="polite">
+              <ScanPreviewCard
+                project={project}
+                equipment={null}
+                booking={previewBooking}
+                accepted={acceptedIds.has(previewBooking.id)}
+                reverted={revertedIds.has(previewBooking.id)}
+              />
+            </div>
+          ) : preview?.kind === 'foreign' ? (
+            <div className="shrink-0" data-testid="acceptance-preview" aria-live="polite">
+              <ScanPreviewCard
+                project={project}
+                equipment={preview.equipment}
+                booking={null}
+                accepted={false}
+                reverted={false}
+              />
+            </div>
+          ) : null}
+
           {/* List zone: all project bookings, previously accepted included */}
-          <div className="flex-1 overflow-auto rounded-md border" data-testid="acceptance-list">
+          <div
+            className={cn('flex-1 overflow-auto rounded-md border', feedbackClass)}
+            data-testid="acceptance-list"
+          >
             {bookings.length === 0 ? (
               <p className="p-6 text-center text-xs text-muted-foreground">
                 В проекте нет позиций

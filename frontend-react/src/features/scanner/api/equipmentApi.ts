@@ -12,12 +12,12 @@ import { EquipmentTimelineEntry, EquipmentBooking } from '../types/scanner.types
 // API Service Functions
 // ============================================================================
 
-const equipmentApi = {
+export const equipmentApi = {
   /**
    * Lookup equipment by barcode
    */
   getByBarcode: async (barcode: string) => {
-    const response = await api.get<Equipment>(`/equipment/barcode/${barcode}`);
+    const response = await api.get<Equipment>(`/equipment/barcode/${encodeURIComponent(barcode)}`);
     return response.data;
   },
 

@@ -1,39 +1,81 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 interface UseBarcodeScannerOptions {
   onScan: (barcode: string) => void;
   minLength?: number;
+  /**
+   * Install the listener immediately on mount. Pass `false` to keep the hook
+   * idle until `start()` is called (e.g. a global listener that must only run
+   * while a modal is open).
+   */
+  autoStart?: boolean;
 }
 
-export function useBarcodeScanner({ onScan, minLength = 3 }: UseBarcodeScannerOptions) {
+export interface BarcodeScannerControls {
+  /** Whether the window keydown listener is installed. */
+  isActive: boolean;
+  /** Start listening for scans. Resets any buffered keys. */
+  start: () => void;
+  /** Stop listening for scans and drop any buffered keys. */
+  stop: () => void;
+}
+
+/**
+ * Global HID barcode listener.
+ *
+ * A HID scanner types the code as a fast burst of key events terminated by
+ * Enter, so the hook buffers printable characters and reports the buffer on
+ * Enter when it is at least `minLength` long. Keystrokes aimed at form
+ * elements are ignored, which keeps manual typing in an input untouched —
+ * a form field that also accepts scans handles its own Enter.
+ */
+export function useBarcodeScanner({
+  onScan,
+  minLength = 3,
+  autoStart = true,
+}: UseBarcodeScannerOptions): BarcodeScannerControls {
+  const [isActive, setIsActive] = useState(autoStart);
   const buffer = useRef<string>('');
   const lastKeyTime = useRef<number>(0);
+  const onScanRef = useRef(onScan);
+
+  // The listener reads the latest callback from a ref, so a state change in
+  // the caller never re-subscribes the window listener in the middle of a scan
+  // (which would drop the buffered characters).
+  useEffect(() => {
+    onScanRef.current = onScan;
+  });
+
+  const start = useCallback(() => {
+    buffer.current = '';
+    lastKeyTime.current = 0;
+    setIsActive(true);
+  }, []);
+
+  const stop = useCallback(() => {
+    buffer.current = '';
+    lastKeyTime.current = 0;
+    setIsActive(false);
+  }, []);
 
   useEffect(() => {
+    if (!isActive) return;
+
     const handleKeyDown = (e: KeyboardEvent) => {
       const currentTime = Date.now();
-      const target = e.target as HTMLElement;
+      const target = e.target as HTMLElement | null;
 
       // Ignore input elements to allow manual typing
-      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) {
+      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) {
         return;
-      }
-
-      // If too much time passed, reset buffer (except if it's Enter, handled below)
-      if (currentTime - lastKeyTime.current > 50 && buffer.current.length > 0) {
-         // This logic is tricky. HID scanners are fast. 
-         // But if a user types fast? 
-         // We usually rely on the buffer accumulating rapidly.
-         // Let's rely on simple timing reset.
-         if (e.key !== 'Enter') {
-             // buffer.current = ''; // Reset on slow typing
-             // Actually, strict timeout reset is good for scanners.
-         }
       }
 
       if (e.key === 'Enter') {
         if (buffer.current.length >= minLength) {
-          onScan(buffer.current);
+          // The Enter belongs to the scan: do not also activate a focused
+          // button (a row toggle or «Подтвердить») with the same key press.
+          e.preventDefault();
+          onScanRef.current(buffer.current);
         }
         buffer.current = '';
         return;
@@ -42,8 +84,8 @@ export function useBarcodeScanner({ onScan, minLength = 3 }: UseBarcodeScannerOp
       // Allow printable characters
       if (e.key.length === 1) {
         if (currentTime - lastKeyTime.current > 100) {
-            // Reset if gap > 100ms (manual typing assumption)
-            buffer.current = ''; 
+          // Reset if gap > 100ms (manual typing assumption)
+          buffer.current = '';
         }
         buffer.current += e.key;
         lastKeyTime.current = currentTime;
@@ -52,5 +94,7 @@ export function useBarcodeScanner({ onScan, minLength = 3 }: UseBarcodeScannerOp
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onScan, minLength]);
+  }, [isActive, minLength]);
+
+  return { isActive, start, stop };
 }

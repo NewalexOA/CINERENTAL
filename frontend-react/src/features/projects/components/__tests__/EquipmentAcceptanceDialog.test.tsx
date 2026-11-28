@@ -1,9 +1,11 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { AxiosError } from 'axios';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from 'sonner';
 
 import { EquipmentAcceptanceDialog } from '../EquipmentAcceptanceDialog';
+import { ApiError } from '../../../../lib/axios';
 import { Booking, BookingStatus, PaymentStatus } from '../../../../services/bookings';
 import { projectsService } from '../../../../services/projects';
 import { Project, ProjectStatus } from '../../../../types/project';
@@ -15,6 +17,38 @@ vi.mock('sonner', () => ({
     info: vi.fn(),
     warning: vi.fn(),
   },
+}));
+
+// The global HID hook: capture the handler the modal registers and drive it
+// from tests exactly like a scanner would.
+const scannerMock = vi.hoisted(() => ({
+  start: vi.fn(),
+  stop: vi.fn(),
+  state: { onScan: null as ((barcode: string) => void | Promise<void>) | null },
+}));
+
+vi.mock('../../../../hooks/useBarcodeScanner', () => ({
+  useBarcodeScanner: (options: { onScan: (barcode: string) => void | Promise<void> }) => {
+    scannerMock.state.onScan = options.onScan;
+    return { isActive: true, start: scannerMock.start, stop: scannerMock.stop };
+  },
+}));
+
+const equipmentApiMock = vi.hoisted(() => ({ getByBarcode: vi.fn() }));
+
+vi.mock('../../../../features/scanner/api/equipmentApi', () => ({
+  equipmentApi: equipmentApiMock,
+}));
+
+const feedbackMock = vi.hoisted(() => ({ triggerFeedback: vi.fn() }));
+
+vi.mock('../../../../features/scanner/hooks/useScanFeedback', () => ({
+  useScanFeedback: () => ({
+    triggerFeedback: feedbackMock.triggerFeedback,
+    setSoundEnabled: vi.fn(),
+    soundEnabled: false,
+    feedbackClass: null,
+  }),
 }));
 
 class ResizeObserverStub {
@@ -91,6 +125,48 @@ const clearMarkButton = (bookingId: number) =>
   within(row(bookingId)).getByRole('button', { name: /^Снять отметку:/ });
 const revertButton = (bookingId: number) =>
   within(row(bookingId)).getByRole('button', { name: /^Отменить приёмку:/ });
+const searchInput = () => screen.getByLabelText('Поиск позиций');
+
+/** Enter in the search input — the first of the two scan entrances. */
+const scan = (barcode: string) => {
+  const input = searchInput();
+  fireEvent.change(input, { target: { value: barcode } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+};
+
+/** The global HID hook — the second entrance, active only while the modal is open. */
+const globalScan = async (barcode: string) => {
+  const onScan = scannerMock.state.onScan;
+  if (!onScan) throw new Error('the global scanner handler is not registered');
+  await act(async () => {
+    await onScan(barcode);
+  });
+};
+
+/** A promise the test resolves by hand, to hold a lookup in flight. */
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+const foreignEquipment = {
+  id: 99,
+  name: 'Чужая камера',
+  barcode: 'FOREIGN-1',
+  serial_number: 'SN-99',
+  category_id: 5,
+  category_name: 'Камеры',
+  status: 'RENTED',
+  replacement_cost: 1000,
+};
+
+const notFoundError = () =>
+  new ApiError('Штрих-код не найден', 404, new AxiosError('Not Found'));
 
 beforeAll(() => {
   globalThis.ResizeObserver = ResizeObserverStub as unknown as typeof ResizeObserver;
@@ -99,6 +175,9 @@ beforeAll(() => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  scannerMock.state.onScan = null;
+  // Default lookup: the barcode exists nowhere unless a test says otherwise.
+  equipmentApiMock.getByBarcode.mockRejectedValue(notFoundError());
 });
 
 afterEach(() => {
@@ -475,5 +554,373 @@ describe('EquipmentAcceptanceDialog', () => {
         reverted_booking_ids: [],
       }),
     );
+  });
+
+  describe('scanning', () => {
+    const twoRows = () =>
+      makeProject({
+        bookings: [
+          makeBooking({ id: 1, equipment_name: 'Камера Sony', barcode: 'BC-1' }),
+          makeBooking({ id: 2, equipment_name: 'Штатив', barcode: 'BC-2' }),
+        ],
+      });
+
+    it('marks a project position on a scanned barcode, clears the search and fills the preview', async () => {
+      renderDialog(twoRows());
+      await openModal();
+
+      scan('bc-1');
+
+      expect(row(1)).toHaveClass('bg-primary/5');
+      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 1');
+      expect(searchInput()).toHaveValue('');
+      // The full list stays visible after a hit.
+      expect(row(1)).toBeInTheDocument();
+      expect(row(2)).toBeInTheDocument();
+
+      const preview = screen.getByTestId('acceptance-preview-project');
+      expect(preview).toHaveTextContent('Камера Sony');
+      expect(preview).toHaveTextContent('BC-1');
+      expect(preview).toHaveTextContent('Камеры');
+      // The card shows the session mark, not the stale database status.
+      expect(within(preview).getByText('Будет принято')).toBeInTheDocument();
+
+      expect(feedbackMock.triggerFeedback).toHaveBeenCalledWith('success');
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(toast.info).not.toHaveBeenCalled();
+      expect(equipmentApiMock.getByBarcode).not.toHaveBeenCalled();
+    });
+
+    it('reports a repeat scan of an accepted row as a duplicate without changing state', async () => {
+      renderDialog(twoRows());
+      await openModal();
+
+      scan('BC-1');
+      scan('BC-1');
+
+      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 1');
+      expect(clearMarkButton(1)).toHaveAttribute('aria-pressed', 'true');
+      expect(toast.info).toHaveBeenCalledWith('Уже принято');
+      expect(feedbackMock.triggerFeedback).toHaveBeenLastCalledWith('duplicate');
+      expect(screen.getByTestId('acceptance-preview-project')).toHaveTextContent('Камера Sony');
+    });
+
+    it('clears the revert mark when a row queued for revert is scanned', async () => {
+      const project = makeProject({
+        bookings: [
+          makeBooking({
+            id: 2,
+            equipment_name: 'Штатив',
+            barcode: 'BC-2',
+            actual_return_date: '2026-05-15T00:00:00Z',
+            booking_status: BookingStatus.COMPLETED,
+          }),
+        ],
+      });
+      renderDialog(project);
+      await openModal();
+
+      fireEvent.click(revertButton(2));
+      expect(screen.getByTestId('acceptance-reverted-count')).toHaveTextContent(
+        'К отмене приёмки: 1',
+      );
+
+      scan('BC-2');
+
+      expect(screen.getByTestId('acceptance-reverted-count')).toHaveTextContent(
+        'К отмене приёмки: 0',
+      );
+      // Back to the non-reverted action, i.e. the row is accepted again.
+      expect(revertButton(2)).toBeInTheDocument();
+      expect(feedbackMock.triggerFeedback).toHaveBeenLastCalledWith('success');
+      expect(toast.info).toHaveBeenCalledWith('Откат отменён');
+      expect(screen.getByTestId('acceptance-preview-project')).toHaveTextContent('Штатив');
+    });
+
+    it('shows a foreign card and marks nothing for a barcode of another project', async () => {
+      equipmentApiMock.getByBarcode.mockResolvedValue(foreignEquipment);
+      renderDialog(twoRows());
+      await openModal();
+
+      scan('FOREIGN-1');
+
+      await waitFor(() =>
+        expect(toast.error).toHaveBeenCalledWith('Позиция не из этого проекта'),
+      );
+      expect(equipmentApiMock.getByBarcode).toHaveBeenCalledWith('FOREIGN-1');
+      expect(feedbackMock.triggerFeedback).toHaveBeenLastCalledWith('not_found');
+
+      const foreign = screen.getByTestId('acceptance-preview-foreign');
+      expect(foreign).toHaveTextContent('Не из этого проекта');
+      expect(foreign).toHaveTextContent('Чужая камера');
+      expect(foreign).toHaveTextContent('SN-99');
+      expect(foreign).toHaveClass('bg-amber-500/10');
+
+      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
+      expect(acceptButton(1)).toHaveAttribute('aria-pressed', 'false');
+    });
+
+    it('clears the preview and reports an unknown barcode', async () => {
+      const project = twoRows();
+      renderDialog(project);
+      await openModal();
+
+      // A project hit first, so the clearing below is observable.
+      scan('BC-1');
+      expect(screen.getByTestId('acceptance-preview')).toBeInTheDocument();
+
+      scan('UNKNOWN-1');
+
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Штрих-код не найден'));
+      expect(screen.queryByTestId('acceptance-preview')).not.toBeInTheDocument();
+      expect(feedbackMock.triggerFeedback).toHaveBeenLastCalledWith('not_found');
+      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 1');
+    });
+
+    it('refuses PENDING, CONFIRMED and CANCELLED bookings with a toast and no mark', async () => {
+      const project = makeProject({
+        bookings: [
+          makeBooking({ id: 1, barcode: 'PEND-1', booking_status: BookingStatus.PENDING }),
+          makeBooking({ id: 2, barcode: 'CONF-1', booking_status: BookingStatus.CONFIRMED }),
+          makeBooking({ id: 3, barcode: 'CANC-1', booking_status: BookingStatus.CANCELLED }),
+        ],
+      });
+      renderDialog(project);
+      await openModal();
+
+      for (const [barcode, bookingId] of [
+        ['PEND-1', 1],
+        ['CONF-1', 2],
+        ['CANC-1', 3],
+      ] as const) {
+        scan(barcode);
+
+        expect(toast.error).toHaveBeenLastCalledWith('Эту бронь нельзя принять');
+        expect(feedbackMock.triggerFeedback).toHaveBeenLastCalledWith('not_found');
+        expect(screen.getByTestId('acceptance-preview-project')).toBeInTheDocument();
+        expect(row(bookingId)).not.toHaveClass('bg-primary/5');
+      }
+
+      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
+      expect(equipmentApiMock.getByBarcode).not.toHaveBeenCalled();
+    });
+
+    it('clears the preview on manual typing and on the clear button', async () => {
+      renderDialog(twoRows());
+      await openModal();
+
+      scan('BC-1');
+      expect(screen.getByTestId('acceptance-preview')).toBeInTheDocument();
+
+      fireEvent.change(searchInput(), { target: { value: 'Штатив' } });
+      expect(screen.queryByTestId('acceptance-preview')).not.toBeInTheDocument();
+
+      scan('BC-1');
+      expect(screen.getByTestId('acceptance-preview')).toBeInTheDocument();
+
+      fireEvent.change(searchInput(), { target: { value: 'BC' } });
+      fireEvent.click(screen.getByTestId('acceptance-search-clear'));
+      expect(screen.queryByTestId('acceptance-preview')).not.toBeInTheDocument();
+    });
+
+    it('marks a row on a global hook scan while the search input is not focused', async () => {
+      renderDialog(twoRows());
+      await openModal();
+
+      expect(scannerMock.state.onScan).not.toBeNull();
+      await globalScan('BC-2');
+
+      expect(row(2)).toHaveClass('bg-primary/5');
+      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 1');
+      expect(searchInput()).toHaveValue('');
+      expect(screen.getByTestId('acceptance-preview-project')).toHaveTextContent('Штатив');
+      expect(feedbackMock.triggerFeedback).toHaveBeenCalledWith('success');
+    });
+
+    it('starts the global hook with the modal, stops it on close and drops the preview', async () => {
+      renderDialog(twoRows());
+
+      expect(scannerMock.start).not.toHaveBeenCalled();
+
+      await openModal();
+      expect(scannerMock.start).toHaveBeenCalled();
+
+      scan('BC-1');
+      expect(screen.getByTestId('acceptance-preview')).toBeInTheDocument();
+
+      const stopCallsBeforeClose = scannerMock.stop.mock.calls.length;
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+
+      await waitFor(() =>
+        expect(screen.queryByTestId('acceptance-list')).not.toBeInTheDocument(),
+      );
+      expect(scannerMock.stop.mock.calls.length).toBeGreaterThan(stopCallsBeforeClose);
+
+      await openModal();
+      expect(screen.queryByTestId('acceptance-preview')).not.toBeInTheDocument();
+    });
+
+    it('ignores a global scan while the modal is closed', async () => {
+      renderDialog(twoRows());
+
+      expect(scannerMock.state.onScan).not.toBeNull();
+      await globalScan('BC-1');
+
+      expect(equipmentApiMock.getByBarcode).not.toHaveBeenCalled();
+      expect(toast.error).not.toHaveBeenCalled();
+
+      await openModal();
+      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
+      expect(screen.queryByTestId('acceptance-preview')).not.toBeInTheDocument();
+    });
+
+    it('looks up a scan in an empty project and marks nothing', async () => {
+      equipmentApiMock.getByBarcode.mockRejectedValueOnce(notFoundError());
+      renderDialog(makeProject({ bookings: [] }));
+      await openModal();
+
+      await globalScan('UNKNOWN-1');
+
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Штрих-код не найден'));
+      expect(equipmentApiMock.getByBarcode).toHaveBeenCalledWith('UNKNOWN-1');
+      expect(screen.queryByTestId('acceptance-preview')).not.toBeInTheDocument();
+
+      // The same path ends in the foreign card when the code exists elsewhere.
+      equipmentApiMock.getByBarcode.mockResolvedValueOnce(foreignEquipment);
+      await globalScan('FOREIGN-1');
+
+      await waitFor(() =>
+        expect(toast.error).toHaveBeenLastCalledWith('Позиция не из этого проекта'),
+      );
+      expect(screen.getByTestId('acceptance-preview-foreign')).toBeInTheDocument();
+      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
+    });
+
+    it('drops a malformed barcode from the global path without a lookup', async () => {
+      renderDialog(twoRows());
+      await openModal();
+
+      await globalScan('AB/CD');
+      await globalScan('WHAT?');
+
+      expect(equipmentApiMock.getByBarcode).not.toHaveBeenCalled();
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
+    });
+
+    it('shows the network error message for a non-404 lookup failure', async () => {
+      equipmentApiMock.getByBarcode.mockRejectedValueOnce(
+        new ApiError('Сервер недоступен', 0, new AxiosError('Network Error')),
+      );
+      renderDialog(twoRows());
+      await openModal();
+
+      await globalScan('BC-9');
+
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Сервер недоступен'));
+      expect(feedbackMock.triggerFeedback).toHaveBeenLastCalledWith('not_found');
+      expect(screen.queryByTestId('acceptance-preview')).not.toBeInTheDocument();
+    });
+
+    it('does not let a slow foreign lookup overwrite a later project scan', async () => {
+      const lookup = deferred<unknown>();
+      equipmentApiMock.getByBarcode.mockReturnValue(lookup.promise);
+      renderDialog(twoRows());
+      await openModal();
+
+      scan('FOREIGN-1');
+      expect(equipmentApiMock.getByBarcode).toHaveBeenCalledWith('FOREIGN-1');
+
+      scan('BC-1');
+      expect(screen.getByTestId('acceptance-preview-project')).toHaveTextContent('Камера Sony');
+
+      await act(async () => {
+        lookup.resolve(foreignEquipment);
+        await Promise.resolve();
+      });
+
+      expect(screen.getByTestId('acceptance-preview-project')).toHaveTextContent('Камера Sony');
+      expect(screen.queryByTestId('acceptance-preview-foreign')).not.toBeInTheDocument();
+    });
+
+    it('keeps the preview cleared when typing while a lookup is in flight', async () => {
+      const lookup = deferred<unknown>();
+      equipmentApiMock.getByBarcode.mockReturnValue(lookup.promise);
+      renderDialog(twoRows());
+      await openModal();
+
+      scan('FOREIGN-1');
+      fireEvent.change(searchInput(), { target: { value: 'Штатив' } });
+      expect(screen.queryByTestId('acceptance-preview')).not.toBeInTheDocument();
+
+      await act(async () => {
+        lookup.resolve(foreignEquipment);
+        await Promise.resolve();
+      });
+
+      expect(screen.queryByTestId('acceptance-preview')).not.toBeInTheDocument();
+      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
+    });
+
+    it('refuses to mark when several project bookings share one barcode', async () => {
+      const project = makeProject({
+        bookings: [
+          makeBooking({ id: 1, equipment_name: 'Камера A', barcode: 'DUP-1' }),
+          makeBooking({ id: 2, equipment_name: 'Камера B', barcode: 'DUP-1' }),
+        ],
+      });
+      renderDialog(project);
+      await openModal();
+
+      scan('DUP-1');
+
+      expect(toast.error).toHaveBeenCalledWith('Найдено несколько позиций с этим штрих-кодом');
+      expect(feedbackMock.triggerFeedback).toHaveBeenLastCalledWith('not_found');
+      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
+      expect(row(1)).not.toHaveClass('bg-primary/5');
+      expect(row(2)).not.toHaveClass('bg-primary/5');
+      // The preview still names the first match so the manager sees the conflict.
+      expect(screen.getByTestId('acceptance-preview-project')).toHaveTextContent('Камера A');
+      expect(equipmentApiMock.getByBarcode).not.toHaveBeenCalled();
+    });
+
+    it('ignores a scan while the acceptance is being submitted', async () => {
+      vi.spyOn(projectsService, 'applyAcceptance').mockReturnValue(
+        new Promise(() => {
+          /* stays pending for the whole test */
+        }),
+      );
+      renderDialog(twoRows());
+      await openModal();
+
+      fireEvent.click(acceptButton(1));
+      fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
+      await screen.findByRole('button', { name: 'Сохранение...' });
+
+      await globalScan('BC-2');
+
+      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 1');
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(screen.queryByTestId('acceptance-preview')).not.toBeInTheDocument();
+    });
+
+    it('does not treat Enter on a manual search term as a scan', async () => {
+      const now = vi.spyOn(Date, 'now');
+      renderDialog(twoRows());
+      await openModal();
+
+      now.mockReturnValue(1_000_000);
+      fireEvent.change(searchInput(), { target: { value: 'Canon' } });
+      // 100 ms since the last keystroke: a human pressing Enter, not a scanner.
+      now.mockReturnValue(1_000_100);
+      fireEvent.keyDown(searchInput(), { key: 'Enter' });
+
+      expect(searchInput()).toHaveValue('Canon');
+      expect(equipmentApiMock.getByBarcode).not.toHaveBeenCalled();
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(screen.queryByTestId('acceptance-preview')).not.toBeInTheDocument();
+      // The list stays filtered by the manual term.
+      expect(screen.queryByTestId('acceptance-row-2')).not.toBeInTheDocument();
+    });
   });
 });
