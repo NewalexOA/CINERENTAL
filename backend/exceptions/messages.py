@@ -13,6 +13,20 @@ class ProjectErrorMessages:
     CLIENT_NOT_FOUND = 'Клиент с ID {} не найден'
     BOOKING_NOT_FOUND = 'Бронирование с ID {} не найдено'
     BOOKING_NOT_IN_PROJECT = 'Бронирование {} не принадлежит проекту {}'
+    INVALID_PROJECT_STATUS_FOR_ACCEPTANCE = (
+        'Приёмка недоступна для проекта с ID {} в статусе {}: '
+        'допустимы только ACTIVE и COMPLETED'
+    )
+    CANCELLED_BOOKING_NOT_ACCEPTABLE = (
+        'Бронирование {} отменено и не может участвовать в приёмке'
+    )
+    BOOKING_STATUS_NOT_ACCEPTABLE = (
+        'Бронирование {} в статусе {} нельзя отметить как принятое'
+    )
+    BOOKING_NOT_AVAILABLE_FOR_REVERT = (
+        'Бронирование {} нельзя вернуть в ACTIVE: '
+        'оборудование занято на период брони'
+    )
 
     # Booking validation errors
     INCOMPLETE_BOOKING_DATA = 'Неполные данные бронирования'

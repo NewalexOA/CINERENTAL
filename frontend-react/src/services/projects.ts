@@ -20,6 +20,13 @@ export interface PaginatedResponse<T> {
   pages: number;
 }
 
+export interface AcceptancePayload {
+  /** Date-only string `YYYY-MM-DD`; the backend normalizes it to Moscow midnight. */
+  acceptance_date: string;
+  accepted_booking_ids: number[];
+  reverted_booking_ids: number[];
+}
+
 export const projectsService = {
   getPaginated: async (params: ProjectSearchParams) => {
     const response = await api.get<PaginatedResponse<Project>>('/projects/paginated', { params });
@@ -48,6 +55,11 @@ export const projectsService = {
 
   delete: async (id: number) => {
     await api.delete(`/projects/${id}`);
+  },
+
+  applyAcceptance: async (id: number, payload: AcceptancePayload) => {
+    const response = await api.post<Project>(`/projects/${id}/acceptance`, payload);
+    return response.data;
   },
 
   updatePaymentStatus: async (id: number, paymentStatus: ProjectPaymentStatus, captchaCode: string) => {

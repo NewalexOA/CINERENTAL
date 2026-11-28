@@ -73,6 +73,7 @@ class Booking(TimestampMixin, SoftDeleteMixin, Base):
         project_id: Reference to project (optional)
         start_date: Rental start date
         end_date: Rental end date
+        actual_return_date: Actual return date recorded at equipment acceptance
         booking_status: Current booking status
         payment_status: Current payment status
         total_amount: Total rental amount
@@ -109,6 +110,9 @@ class Booking(TimestampMixin, SoftDeleteMixin, Base):
         DateTime(timezone=True), nullable=False
     )
     end_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    actual_return_date: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     booking_status: Mapped[BookingStatus] = mapped_column(
         booking_status_enum,
         default=BookingStatus.ACTIVE,

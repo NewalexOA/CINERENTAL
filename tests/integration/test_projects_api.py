@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.models.client import Client
 from backend.models.equipment import Equipment
 from backend.models.project import Project
+from backend.repositories import BookingRepository
 
 
 class TestProjectsAPIGet:
@@ -737,3 +738,138 @@ class TestProjectBookingSortPath:
         )
 
         assert api_sort_path == print_sort_path
+
+
+class TestProjectBookingReturnDate:
+    """Tests for the acceptance date exposed on project bookings."""
+
+    @pytest.mark.asyncio
+    async def test_booking_response_carries_actual_return_date(
+        self,
+        async_client: AsyncClient,
+        db_session: AsyncSession,
+        test_client: Client,
+        test_equipment: Equipment,
+    ) -> None:
+        """A booking projects its acceptance date and follows the column.
+
+        The project page distinguishes accepted, cancelled and rented
+        positions by this field, so a null value would make an accepted
+        position look rented. The value assertions are load-bearing; the
+        key-presence check only documents the serialized shape.
+        """
+        start_date = datetime.now(timezone.utc) + timedelta(days=1)
+        end_date = start_date + timedelta(days=7)
+
+        create_response = await async_client.post(
+            '/api/v1/projects/',
+            json={
+                'name': 'Project for acceptance date',
+                'client_id': test_client.id,
+                'start_date': start_date.isoformat(),
+                'end_date': end_date.isoformat(),
+                'bookings': [
+                    {
+                        'equipment_id': test_equipment.id,
+                        'start_date': start_date.isoformat(),
+                        'end_date': end_date.isoformat(),
+                        'quantity': 1,
+                    }
+                ],
+            },
+        )
+        assert create_response.status_code == 201
+        project_id = create_response.json()['id']
+
+        response = await async_client.get(f'/api/v1/projects/{project_id}')
+        booking = response.json()['bookings'][0]
+        # Documentation only: the key serializes even when the value is null.
+        assert 'actual_return_date' in booking
+        assert booking['actual_return_date'] is None
+
+        return_date = datetime(2026, 5, 17, 9, 0, tzinfo=timezone.utc)
+        booking_repository = BookingRepository(db_session)
+        stored_booking = await booking_repository.get(booking['id'])
+        assert stored_booking is not None
+        stored_booking.actual_return_date = return_date
+        await db_session.commit()
+
+        response = await async_client.get(f'/api/v1/projects/{project_id}')
+        booking = response.json()['bookings'][0]
+        assert booking['actual_return_date'] is not None
+        returned_at = datetime.fromisoformat(booking['actual_return_date'])
+        assert returned_at == return_date
+
+        # Reverting clears the column, and the projection follows it — no
+        # cached response keeps the old date alive.
+        stored_booking.actual_return_date = None
+        await db_session.commit()
+
+        response = await async_client.get(f'/api/v1/projects/{project_id}')
+        booking = response.json()['bookings'][0]
+        assert booking['id'] == stored_booking.id
+        assert booking['actual_return_date'] is None
+
+    @pytest.mark.asyncio
+    async def test_acceptance_date_survives_project_cancellation(
+        self,
+        async_client: AsyncClient,
+        db_session: AsyncSession,
+        test_client: Client,
+        test_equipment: Equipment,
+    ) -> None:
+        """A completed booking of a cancelled project still reports its date.
+
+        Cancelling sets the bookings to COMPLETED and soft-deletes them in the
+        cascade; the position stays visible and keeps the acceptance fact.
+        """
+        start_date = datetime.now(timezone.utc) + timedelta(days=1)
+        end_date = start_date + timedelta(days=7)
+
+        create_response = await async_client.post(
+            '/api/v1/projects/',
+            json={
+                'name': 'Project cancelled after acceptance',
+                'client_id': test_client.id,
+                'start_date': start_date.isoformat(),
+                'end_date': end_date.isoformat(),
+                'bookings': [
+                    {
+                        'equipment_id': test_equipment.id,
+                        'start_date': start_date.isoformat(),
+                        'end_date': end_date.isoformat(),
+                        'quantity': 1,
+                    }
+                ],
+            },
+        )
+        assert create_response.status_code == 201
+        project_id = create_response.json()['id']
+
+        response = await async_client.get(f'/api/v1/projects/{project_id}')
+        booking_id = response.json()['bookings'][0]['id']
+
+        return_date = datetime(2026, 5, 17, 9, 0, tzinfo=timezone.utc)
+        booking_repository = BookingRepository(db_session)
+        stored_booking = await booking_repository.get(booking_id)
+        assert stored_booking is not None
+        stored_booking.actual_return_date = return_date
+        await db_session.commit()
+
+        cancel_response = await async_client.patch(
+            f'/api/v1/projects/{project_id}', json={'status': 'CANCELLED'}
+        )
+        assert cancel_response.status_code == 200
+
+        response = await async_client.get(f'/api/v1/projects/{project_id}')
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload['status'] == 'CANCELLED'
+
+        positions = payload['bookings']
+        assert len(positions) == 1
+        booking = positions[0]
+        assert booking['id'] == booking_id
+        assert booking['booking_status'] == 'COMPLETED'
+        assert booking['actual_return_date'] is not None
+        assert datetime.fromisoformat(booking['actual_return_date']) == return_date
