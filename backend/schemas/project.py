@@ -8,7 +8,7 @@ from datetime import datetime
 from enum import Enum
 from typing import List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 from backend.models import ProjectPaymentStatus, ProjectStatus
 
@@ -333,6 +333,59 @@ class ProjectPaymentStatusUpdate(BaseModel):
         max_length=4,
         pattern=r'^\d{4}$',
     )
+
+    model_config = ConfigDict(
+        from_attributes=True,
+        ser_json_bytes='utf8',
+        validate_default=True,
+    )
+
+
+class ProjectAcceptanceApply(BaseModel):
+    """Request schema for applying equipment acceptance to project bookings.
+
+    Both booking ID groups are applied atomically in a single transaction:
+    ``accepted_booking_ids`` marks bookings as returned, while
+    ``reverted_booking_ids`` cancels a previously applied acceptance.
+    """
+
+    acceptance_date: datetime = Field(
+        ...,
+        title='Acceptance Date',
+        description='Date recorded as actual_return_date for accepted bookings',
+    )
+    accepted_booking_ids: List[int] = Field(
+        default_factory=list,
+        title='Accepted Booking IDs',
+        description='Bookings to mark as accepted (COMPLETED)',
+    )
+    reverted_booking_ids: List[int] = Field(
+        default_factory=list,
+        title='Reverted Booking IDs',
+        description='Bookings whose acceptance should be reverted (ACTIVE)',
+    )
+
+    @field_validator('acceptance_date')
+    @classmethod
+    def _validate_acceptance_date_year(cls, v: datetime) -> datetime:
+        """Reject acceptance dates outside the 2020-2100 DB CHECK range."""
+        _validate_year(v)
+        return v
+
+    @field_validator('reverted_booking_ids')
+    @classmethod
+    def _validate_disjoint_booking_ids(
+        cls, v: List[int], info: ValidationInfo
+    ) -> List[int]:
+        """Reject a booking that appears in both acceptance groups."""
+        accepted_ids = info.data.get('accepted_booking_ids', [])
+        overlap = sorted(set(accepted_ids) & set(v))
+        if overlap:
+            raise ValueError(
+                'accepted_booking_ids and reverted_booking_ids must not '
+                f'overlap, got {overlap}'
+            )
+        return v
 
     model_config = ConfigDict(
         from_attributes=True,

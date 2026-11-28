@@ -13,6 +13,7 @@ from backend.repositories import BookingRepository, ClientRepository, ProjectRep
 from backend.services.booking import BookingService
 from backend.services.project.formatters import FormattersOperations
 from backend.services.project.operations import (
+    AcceptanceOperations,
     BookingOperations,
     CrudOperations,
     QueryOperations,
@@ -36,6 +37,7 @@ class ProjectService:
         self.crud_operations = CrudOperations(db_session)
         self.query_operations = QueryOperations(db_session)
         self.booking_operations = BookingOperations(db_session)
+        self.acceptance_operations = AcceptanceOperations(db_session)
         self.formatters_operations = FormattersOperations(db_session)
 
     async def create_project_with_bookings(
@@ -303,6 +305,35 @@ class ProjectService:
         """
         return await self.booking_operations.remove_booking_from_project(
             project_id, booking_id
+        )
+
+    async def apply_acceptance(
+        self,
+        project_id: int,
+        acceptance_date: datetime,
+        accepted_booking_ids: List[int],
+        reverted_booking_ids: List[int],
+    ) -> Project:
+        """Apply equipment acceptance delta to project bookings atomically.
+
+        Args:
+            project_id: Project ID
+            acceptance_date: Date recorded as actual return date
+            accepted_booking_ids: Bookings to mark as accepted
+            reverted_booking_ids: Bookings whose acceptance to revert
+
+        Returns:
+            Project with bookings loaded
+
+        Raises:
+            NotFoundError: If project (or its equipment) not found
+            ValidationError: If the project status or booking set is invalid
+        """
+        return await self.acceptance_operations.apply_acceptance(
+            project_id=project_id,
+            acceptance_date=acceptance_date,
+            accepted_booking_ids=accepted_booking_ids,
+            reverted_booking_ids=reverted_booking_ids,
         )
 
     async def get_project_bookings(self, project_id: int) -> List[dict]:
