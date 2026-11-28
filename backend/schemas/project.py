@@ -171,6 +171,14 @@ class BookingInProject(BaseModel):
     )
     start_date: datetime
     end_date: datetime
+    actual_return_date: Optional[datetime] = Field(
+        default=None,
+        title='Actual Return Date',
+        description=(
+            'Date the position was accepted back with the equipment; null '
+            'until acceptance or after acceptance is reverted'
+        ),
+    )
     booking_status: str
     payment_status: str
     quantity: int = 1

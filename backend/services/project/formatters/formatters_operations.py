@@ -131,6 +131,10 @@ class FormattersOperations:
             has_end = booking.end_date is not None
             start_iso = booking.start_date.isoformat() if has_start else None
             end_iso = booking.end_date.isoformat() if has_end else None
+            actual_return = getattr(booking, 'actual_return_date', None)
+            actual_return_iso = (
+                actual_return.isoformat() if actual_return is not None else None
+            )
 
             # Get payment status
             payment_status = 'PENDING'
@@ -160,6 +164,7 @@ class FormattersOperations:
                 'id': booking.id,
                 'start_date': start_iso,
                 'end_date': end_iso,
+                'actual_return_date': actual_return_iso,
                 'booking_status': booking_status,
                 'status': booking_status,
                 'equipment': equipment_data,

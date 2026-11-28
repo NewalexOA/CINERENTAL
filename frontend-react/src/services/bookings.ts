@@ -24,6 +24,11 @@ export interface Booking {
   equipment_id: number;
   start_date: string;
   end_date: string;
+  /**
+   * Acceptance date. Present in project responses (`GET /projects/{id}`) and
+   * absent from `GET /api/v1/bookings` (`BookingResponse`), hence optional.
+   */
+  actual_return_date?: string | null;
   quantity: number;
   total_amount: number;
   booking_status: BookingStatus;

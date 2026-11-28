@@ -27,6 +27,7 @@ import { Input } from '../../../components/ui/input';
 import { Label } from '../../../components/ui/label';
 import { AddEquipmentDialog } from '../components/AddEquipmentDialog';
 import { comparePrintOrder } from '../utils/bookingOrder';
+import { getPositionStatus } from '../utils/positionStatus';
 import { Badge } from '../../../components/ui/badge';
 import { ArrowLeft, Trash2, Plus, Calendar as CalendarIcon, User, Printer, Minus, Save, Edit, AlertTriangle } from 'lucide-react';
 import { useState, useEffect, useMemo } from 'react';
@@ -436,17 +437,23 @@ export default function ProjectDetailsPage() {
                 <TableHead className="h-8 py-0">Оборудование</TableHead>
                 <TableHead className="h-8 py-0">Категория</TableHead>
                 <TableHead className="h-8 py-0 w-[240px]">Период</TableHead>
+                <TableHead className="h-8 py-0 w-[170px]">Статус позиции</TableHead>
                 <TableHead className="h-8 py-0 w-[100px] text-center">Кол-во</TableHead>
                 <TableHead className="h-8 py-0 w-[40px]"></TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {sortedBookings.length === 0 ? (
-                <TableRow><TableCell colSpan={5} className="h-24 text-center text-muted-foreground">Нет оборудования</TableCell></TableRow>
+                <TableRow><TableCell colSpan={6} className="h-24 text-center text-muted-foreground">Нет оборудования</TableCell></TableRow>
               ) : sortedBookings.map((booking) => {
                 const isDifferentDates =
                   !isSameMinute(parseISO(booking.start_date), parseISO(project.start_date)) ||
                   !isSameMinute(parseISO(booking.end_date), parseISO(project.end_date));
+                const positionStatus = getPositionStatus(
+                  project.status,
+                  booking.booking_status,
+                  booking.actual_return_date,
+                );
 
                 return (
                   <TableRow key={booking.id} className="h-8">
@@ -470,6 +477,11 @@ export default function ProjectDetailsPage() {
                         setDate={(range) => handleDateUpdate(booking.id, range)}
                         className={`h-7 ${isDifferentDates ? 'text-amber-600 font-medium' : ''}`}
                       />
+                    </TableCell>
+                    <TableCell className="py-1">
+                      <Badge variant={positionStatus.variant} className="whitespace-nowrap">
+                        {positionStatus.label}
+                      </Badge>
                     </TableCell>
                     <TableCell className="py-1 text-center">
                       {!booking.serial_number ? (
