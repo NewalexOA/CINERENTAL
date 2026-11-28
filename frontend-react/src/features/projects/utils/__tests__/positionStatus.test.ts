@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatReturnDate, getPositionStatus } from '../positionStatus';
+import { formatReturnDate, getPositionStatus, moscowCalendarDay } from '../positionStatus';
 import { ProjectStatus } from '../../../../types/project';
 import { BookingStatus } from '../../../../services/bookings';
 
@@ -34,6 +34,36 @@ describe('formatReturnDate', () => {
 
   it('returns null for an unparseable value', () => {
     expect(formatReturnDate('not-a-date')).toBeNull();
+  });
+});
+
+describe('moscowCalendarDay', () => {
+  it('reads a date-only value as that calendar day at local noon', () => {
+    const day = moscowCalendarDay('2026-05-17');
+    expect(day).not.toBeNull();
+    expect(day?.getFullYear()).toBe(2026);
+    expect(day?.getMonth()).toBe(4);
+    expect(day?.getDate()).toBe(17);
+    expect(day?.getHours()).toBe(12);
+  });
+
+  it('reads an instant by its Moscow day', () => {
+    // 21:00 UTC on the 16th is Moscow midnight on the 17th.
+    const day = moscowCalendarDay(RETURNED_AT);
+    expect(day?.getFullYear()).toBe(2026);
+    expect(day?.getMonth()).toBe(4);
+    expect(day?.getDate()).toBe(17);
+    expect(day?.getHours()).toBe(12);
+  });
+
+  it('returns null for an unparseable value', () => {
+    expect(moscowCalendarDay('not-a-date')).toBeNull();
+  });
+
+  it('returns null for empty, null and undefined values', () => {
+    expect(moscowCalendarDay('')).toBeNull();
+    expect(moscowCalendarDay(null)).toBeNull();
+    expect(moscowCalendarDay(undefined)).toBeNull();
   });
 });
 

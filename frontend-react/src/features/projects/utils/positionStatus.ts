@@ -58,6 +58,44 @@ export function formatReturnDate(value: string): string | null {
 }
 
 /**
+ * Moscow calendar day of an acceptance value, as a local `Date` the Calendar
+ * widget can display.
+ *
+ * The acceptance date is a Moscow business-calendar date — the same zone the
+ * badge reads it in — so the widget must not derive the day from the viewer's
+ * zone. A date-only value is already a calendar date; an instant is read by its
+ * Moscow day. The returned `Date` is local noon so DST transitions cannot move
+ * the displayed day.
+ *
+ * Returns null for empty, null and unparseable values.
+ */
+export function moscowCalendarDay(value: string | null | undefined): Date | null {
+  if (!value) return null;
+
+  const parsed = parseISO(value);
+  if (!isValid(parsed)) return null;
+
+  if (DATE_ONLY.test(value)) {
+    const [year, month, day] = value.split('-').map(Number);
+    if (!year || !month || !day) return null;
+    return new Date(year, month - 1, day, 12, 0, 0);
+  }
+
+  const parts = MOSCOW_DATE.formatToParts(parsed).reduce<Record<string, string>>(
+    (acc, part) => {
+      acc[part.type] = part.value;
+      return acc;
+    },
+    {},
+  );
+  const day = Number(parts.day);
+  const month = Number(parts.month);
+  const year = Number(parts.year);
+  if (!day || !month || !year) return null;
+  return new Date(year, month - 1, day, 12, 0, 0);
+}
+
+/**
  * Acceptance status of a position in the project equipment list.
  *
  * The priority is deliberate and ordered:

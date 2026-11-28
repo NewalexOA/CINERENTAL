@@ -26,6 +26,7 @@ import { Textarea } from '../../../components/ui/textarea';
 import { Input } from '../../../components/ui/input';
 import { Label } from '../../../components/ui/label';
 import { AddEquipmentDialog } from '../components/AddEquipmentDialog';
+import { EquipmentAcceptanceDialog } from '../components/EquipmentAcceptanceDialog';
 import { comparePrintOrder } from '../utils/bookingOrder';
 import { getPositionStatus } from '../utils/positionStatus';
 import { Badge } from '../../../components/ui/badge';
@@ -425,9 +426,12 @@ export default function ProjectDetailsPage() {
               {project.bookings?.length || 0}
             </span>
           </h2>
-          <Button size="sm" className="h-6 text-xs" onClick={() => setIsAddEquipmentOpen(true)}>
-            <Plus className="mr-1 h-3 w-3" /> Добавить
-          </Button>
+          <div className="flex items-center gap-2">
+            <EquipmentAcceptanceDialog key={project.id} project={project} />
+            <Button size="sm" className="h-6 text-xs" onClick={() => setIsAddEquipmentOpen(true)}>
+              <Plus className="mr-1 h-3 w-3" /> Добавить
+            </Button>
+          </div>
         </div>
 
         <div className="flex-1 overflow-auto">
