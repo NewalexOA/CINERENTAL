@@ -5,16 +5,25 @@ import {
   useRef,
   useState,
   type ChangeEvent,
-  type Dispatch,
   type KeyboardEvent as ReactKeyboardEvent,
-  type SetStateAction,
 } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { format, startOfDay } from 'date-fns';
+import { format, parseISO, startOfDay } from 'date-fns';
 import { ru } from 'date-fns/locale';
 import { CalendarDays, Check, Search, X } from 'lucide-react';
 import { toast } from 'sonner';
 
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from '../../../components/ui/alert-dialog';
 import { Badge } from '../../../components/ui/badge';
 import { Button } from '../../../components/ui/button';
 import { Calendar } from '../../../components/ui/calendar';
@@ -47,6 +56,14 @@ import {
   classifyScanMatch,
   findProjectBookingMatches,
 } from '../utils/acceptanceScan';
+import {
+  clearDraft,
+  isFreshDraft,
+  isStaleDraft,
+  loadDraft,
+  saveDraft,
+  type AcceptanceDraft,
+} from '../utils/acceptanceDraft';
 import { comparePrintOrder } from '../utils/bookingOrder';
 import { getPositionStatus, moscowCalendarDay } from '../utils/positionStatus';
 
@@ -69,6 +86,25 @@ function isNotFoundError(error: unknown): boolean {
     'status' in error &&
     (error as { status?: unknown }).status === 404
   );
+}
+
+/**
+ * Stable text form of the UI state a draft stores.
+ *
+ * The persistence effect compares it with the last persisted snapshot: an
+ * identical state (a restore, a no-op re-render) must not refresh `updated_at`,
+ * because the TTL is counted from the last real edit.
+ */
+function draftSnapshot(
+  date: Date | null,
+  acceptedIds: Set<number>,
+  revertedIds: Set<number>,
+): string {
+  return JSON.stringify({
+    date: date ? format(date, API_DATE_FORMAT) : null,
+    accepted: Array.from(acceptedIds).sort((a, b) => a - b),
+    reverted: Array.from(revertedIds).sort((a, b) => a - b),
+  });
 }
 
 function ScanPreviewCard({
@@ -313,8 +349,12 @@ export function EquipmentAcceptanceDialog({ project }: EquipmentAcceptanceDialog
   const queryClient = useQueryClient();
 
   const [isDateDialogOpen, setIsDateDialogOpen] = useState(false);
+  const [isStaleDialogOpen, setIsStaleDialogOpen] = useState(false);
+  const [staleDraft, setStaleDraft] = useState<AcceptanceDraft | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isDateChipOpen, setIsDateChipOpen] = useState(false);
+  // The `acceptance_date` of the draft currently restored in the modal.
+  const [restoredDraftDate, setRestoredDraftDate] = useState<string | null>(null);
   const [sessionDate, setSessionDate] = useState<Date | null>(null);
   const [search, setSearch] = useState('');
   const [acceptedIds, setAcceptedIds] = useState<Set<number>>(() => new Set());
@@ -323,6 +363,10 @@ export function EquipmentAcceptanceDialog({ project }: EquipmentAcceptanceDialog
   const [isSubmitting, setIsSubmitting] = useState(false);
   const scanSeqRef = useRef(0);
   const lastSearchInputAtRef = useRef(0);
+  // Last UI state written to the draft; an identical state is not re-written.
+  const draftSnapshotRef = useRef<string | null>(null);
+  // The storage warning is shown once per mounted modal session, not per mark.
+  const draftWarningShownRef = useRef(false);
   const { triggerFeedback, feedbackClass } = useScanFeedback();
 
   const defaultDate = useMemo(
@@ -526,6 +570,40 @@ export function EquipmentAcceptanceDialog({ project }: EquipmentAcceptanceDialog
     setRevertedIds(prune);
   }, [project.bookings]);
 
+  // Every edit of the open session is written to the draft: the date dialog
+  // confirmation, the chip date, toggles, scans and prunes all end in a state
+  // change here. Restores and no-op renders keep the snapshot identical and do
+  // not refresh `updated_at`. Closing the modal never clears the draft.
+  // An untouched session (no marks) leaves no draft at all: the next «Принять»
+  // must ask for the date instead of silently restoring an empty session.
+  useEffect(() => {
+    if (!isModalOpen || !sessionDate) return;
+
+    const snapshot = draftSnapshot(sessionDate, acceptedIds, revertedIds);
+    if (snapshot === draftSnapshotRef.current) return;
+    draftSnapshotRef.current = snapshot;
+
+    if (acceptedIds.size === 0 && revertedIds.size === 0) {
+      clearDraft(project.id);
+      return;
+    }
+
+    const saved = saveDraft(project.id, {
+      acceptance_date: format(sessionDate, API_DATE_FORMAT),
+      accepted_ids: Array.from(acceptedIds),
+      reverted_ids: Array.from(revertedIds),
+    });
+
+    if (!saved) {
+      // A snapshot that was never written must not suppress the next attempt.
+      draftSnapshotRef.current = null;
+      if (!draftWarningShownRef.current) {
+        draftWarningShownRef.current = true;
+        toast.warning('Черновик не сохранился: отметки останутся только в этой вкладке');
+      }
+    }
+  }, [acceptedIds, isModalOpen, project.id, revertedIds, sessionDate]);
+
   // The project may become inapplicable while the modal is open (status flips
   // to DRAFT/CANCELLED): close the session and explain why.
   useEffect(() => {
@@ -536,6 +614,10 @@ export function EquipmentAcceptanceDialog({ project }: EquipmentAcceptanceDialog
     setIsModalOpen(false);
     setIsDateDialogOpen(false);
     setIsDateChipOpen(false);
+    // A project that flipped to DRAFT/CANCELLED must not keep a draft that
+    // would resurrect marks the project can no longer apply.
+    clearDraft(project.id);
+    setRestoredDraftDate(null);
     setSessionDate(null);
     setAcceptedIds(new Set());
     setRevertedIds(new Set());
@@ -543,21 +625,158 @@ export function EquipmentAcceptanceDialog({ project }: EquipmentAcceptanceDialog
     setSearch('');
     scanSeqRef.current += 1;
     toast.info('Приёмка недоступна для этого проекта');
-  }, [canApplyAcceptance]);
+  }, [canApplyAcceptance, project.id]);
 
-  const toggleIn = (
-    setter: Dispatch<SetStateAction<Set<number>>>,
-    bookingId: number,
-  ) => {
-    setter((current) => {
-      const next = new Set(current);
-      if (next.has(bookingId)) {
+  /**
+   * A row toggle marks the row in its own set and removes it from the other.
+   * The submit must never send one booking as both accepted and reverted, and
+   * restored or refetched data can move a row between the sets.
+   */
+  const toggleMark = (bookingId: number, isAcceptedInDb: boolean) => {
+    if (isAcceptedInDb) {
+      setAcceptedIds((current) => {
+        if (!current.has(bookingId)) return current;
+        const next = new Set(current);
         next.delete(bookingId);
-      } else {
-        next.add(bookingId);
-      }
+        return next;
+      });
+      setRevertedIds((current) => {
+        const next = new Set(current);
+        if (next.has(bookingId)) next.delete(bookingId);
+        else next.add(bookingId);
+        return next;
+      });
+      return;
+    }
+
+    setRevertedIds((current) => {
+      if (!current.has(bookingId)) return current;
+      const next = new Set(current);
+      next.delete(bookingId);
       return next;
     });
+    setAcceptedIds((current) => {
+      const next = new Set(current);
+      if (next.has(bookingId)) next.delete(bookingId);
+      else next.add(bookingId);
+      return next;
+    });
+  };
+
+  /**
+   * Reopen a stored draft in the modal. Marks are filtered with the same rules
+   * the rows and the scan use — a draft can never mark a position that is gone
+   * from the project or has no toggle. Restoring is not an edit: `updated_at`
+   * stays as it was.
+   */
+  const restoreDraft = (draft: AcceptanceDraft): boolean => {
+    const date = moscowCalendarDay(draft.acceptance_date);
+    if (!date) {
+      // An unreadable date would open a session that can never be submitted.
+      clearDraft(project.id);
+      setStaleDraft(null);
+      setIsStaleDialogOpen(false);
+      setIsDateDialogOpen(true);
+      return false;
+    }
+
+    const currentBookings = new Map(
+      (project.bookings ?? []).map((booking) => [booking.id, booking]),
+    );
+    const isMarkable = (id: number) => {
+      const booking = currentBookings.get(id);
+      return (
+        booking !== undefined &&
+        ACCEPTABLE_SCAN_STATUSES.includes(booking.booking_status)
+      );
+    };
+    // A draft cannot know what changed in the database since it was written, so
+    // a mark whose side no longer matches is dropped: acceptance of a booking
+    // that now has a return date, a revert of one that lost it, or any mark on
+    // a booking that disappeared or has no toggle. A mark is never flipped to
+    // the opposite side — that would apply an action the manager never chose.
+    const accepted = new Set(
+      draft.accepted_ids.filter(
+        (id) => isMarkable(id) && !currentBookings.get(id)?.actual_return_date,
+      ),
+    );
+    const reverted = new Set(
+      draft.reverted_ids.filter(
+        (id) => isMarkable(id) && Boolean(currentBookings.get(id)?.actual_return_date),
+      ),
+    );
+
+    draftSnapshotRef.current = draftSnapshot(date, accepted, reverted);
+
+    // An in-flight lookup must not repaint the preview over the restored marks.
+    scanSeqRef.current += 1;
+    setSearch('');
+    setPreview(null);
+    setRestoredDraftDate(draft.acceptance_date);
+    setSessionDate(date);
+    setAcceptedIds(accepted);
+    setRevertedIds(reverted);
+    setStaleDraft(null);
+    setIsStaleDialogOpen(false);
+    setIsDateDialogOpen(false);
+    setIsModalOpen(true);
+    return true;
+  };
+
+  /** «Принять»: a fresh draft reopens silently, a stale one asks, no draft asks for the date. */
+  const openSession = () => {
+    const draft = loadDraft(project.id);
+
+    if (!draft) {
+      setIsDateDialogOpen(true);
+      return;
+    }
+
+    // An empty draft is no draft: there is nothing to restore, only a date to pick.
+    if (draft.accepted_ids.length === 0 && draft.reverted_ids.length === 0) {
+      clearDraft(project.id);
+      setIsDateDialogOpen(true);
+      return;
+    }
+
+    if (isFreshDraft(draft)) {
+      // The toast accompanies the silent restore only; an explicit resume needs none.
+      if (restoreDraft(draft)) toast.info('Черновик приёмки восстановлен');
+      return;
+    }
+
+    if (isStaleDraft(draft)) {
+      setStaleDraft(draft);
+      setIsStaleDialogOpen(true);
+      return;
+    }
+
+    setIsDateDialogOpen(true);
+  };
+
+  /** «Начать заново» on a stale draft: drop it and start from the date dialog. */
+  const handleStartOver = () => {
+    clearDraft(project.id);
+    setStaleDraft(null);
+    setIsStaleDialogOpen(false);
+    setIsDateDialogOpen(true);
+  };
+
+  /** Confirmed «Сбросить отметки»: clear the draft and the marks, keep the modal open. */
+  const handleResetMarks = () => {
+    clearDraft(project.id);
+    scanSeqRef.current += 1;
+
+    const emptyAccepted = new Set<number>();
+    const emptyReverted = new Set<number>();
+    // The cleared draft must not be re-created by the persistence effect.
+    draftSnapshotRef.current = draftSnapshot(sessionDate, emptyAccepted, emptyReverted);
+
+    setAcceptedIds(emptyAccepted);
+    setRevertedIds(emptyReverted);
+    setSearch('');
+    setPreview(null);
+    setRestoredDraftDate(null);
   };
 
   const resetSession = () => {
@@ -565,15 +784,23 @@ export function EquipmentAcceptanceDialog({ project }: EquipmentAcceptanceDialog
     scanSeqRef.current += 1;
     setIsModalOpen(false);
     setIsDateChipOpen(false);
+    setIsStaleDialogOpen(false);
+    setStaleDraft(null);
+    setRestoredDraftDate(null);
     setSessionDate(null);
     setAcceptedIds(new Set());
     setRevertedIds(new Set());
     setPreview(null);
     setSearch('');
+    // A new session may write and warn again; the guard must not outlive it.
+    draftSnapshotRef.current = null;
+    draftWarningShownRef.current = false;
   };
 
   const handleDateConfirm = (date: Date) => {
-    // A new session starts from the database state: no draft in story 4.
+    // A new session starts from the database state: the first edit of it is
+    // written to the draft by the persistence effect.
+    setRestoredDraftDate(null);
     setSessionDate(date);
     setAcceptedIds(new Set());
     setRevertedIds(new Set());
@@ -609,6 +836,12 @@ export function EquipmentAcceptanceDialog({ project }: EquipmentAcceptanceDialog
         accepted_booking_ids: Array.from(acceptedIds),
         reverted_booking_ids: Array.from(revertedIds),
       });
+      // The marks are now facts in the database: drop the draft before the
+      // refetch, so a failed refetch cannot leave a draft for applied marks.
+      if (!clearDraft(project.id) && !draftWarningShownRef.current) {
+        draftWarningShownRef.current = true;
+        toast.warning('Не удалось удалить черновик');
+      }
       queryClient.setQueryData(['project', project.id], updated);
       await queryClient.invalidateQueries({ queryKey: ['project', project.id] });
       toast.success('Приёмка применена');
@@ -630,7 +863,7 @@ export function EquipmentAcceptanceDialog({ project }: EquipmentAcceptanceDialog
         size="sm"
         className="h-6 text-xs"
         data-testid="acceptance-open"
-        onClick={() => setIsDateDialogOpen(true)}
+        onClick={openSession}
       >
         <Check className="mr-1 h-3 w-3" /> Принять
       </Button>
@@ -652,6 +885,43 @@ export function EquipmentAcceptanceDialog({ project }: EquipmentAcceptanceDialog
         </DialogContent>
       </Dialog>
 
+      {/* A stale draft: the manager chooses to resume it or to start over. */}
+      <Dialog
+        open={isStaleDialogOpen}
+        onOpenChange={(open) => {
+          setIsStaleDialogOpen(open);
+          if (!open) setStaleDraft(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-[360px]" data-testid="acceptance-stale-dialog">
+          <DialogHeader>
+            <DialogTitle>Незавершённая приёмка</DialogTitle>
+            {staleDraft && (
+              <DialogDescription>
+                {`Черновик приёмки от ${format(parseISO(staleDraft.acceptance_date), DATE_FORMAT)}: к приёмке ${staleDraft.accepted_ids.length}, к отмене приёмки ${staleDraft.reverted_ids.length}`}
+              </DialogDescription>
+            )}
+          </DialogHeader>
+          <p className="text-xs text-muted-foreground">
+            Черновик хранится в этом браузере 24 часа
+          </p>
+          <DialogFooter className="gap-2">
+            <Button variant="outline" className="h-8 text-xs" onClick={handleStartOver}>
+              Начать заново
+            </Button>
+            <Button
+              className="h-8 text-xs"
+              disabled={!staleDraft}
+              onClick={() => {
+                if (staleDraft) restoreDraft(staleDraft);
+              }}
+            >
+              Восстановить
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Dialog
         open={isModalOpen}
         onOpenChange={(open) => {
@@ -664,6 +934,14 @@ export function EquipmentAcceptanceDialog({ project }: EquipmentAcceptanceDialog
             <DialogDescription>
               Отметьте позиции, которые клиент вернул, и подтвердите приёмку.
             </DialogDescription>
+            {restoredDraftDate && (
+              <p
+                className="text-[10px] text-muted-foreground"
+                data-testid="acceptance-draft-indicator"
+              >
+                Черновик от {format(parseISO(restoredDraftDate), DATE_FORMAT)}
+              </p>
+            )}
           </DialogHeader>
 
           {/* Header zone: session date chip + search */}
@@ -692,6 +970,36 @@ export function EquipmentAcceptanceDialog({ project }: EquipmentAcceptanceDialog
                 />
               </PopoverContent>
             </Popover>
+
+            <AlertDialog>
+              <AlertDialogTrigger asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-8 shrink-0 text-xs"
+                  data-testid="acceptance-reset"
+                  disabled={
+                    isSubmitting || (acceptedIds.size === 0 && revertedIds.size === 0)
+                  }
+                >
+                  Сбросить отметки
+                </Button>
+              </AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Сбросить отметки?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    {`К приёмке: ${acceptedIds.size}, к отмене приёмки: ${revertedIds.size}. Черновик будет удалён, дата приёмки сохранится.`}
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel className="h-8 text-xs">Отмена</AlertDialogCancel>
+                  <AlertDialogAction className="h-8 text-xs" onClick={handleResetMarks}>
+                    Сбросить
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
 
             <div className="relative flex-1">
               <Search className="absolute left-2 top-2.5 h-3 w-3 text-muted-foreground" />
@@ -767,11 +1075,7 @@ export function EquipmentAcceptanceDialog({ project }: EquipmentAcceptanceDialog
                     reverted={revertedIds.has(booking.id)}
                     disabled={isSubmitting}
                     onToggle={(bookingId) => {
-                      const isAcceptedInDb = Boolean(booking.actual_return_date);
-                      toggleIn(
-                        isAcceptedInDb ? setRevertedIds : setAcceptedIds,
-                        bookingId,
-                      );
+                      toggleMark(bookingId, Boolean(booking.actual_return_date));
                     }}
                   />
                 ))}
@@ -782,17 +1086,22 @@ export function EquipmentAcceptanceDialog({ project }: EquipmentAcceptanceDialog
           {/* Footer zone: summary + submit */}
           <DialogFooter className="shrink-0 items-center gap-2 sm:justify-between">
             <div className="text-xs text-muted-foreground">
-              <span data-testid="acceptance-accepted-count">
-                К приёмке: {acceptedIds.size}
-              </span>
-              <span className="mx-2">·</span>
-              <span data-testid="acceptance-reverted-count">
-                К отмене приёмки: {revertedIds.size}
-              </span>
+              <div>
+                <span data-testid="acceptance-accepted-count">
+                  К приёмке: {acceptedIds.size}
+                </span>
+                <span className="mx-2">·</span>
+                <span data-testid="acceptance-reverted-count">
+                  К отмене приёмки: {revertedIds.size}
+                </span>
+              </div>
+              <div className="mt-1 text-[10px]">
+                Черновик хранится в этом браузере 24 часа
+              </div>
             </div>
             <Button
               className="h-8 text-xs"
-              disabled={isSubmitting}
+              disabled={isSubmitting || !sessionDate}
               onClick={() => void handleSubmit()}
             >
               {isSubmitting ? 'Сохранение...' : 'Подтвердить'}

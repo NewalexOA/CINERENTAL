@@ -1,9 +1,7 @@
 import { format, isValid, parseISO } from 'date-fns';
 import { ProjectStatus } from '../../../types/project';
 import { BookingStatus } from '../../../services/bookings';
-import { DATE_FORMAT } from '../../../lib/date-formats';
-
-const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+import { DATE_FORMAT, DATE_ONLY_RE } from '../../../lib/date-formats';
 
 // The backend normalizes acceptance dates to Moscow (backend/core/timezone_utils.py)
 // and serializes timestamptz as UTC, so the calendar day must be read in Moscow
@@ -41,7 +39,7 @@ export function formatReturnDate(value: string): string | null {
   const parsed = parseISO(value);
   if (!isValid(parsed)) return null;
 
-  if (DATE_ONLY.test(value)) {
+  if (DATE_ONLY_RE.test(value)) {
     return format(parsed, DATE_FORMAT);
   }
 
@@ -75,7 +73,7 @@ export function moscowCalendarDay(value: string | null | undefined): Date | null
   const parsed = parseISO(value);
   if (!isValid(parsed)) return null;
 
-  if (DATE_ONLY.test(value)) {
+  if (DATE_ONLY_RE.test(value)) {
     const [year, month, day] = value.split('-').map(Number);
     if (!year || !month || !day) return null;
     return new Date(year, month - 1, day, 12, 0, 0);

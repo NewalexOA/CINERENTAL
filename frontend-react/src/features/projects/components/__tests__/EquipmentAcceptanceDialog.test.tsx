@@ -9,6 +9,7 @@ import { ApiError } from '../../../../lib/axios';
 import { Booking, BookingStatus, PaymentStatus } from '../../../../services/bookings';
 import { projectsService } from '../../../../services/projects';
 import { Project, ProjectStatus } from '../../../../types/project';
+import { draftKey, type AcceptanceDraft } from '../../utils/acceptanceDraft';
 
 vi.mock('sonner', () => ({
   toast: {
@@ -118,6 +119,32 @@ async function openModal() {
   await screen.findByTestId('acceptance-list');
 }
 
+/** Reopen within the TTL: the fresh draft opens the modal without the date dialog. */
+async function reopenModal() {
+  fireEvent.click(screen.getByTestId('acceptance-open'));
+  await screen.findByTestId('acceptance-list');
+}
+
+function seedDraft(
+  projectId: number,
+  overrides: Partial<AcceptanceDraft> = {},
+): AcceptanceDraft {
+  const draft: AcceptanceDraft = {
+    acceptance_date: '2026-05-16',
+    accepted_ids: [],
+    reverted_ids: [],
+    updated_at: new Date().toISOString(),
+    ...overrides,
+  };
+  localStorage.setItem(draftKey(projectId), JSON.stringify(draft));
+  return draft;
+}
+
+function storedDraft(projectId = 10): AcceptanceDraft | null {
+  const raw = localStorage.getItem(draftKey(projectId));
+  return raw ? (JSON.parse(raw) as AcceptanceDraft) : null;
+}
+
 const row = (bookingId: number) => screen.getByTestId(`acceptance-row-${bookingId}`);
 const acceptButton = (bookingId: number) =>
   within(row(bookingId)).getByRole('button', { name: /^Принять:/ });
@@ -175,6 +202,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  localStorage.clear();
   scannerMock.state.onScan = null;
   // Default lookup: the barcode exists nowhere unless a test says otherwise.
   equipmentApiMock.getByBarcode.mockRejectedValue(notFoundError());
@@ -398,7 +426,7 @@ describe('EquipmentAcceptanceDialog', () => {
     );
   });
 
-  it('clears marks and search when the modal is closed and reopened', async () => {
+  it('restores marks but not search when the modal is closed and reopened within the TTL', async () => {
     const project = makeProject({
       bookings: [
         makeBooking({ id: 1, equipment_name: 'Камера Sony' }),
@@ -418,11 +446,13 @@ describe('EquipmentAcceptanceDialog', () => {
       expect(screen.queryByTestId('acceptance-list')).not.toBeInTheDocument(),
     );
 
-    await openModal();
+    await reopenModal();
 
-    expect(row(1)).toBeInTheDocument();
-    expect(acceptButton(1)).toBeInTheDocument();
+    // The draft is the same UI snapshot: marks and date come back, search does not.
+    expect(clearMarkButton(1)).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('acceptance-date-chip')).toHaveTextContent('17.05.2026');
     expect(screen.getByLabelText('Поиск позиций')).toHaveValue('');
+    expect(row(2)).toBeInTheDocument();
   });
 
   it('shows the empty-project message when the project has no bookings', async () => {
@@ -756,7 +786,7 @@ describe('EquipmentAcceptanceDialog', () => {
       );
       expect(scannerMock.stop.mock.calls.length).toBeGreaterThan(stopCallsBeforeClose);
 
-      await openModal();
+      await reopenModal();
       expect(screen.queryByTestId('acceptance-preview')).not.toBeInTheDocument();
     });
 
@@ -921,6 +951,491 @@ describe('EquipmentAcceptanceDialog', () => {
       expect(screen.queryByTestId('acceptance-preview')).not.toBeInTheDocument();
       // The list stays filtered by the manual term.
       expect(screen.queryByTestId('acceptance-row-2')).not.toBeInTheDocument();
+    });
+  });
+
+  describe('drafts', () => {
+    it('opens the modal directly with the marks and date of a fresh draft', async () => {
+      const project = makeProject({
+        bookings: [makeBooking({ id: 1 }), makeBooking({ id: 2 })],
+      });
+      seedDraft(10, { acceptance_date: '2026-05-16', accepted_ids: [1] });
+      renderDialog(project);
+
+      fireEvent.click(screen.getByTestId('acceptance-open'));
+
+      await screen.findByTestId('acceptance-list');
+      expect(screen.queryByRole('heading', { name: 'Дата приёмки' })).not.toBeInTheDocument();
+      expect(screen.getByTestId('acceptance-date-chip')).toHaveTextContent('16.05.2026');
+      expect(clearMarkButton(1)).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 1');
+      expect(acceptButton(2)).toHaveAttribute('aria-pressed', 'false');
+      expect(toast.info).toHaveBeenCalledWith('Черновик приёмки восстановлен');
+      expect(screen.getByTestId('acceptance-draft-indicator')).toHaveTextContent(
+        'Черновик от 16.05.2026',
+      );
+    });
+
+    it('offers to restore a stale draft with its date and counts, without refreshing updated_at', async () => {
+      const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
+      const updatedAt = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
+      const seeded = seedDraft(10, {
+        acceptance_date: '2026-05-16',
+        accepted_ids: [1],
+        updated_at: updatedAt,
+      });
+      renderDialog(project);
+
+      fireEvent.click(screen.getByTestId('acceptance-open'));
+
+      await screen.findByText('Незавершённая приёмка');
+      expect(
+        screen.getByText('Черновик приёмки от 16.05.2026: к приёмке 1, к отмене приёмки 0'),
+      ).toBeInTheDocument();
+      expect(screen.getByText('Черновик хранится в этом браузере 24 часа')).toBeInTheDocument();
+      expect(screen.queryByTestId('acceptance-list')).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Восстановить' }));
+
+      await screen.findByTestId('acceptance-list');
+      expect(clearMarkButton(1)).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getByTestId('acceptance-date-chip')).toHaveTextContent('16.05.2026');
+      // An explicit restore needs no toast, and it is not an edit: the draft
+      // keeps its own timestamp.
+      expect(toast.info).not.toHaveBeenCalledWith('Черновик приёмки восстановлен');
+      expect(storedDraft()).toEqual(seeded);
+    });
+
+    it('starts over from a stale draft: deletes it and opens the date dialog', async () => {
+      const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
+      seedDraft(10, {
+        accepted_ids: [1],
+        updated_at: new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString(),
+      });
+      renderDialog(project);
+
+      fireEvent.click(screen.getByTestId('acceptance-open'));
+      await screen.findByText('Незавершённая приёмка');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Начать заново' }));
+
+      await screen.findByRole('heading', { name: 'Дата приёмки' });
+      expect(localStorage.getItem(draftKey(10))).toBeNull();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Продолжить' }));
+
+      await screen.findByTestId('acceptance-list');
+      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
+      expect(acceptButton(1)).toHaveAttribute('aria-pressed', 'false');
+    });
+
+    it('persists every toggle and the chip date change', async () => {
+      const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
+      renderDialog(project);
+      await openModal();
+
+      // An untouched session writes nothing: the next «Принять» asks for the date.
+      expect(storedDraft()).toBeNull();
+
+      fireEvent.click(acceptButton(1));
+
+      expect(storedDraft()).toMatchObject({
+        acceptance_date: '2026-05-17',
+        accepted_ids: [1],
+        reverted_ids: [],
+      });
+
+      fireEvent.click(screen.getByTestId('acceptance-date-chip'));
+      const popover = await screen.findByTestId('acceptance-date-chip-popover');
+      fireEvent.click(within(popover).getByText('20'));
+      fireEvent.click(within(popover).getByRole('button', { name: 'Готово' }));
+
+      expect(storedDraft()).toMatchObject({
+        acceptance_date: '2026-05-20',
+        accepted_ids: [1],
+        reverted_ids: [],
+      });
+    });
+
+    it('persists a scan-driven mark in the draft', async () => {
+      const project = makeProject({
+        bookings: [makeBooking({ id: 1, barcode: 'BC-1' })],
+      });
+      renderDialog(project);
+      await openModal();
+
+      scan('BC-1');
+
+      expect(clearMarkButton(1)).toHaveAttribute('aria-pressed', 'true');
+      expect(storedDraft()).toMatchObject({ accepted_ids: [1], reverted_ids: [] });
+    });
+
+    it('drops draft ids that are no longer bookings of the project', async () => {
+      const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
+      const seeded = seedDraft(10, { accepted_ids: [1, 999] });
+      renderDialog(project);
+
+      fireEvent.click(screen.getByTestId('acceptance-open'));
+      await screen.findByTestId('acceptance-list');
+
+      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 1');
+      expect(screen.queryByTestId('acceptance-row-999')).not.toBeInTheDocument();
+      expect(storedDraft()?.updated_at).toBe(seeded.updated_at);
+    });
+
+    it('drops restored marks whose booking has no toggle', async () => {
+      const project = makeProject({
+        bookings: [
+          makeBooking({ id: 1, booking_status: BookingStatus.PENDING }),
+          makeBooking({ id: 2, booking_status: BookingStatus.CANCELLED }),
+        ],
+      });
+      seedDraft(10, { accepted_ids: [1], reverted_ids: [2] });
+      renderDialog(project);
+
+      fireEvent.click(screen.getByTestId('acceptance-open'));
+      await screen.findByTestId('acceptance-list');
+
+      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
+      expect(screen.getByTestId('acceptance-reverted-count')).toHaveTextContent(
+        'К отмене приёмки: 0',
+      );
+      expect(row(1)).not.toHaveClass('bg-primary/5');
+      expect(within(row(1)).queryByRole('button')).not.toBeInTheDocument();
+      expect(within(row(2)).queryByRole('button')).not.toBeInTheDocument();
+    });
+
+    it('drops a restored accepted mark whose booking now has actual_return_date', async () => {
+      const project = makeProject({
+        bookings: [
+          makeBooking({
+            id: 2,
+            actual_return_date: '2026-05-15T00:00:00Z',
+            booking_status: BookingStatus.COMPLETED,
+          }),
+        ],
+      });
+      const applySpy = vi
+        .spyOn(projectsService, 'applyAcceptance')
+        .mockResolvedValue(project);
+      seedDraft(10, { acceptance_date: '2026-05-16', accepted_ids: [2] });
+      renderDialog(project);
+
+      fireEvent.click(screen.getByTestId('acceptance-open'));
+      await screen.findByTestId('acceptance-list');
+
+      // The mark is dropped, not flipped into a revert the manager never chose.
+      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
+      expect(screen.getByTestId('acceptance-reverted-count')).toHaveTextContent(
+        'К отмене приёмки: 0',
+      );
+      expect(revertButton(2)).toHaveAttribute('aria-pressed', 'false');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
+
+      await waitFor(() =>
+        expect(toast.info).toHaveBeenCalledWith('Отметьте хотя бы одну позицию'),
+      );
+      expect(applySpy).not.toHaveBeenCalled();
+    });
+
+    it('drops a restored revert mark whose booking lost actual_return_date', async () => {
+      const project = makeProject({
+        bookings: [makeBooking({ id: 1 })],
+      });
+      const applySpy = vi
+        .spyOn(projectsService, 'applyAcceptance')
+        .mockResolvedValue(project);
+      seedDraft(10, { acceptance_date: '2026-05-16', reverted_ids: [1] });
+      renderDialog(project);
+
+      fireEvent.click(screen.getByTestId('acceptance-open'));
+      await screen.findByTestId('acceptance-list');
+
+      // The revert mark is dropped, not flipped into an acceptance.
+      expect(screen.getByTestId('acceptance-reverted-count')).toHaveTextContent(
+        'К отмене приёмки: 0',
+      );
+      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
+      expect(acceptButton(1)).toHaveAttribute('aria-pressed', 'false');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
+
+      await waitFor(() =>
+        expect(toast.info).toHaveBeenCalledWith('Отметьте хотя бы одну позицию'),
+      );
+      expect(applySpy).not.toHaveBeenCalled();
+    });
+
+    it('round-trips a revert mark through the draft and submits it', async () => {
+      const project = makeProject({
+        bookings: [
+          makeBooking({
+            id: 2,
+            actual_return_date: '2026-05-15T00:00:00Z',
+            booking_status: BookingStatus.COMPLETED,
+          }),
+        ],
+      });
+      const applySpy = vi
+        .spyOn(projectsService, 'applyAcceptance')
+        .mockResolvedValue(project);
+      renderDialog(project);
+      await openModal();
+
+      fireEvent.click(revertButton(2));
+
+      expect(storedDraft()).toMatchObject({ accepted_ids: [], reverted_ids: [2] });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+      await waitFor(() =>
+        expect(screen.queryByTestId('acceptance-list')).not.toBeInTheDocument(),
+      );
+
+      await reopenModal();
+
+      expect(screen.getByTestId('acceptance-reverted-count')).toHaveTextContent(
+        'К отмене приёмки: 1',
+      );
+      expect(clearMarkButton(2)).toHaveAttribute('aria-pressed', 'true');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
+
+      await waitFor(() =>
+        expect(applySpy).toHaveBeenCalledWith(project.id, {
+          acceptance_date: '2026-05-17',
+          accepted_booking_ids: [],
+          reverted_booking_ids: [2],
+        }),
+      );
+    });
+
+    it('removes the draft when the project becomes inapplicable while the modal is open', async () => {
+      const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
+      const { rerender, queryClient } = renderDialog(project);
+      await openModal();
+
+      fireEvent.click(acceptButton(1));
+      expect(storedDraft()).not.toBeNull();
+
+      rerender(
+        <QueryClientProvider client={queryClient}>
+          <EquipmentAcceptanceDialog
+            project={{ ...project, status: ProjectStatus.CANCELLED }}
+          />
+        </QueryClientProvider>,
+      );
+
+      await waitFor(() => expect(localStorage.getItem(draftKey(10))).toBeNull());
+      expect(screen.queryByTestId('acceptance-list')).not.toBeInTheDocument();
+    });
+
+    it('opens the date dialog when the restored draft date cannot be read', async () => {
+      const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
+      // Passes the shape check but has no Moscow calendar day (year 0).
+      seedDraft(10, { acceptance_date: '0000-01-01', accepted_ids: [1] });
+      renderDialog(project);
+
+      fireEvent.click(screen.getByTestId('acceptance-open'));
+
+      await screen.findByRole('heading', { name: 'Дата приёмки' });
+      expect(screen.queryByTestId('acceptance-list')).not.toBeInTheDocument();
+      expect(localStorage.getItem(draftKey(10))).toBeNull();
+    });
+
+    it('treats an empty draft as no draft and opens the date dialog', async () => {
+      const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
+      seedDraft(10, {});
+      renderDialog(project);
+
+      fireEvent.click(screen.getByTestId('acceptance-open'));
+
+      await screen.findByRole('heading', { name: 'Дата приёмки' });
+      expect(localStorage.getItem(draftKey(10))).toBeNull();
+    });
+
+    it('opens the date dialog for a corrupted draft and removes it', async () => {
+      const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
+      localStorage.setItem(draftKey(10), '{not json');
+      renderDialog(project);
+
+      fireEvent.click(screen.getByTestId('acceptance-open'));
+
+      await screen.findByRole('heading', { name: 'Дата приёмки' });
+      expect(localStorage.getItem(draftKey(10))).toBeNull();
+    });
+
+    it('keeps independent drafts for different projects', async () => {
+      seedDraft(10, { accepted_ids: [1] });
+      const otherProject = makeProject({
+        id: 11,
+        bookings: [makeBooking({ id: 1 })],
+      });
+      renderDialog(otherProject);
+
+      fireEvent.click(screen.getByTestId('acceptance-open'));
+
+      await screen.findByRole('heading', { name: 'Дата приёмки' });
+      expect(storedDraft(10)?.accepted_ids).toEqual([1]);
+      expect(storedDraft(11)).toBeNull();
+    });
+
+    it('refreshes updated_at on a real edit but not on a restore', async () => {
+      const project = makeProject({
+        bookings: [makeBooking({ id: 1 }), makeBooking({ id: 2 })],
+      });
+      const seeded = seedDraft(10, {
+        accepted_ids: [1],
+        updated_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+      });
+      renderDialog(project);
+
+      fireEvent.click(screen.getByTestId('acceptance-open'));
+      await screen.findByTestId('acceptance-list');
+
+      expect(storedDraft()?.updated_at).toBe(seeded.updated_at);
+
+      fireEvent.click(acceptButton(2));
+
+      expect(Date.parse(storedDraft()?.updated_at ?? '')).toBeGreaterThan(
+        Date.parse(seeded.updated_at),
+      );
+      expect(storedDraft()?.accepted_ids).toEqual([1, 2]);
+    });
+
+    it('clears the draft and the marks on a confirmed reset, keeping the modal open', async () => {
+      const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
+      seedDraft(10, { accepted_ids: [1] });
+      renderDialog(project);
+
+      fireEvent.click(screen.getByTestId('acceptance-open'));
+      await screen.findByTestId('acceptance-list');
+      expect(storedDraft()).not.toBeNull();
+      expect(screen.getByTestId('acceptance-draft-indicator')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId('acceptance-reset'));
+
+      await screen.findByText('Сбросить отметки?');
+      expect(
+        screen.getByText(
+          'К приёмке: 1, к отмене приёмки: 0. Черновик будет удалён, дата приёмки сохранится.',
+        ),
+      ).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Сбросить' }));
+
+      await waitFor(() => expect(localStorage.getItem(draftKey(10))).toBeNull());
+      expect(screen.getByTestId('acceptance-list')).toBeInTheDocument();
+      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
+      expect(acceptButton(1)).toHaveAttribute('aria-pressed', 'false');
+      // The session date survives the reset; only the marks and the draft go.
+      expect(screen.getByTestId('acceptance-date-chip')).toHaveTextContent('16.05.2026');
+      expect(screen.queryByTestId('acceptance-draft-indicator')).not.toBeInTheDocument();
+    });
+
+    it('keeps marks and the draft when the reset is cancelled', async () => {
+      const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
+      renderDialog(project);
+      await openModal();
+
+      fireEvent.click(acceptButton(1));
+      fireEvent.click(screen.getByTestId('acceptance-reset'));
+      await screen.findByText('Сбросить отметки?');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Отмена' }));
+
+      await waitFor(() =>
+        expect(screen.queryByText('Сбросить отметки?')).not.toBeInTheDocument(),
+      );
+      expect(clearMarkButton(1)).toHaveAttribute('aria-pressed', 'true');
+      expect(storedDraft()?.accepted_ids).toEqual([1]);
+    });
+
+    it('clears the search filter on reset and shows the filtered-out rows', async () => {
+      const project = makeProject({
+        bookings: [
+          makeBooking({ id: 1, equipment_name: 'Камера Sony' }),
+          makeBooking({ id: 2, equipment_name: 'Штатив' }),
+        ],
+      });
+      renderDialog(project);
+      await openModal();
+
+      fireEvent.click(acceptButton(1));
+      fireEvent.change(searchInput(), { target: { value: 'Штатив' } });
+      expect(screen.queryByTestId('acceptance-row-1')).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId('acceptance-reset'));
+      await screen.findByText('Сбросить отметки?');
+      fireEvent.click(screen.getByRole('button', { name: 'Сбросить' }));
+
+      await waitFor(() => expect(localStorage.getItem(draftKey(10))).toBeNull());
+      expect(searchInput()).toHaveValue('');
+      expect(row(1)).toBeInTheDocument();
+      expect(row(2)).toBeInTheDocument();
+    });
+
+    it('removes the draft on a successful submit and keeps it when the submit fails', async () => {
+      const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
+      const applySpy = vi
+        .spyOn(projectsService, 'applyAcceptance')
+        .mockRejectedValueOnce(new Error('Сервер недоступен'))
+        .mockResolvedValueOnce(project);
+      renderDialog(project);
+      await openModal();
+
+      fireEvent.click(acceptButton(1));
+      fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
+
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Сервер недоступен'));
+      expect(storedDraft()?.accepted_ids).toEqual([1]);
+
+      const submit = screen.getByRole('button', { name: 'Подтвердить' });
+      await waitFor(() => expect(submit).toBeEnabled());
+      fireEvent.click(submit);
+
+      await waitFor(() => expect(localStorage.getItem(draftKey(10))).toBeNull());
+      await waitFor(() =>
+        expect(screen.queryByTestId('acceptance-list')).not.toBeInTheDocument(),
+      );
+      expect(applySpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('warns once per session when the draft cannot be stored, and again after reopening', async () => {
+      const project = makeProject({
+        bookings: [makeBooking({ id: 1 }), makeBooking({ id: 2 })],
+      });
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+        throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+      });
+      renderDialog(project);
+
+      await openModal();
+
+      // An untouched session writes nothing, so it cannot warn.
+      expect(toast.warning).not.toHaveBeenCalled();
+
+      fireEvent.click(acceptButton(1));
+
+      expect(toast.warning).toHaveBeenCalledTimes(1);
+      expect(toast.warning).toHaveBeenCalledWith(
+        'Черновик не сохранился: отметки останутся только в этой вкладке',
+      );
+
+      fireEvent.click(acceptButton(2));
+
+      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 2');
+      expect(toast.warning).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+      await waitFor(() =>
+        expect(screen.queryByTestId('acceptance-list')).not.toBeInTheDocument(),
+      );
+
+      await openModal();
+      fireEvent.click(acceptButton(1));
+
+      expect(toast.warning).toHaveBeenCalledTimes(2);
     });
   });
 });
