@@ -269,3 +269,6 @@ node_modules/
 /frontend-react/node_modules/*
 frontend-react/.claude/
 frontend-react/.claude/*
+
+# Codex local secrets overlay (literal API keys, never commit)
+.codex/config.local.toml
