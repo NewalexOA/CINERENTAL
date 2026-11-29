@@ -1948,13 +1948,14 @@ describe('EquipmentAcceptancePanel', () => {
     );
   });
 
-  it('does not report the scanner as stopped before it has started', async () => {
-    scannerMock.state.isActive = false;
-    renderPanel(makeProject({ bookings: [makeBooking({ id: 1 })] }));
+  it('uses the shared scan bar without the Enter keycap or scanner status chip', async () => {
+    const { container } = renderPanel(makeProject({ bookings: [makeBooking({ id: 1 })] }));
     await openPanel();
 
-    const status = screen.getByTestId('acceptance-scanner-status');
-    expect(status).toHaveTextContent('Сканер запускается…');
-    expect(status).not.toHaveTextContent('Сканер остановлен');
+    expect(container.querySelector('kbd')).toBeNull();
+    expect(screen.queryByText('Сканер готов')).not.toBeInTheDocument();
+    expect(screen.queryByText('Сканер запускается…')).not.toBeInTheDocument();
+    expect(screen.queryByText('Сканер остановлен')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('acceptance-scanner-status')).not.toBeInTheDocument();
   });
 });
