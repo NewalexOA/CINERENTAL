@@ -202,11 +202,11 @@ function storedDraft(projectId = 10): AcceptanceDraft | null {
 
 const row = (bookingId: number) => screen.getByTestId(`acceptance-row-${bookingId}`);
 const acceptButton = (bookingId: number) =>
-  within(row(bookingId)).getByRole('button', { name: /^Отметить к приёмке:/ });
+  within(row(bookingId)).getByRole('button', { name: /^Принять:/ });
 const clearMarkButton = (bookingId: number) =>
-  within(row(bookingId)).getByRole('button', { name: /^Снять отметку:/ });
+  within(row(bookingId)).getByRole('button', { name: /^Отменить отметку/ });
 const revertButton = (bookingId: number) =>
-  within(row(bookingId)).getByRole('button', { name: /^Отметить к откату:/ });
+  within(row(bookingId)).getByRole('button', { name: /^Откатить:/ });
 const searchInput = () =>
   screen.getByLabelText('Сканирование и поиск позиций: Enter отмечает найденную позицию');
 /** The only button that writes to the database, in either layout. */
@@ -364,9 +364,13 @@ describe('EquipmentAcceptancePanel', () => {
     renderPanel(project);
     await openPanel();
 
-    for (const header of ['Позиция', 'Состояние', 'В этой сессии', 'Действие']) {
+    for (const header of ['Позиция', 'Состояние', 'Действие']) {
       expect(screen.getByRole('columnheader', { name: header })).toBeInTheDocument();
     }
+    expect(
+      screen.queryByRole('columnheader', { name: 'В этой сессии' }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId('acceptance-session-1')).not.toBeInTheDocument();
 
     expect(within(row(1)).getByText('Оборудование 1')).toBeInTheDocument();
     expect(within(row(1)).getByText('BC-1')).toBeInTheDocument();
@@ -374,8 +378,8 @@ describe('EquipmentAcceptancePanel', () => {
     expect(within(row(1)).getByText('Камеры')).toBeInTheDocument();
     expect(within(row(1)).getByText('3 шт.')).toBeInTheDocument();
     expect(within(row(1)).getByText('В аренде')).toBeInTheDocument();
-    // An untouched position has nothing to apply in this session.
-    expect(within(row(1)).getByText('—')).toBeInTheDocument();
+    // The action button is the only place that reports the session state.
+    expect(acceptButton(1)).toHaveTextContent('Принять');
   });
 
   it('marks an active row as accepted and submits accepted_booking_ids', async () => {
@@ -410,6 +414,80 @@ describe('EquipmentAcceptancePanel', () => {
     await waitFor(() => expect(onDone).toHaveBeenCalled());
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['project', project.id] });
     expect(toast.success).toHaveBeenCalled();
+  });
+
+  it('names the action by database state and shows the session mark in the button', async () => {
+    const project = makeProject({
+      bookings: [
+        makeBooking({ id: 1, equipment_name: 'Камера Sony' }),
+        makeBooking({
+          id: 2,
+          equipment_name: 'Штатив',
+          actual_return_date: '2026-05-15T00:00:00Z',
+          booking_status: BookingStatus.COMPLETED,
+        }),
+      ],
+    });
+    renderPanel(project);
+    await openPanel();
+
+    expect(acceptButton(1)).toHaveTextContent('Принять');
+    expect(acceptButton(1)).toHaveAttribute('aria-label', 'Принять: Камера Sony');
+    expect(revertButton(2)).toHaveTextContent('Откатить');
+    expect(revertButton(2)).toHaveAttribute('aria-label', 'Откатить: Штатив');
+
+    fireEvent.click(acceptButton(1));
+    expect(clearMarkButton(1)).toHaveTextContent('Будет принято');
+    expect(clearMarkButton(1)).toHaveAttribute(
+      'aria-label',
+      'Отменить отметку о приёмке: Камера Sony',
+    );
+    expect(clearMarkButton(1)).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(revertButton(2));
+    expect(clearMarkButton(2)).toHaveTextContent('На откате');
+    expect(clearMarkButton(2)).toHaveAttribute(
+      'aria-label',
+      'Отменить отметку об откате: Штатив',
+    );
+    expect(clearMarkButton(2)).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('swaps the session label for «Отменить» on hover and restores it on leave', async () => {
+    const project = makeProject({
+      bookings: [makeBooking({ id: 1, equipment_name: 'Камера Sony' })],
+    });
+    renderPanel(project);
+    await openPanel();
+
+    fireEvent.click(acceptButton(1));
+    const button = clearMarkButton(1);
+    expect(button).toHaveTextContent('Будет принято');
+
+    fireEvent.mouseEnter(button);
+    expect(button).toHaveTextContent('Отменить');
+    expect(button).not.toHaveTextContent('Будет принято');
+
+    fireEvent.mouseLeave(button);
+    expect(button).toHaveTextContent('Будет принято');
+  });
+
+  it('also reveals «Отменить» from the CSS focus-visible contract', async () => {
+    const project = makeProject({
+      bookings: [makeBooking({ id: 1, equipment_name: 'Камера Sony' })],
+    });
+    renderPanel(project);
+    await openPanel();
+
+    fireEvent.click(acceptButton(1));
+    const button = clearMarkButton(1);
+    const resting = within(button).getByText('Будет принято');
+    const cancel = within(button).getByText('Отменить');
+
+    expect(resting).toHaveClass('group-focus-visible:hidden');
+    expect(resting).toHaveClass('group-hover:hidden');
+    expect(cancel).toHaveClass('group-focus-visible:inline');
+    expect(cancel).toHaveClass('group-hover:inline');
   });
 
   it('marks an accepted row for revert and submits reverted_booking_ids', async () => {
@@ -501,7 +579,7 @@ describe('EquipmentAcceptancePanel', () => {
     );
     // A failed submit keeps the selection intact so the manager can retry.
     const markedButton = clearMarkButton(1);
-    expect(markedButton).toHaveTextContent('Снять отметку');
+    expect(markedButton).toHaveTextContent('Будет принято');
     expect(markedButton).toHaveAttribute('aria-pressed', 'true');
     expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*1$/);
     expect(screen.getByTestId('acceptance-list')).toBeInTheDocument();
@@ -1781,7 +1859,8 @@ describe('EquipmentAcceptancePanel', () => {
       renderPanel(project);
       await openPanel();
 
-      // The right column and the session column are gone in the narrow layout.
+      // The right column is gone in the narrow layout; the session column is
+      // gone in both — the action button carries the state.
       expect(screen.queryByTestId('acceptance-summary')).not.toBeInTheDocument();
       expect(screen.getByTestId('acceptance-action-bar')).toBeInTheDocument();
       expect(
@@ -1793,7 +1872,7 @@ describe('EquipmentAcceptancePanel', () => {
 
       fireEvent.click(acceptButton(1));
 
-      // The mark badge moves into the second line of the position cell.
+      // The mark moves into the button text itself.
       expect(within(row(1)).getByText('Будет принято')).toBeInTheDocument();
       expect(screen.getByTestId('acceptance-narrow-outcome')).toHaveTextContent(
         '1 позиция получит дату возврата 17.05.2026',
@@ -1892,7 +1971,9 @@ describe('EquipmentAcceptancePanel', () => {
       renderPanel(makeProject({ bookings: [makeBooking({ id: 1 })] }));
       await openPanel();
 
-      expect(screen.getByRole('columnheader', { name: 'В этой сессии' })).toBeInTheDocument();
+      expect(
+        screen.queryByRole('columnheader', { name: 'В этой сессии' }),
+      ).not.toBeInTheDocument();
       expect(screen.getByTestId('acceptance-summary')).toBeInTheDocument();
       expect(screen.queryByTestId('acceptance-action-bar')).not.toBeInTheDocument();
       expect(screen.queryByTestId('acceptance-narrow-outcome')).not.toBeInTheDocument();
@@ -1908,7 +1989,9 @@ describe('EquipmentAcceptancePanel', () => {
 
       setWideLayout(true);
 
-      expect(screen.getByRole('columnheader', { name: 'В этой сессии' })).toBeInTheDocument();
+      expect(
+        screen.queryByRole('columnheader', { name: 'В этой сессии' }),
+      ).not.toBeInTheDocument();
       expect(screen.getByTestId('acceptance-summary')).toBeInTheDocument();
       expect(screen.queryByTestId('acceptance-action-bar')).not.toBeInTheDocument();
     });

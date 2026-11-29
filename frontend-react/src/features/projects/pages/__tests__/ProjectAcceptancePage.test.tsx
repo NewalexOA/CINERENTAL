@@ -141,7 +141,7 @@ describe('ProjectAcceptancePage — header', () => {
 
     fireEvent.click(
       within(screen.getByTestId('acceptance-row-1')).getByRole('button', {
-        name: /^Отметить к приёмке:/,
+        name: /^Принять:/,
       }),
     );
 
@@ -176,7 +176,7 @@ describe('ProjectAcceptancePage — header', () => {
 
     fireEvent.click(
       within(screen.getByTestId('acceptance-row-2')).getByRole('button', {
-        name: /^Отметить к откату:/,
+        name: /^Откатить:/,
       }),
     );
 
@@ -204,12 +204,12 @@ describe('ProjectAcceptancePage — header', () => {
     await screen.findByTestId('acceptance-page-progress');
     fireEvent.click(
       within(screen.getByTestId('acceptance-row-1')).getByRole('button', {
-        name: /^Отметить к приёмке:/,
+        name: /^Принять:/,
       }),
     );
     fireEvent.click(
       within(screen.getByTestId('acceptance-row-2')).getByRole('button', {
-        name: /^Отметить к откату:/,
+        name: /^Откатить:/,
       }),
     );
 

@@ -369,13 +369,6 @@ function useIsWideLayout(): boolean {
   return isWide;
 }
 
-/** The darker side of the status pill: what the session will change. */
-function sessionBadge(accepted: boolean, reverted: boolean) {
-  if (reverted) return { label: 'На откате', variant: 'info' as const };
-  if (accepted) return { label: 'Будет принято', variant: 'success' as const };
-  return null;
-}
-
 interface AcceptanceScanBarProps {
   value: string;
   inputRef: RefObject<HTMLInputElement>;
@@ -1065,7 +1058,6 @@ interface AcceptanceRowProps {
   accepted: boolean;
   reverted: boolean;
   disabled: boolean;
-  showSessionColumn: boolean;
   onToggle: (bookingId: number) => void;
 }
 
@@ -1075,7 +1067,6 @@ function AcceptanceRow({
   accepted,
   reverted,
   disabled,
-  showSessionColumn,
   onToggle,
 }: AcceptanceRowProps) {
   const isCancelled = booking.booking_status === BookingStatus.CANCELLED;
@@ -1088,9 +1079,14 @@ function AcceptanceRow({
     booking.booking_status,
     booking.actual_return_date,
   );
+  // CSS reveals «Отменить» on hover/focus; the state mirrors it so jsdom tests
+  // can observe the swap. Touch devices without hover keep the session label.
+  const canHover =
+    typeof window.matchMedia !== 'function' || window.matchMedia('(hover: hover)').matches;
+  const [hovered, setHovered] = useState(false);
 
-  // The database state and the session mark are separate columns: the row tint
-  // reports only what this session will change.
+  // The database state and the session mark are separate: only the button
+  // reports what this session will change.
   const mark: 'accept' | 'revert' | null = isAcceptedInDb
     ? reverted
       ? 'revert'
@@ -1099,23 +1095,28 @@ function AcceptanceRow({
       ? 'accept'
       : null;
 
-  const badge = sessionBadge(accepted, reverted);
   const unavailableTitle =
     !isCancelled && !isAcceptableStatus ? UNAVAILABLE_ROW_TITLE : undefined;
 
-  let action: { label: string; ariaLabel: string } | null = null;
-  if (isAcceptableStatus) {
-    if (mark) {
-      action = { label: 'Снять отметку', ariaLabel: `Снять отметку: ${equipmentName}` };
-    } else if (isAcceptedInDb) {
-      action = { label: 'Отметить к откату', ariaLabel: `Отметить к откату: ${equipmentName}` };
-    } else {
-      action = {
-        label: 'Отметить к приёмке',
-        ariaLabel: `Отметить к приёмке: ${equipmentName}`,
-      };
-    }
+  let restingLabel = '';
+  let cancelLabel = '';
+  let ariaLabel = '';
+  if (isAcceptableStatus && mark === 'accept') {
+    restingLabel = 'Будет принято';
+    cancelLabel = 'Отменить';
+    ariaLabel = `Отменить отметку о приёмке: ${equipmentName}`;
+  } else if (isAcceptableStatus && mark === 'revert') {
+    restingLabel = 'На откате';
+    cancelLabel = 'Отменить';
+    ariaLabel = `Отменить отметку об откате: ${equipmentName}`;
+  } else if (isAcceptableStatus && isAcceptedInDb) {
+    restingLabel = 'Откатить';
+    ariaLabel = `Откатить: ${equipmentName}`;
+  } else if (isAcceptableStatus) {
+    restingLabel = 'Принять';
+    ariaLabel = `Принять: ${equipmentName}`;
   }
+  const action = restingLabel ? { restingLabel, cancelLabel, ariaLabel } : null;
 
   const stripeClass =
     mark === 'accept'
@@ -1179,11 +1180,6 @@ function AcceptanceRow({
               </>
             )}
           </span>
-          {!showSessionColumn && badge && (
-            <Badge variant={badge.variant} className="shrink-0 text-[10px]">
-              {badge.label}
-            </Badge>
-          )}
         </div>
       </TableCell>
       <TableCell className="py-1">
@@ -1191,29 +1187,51 @@ function AcceptanceRow({
           {status.label}
         </Badge>
       </TableCell>
-      {showSessionColumn && (
-        <TableCell className="py-1" data-testid={`acceptance-session-${booking.id}`}>
-          {badge ? (
-            <Badge variant={badge.variant} className="whitespace-nowrap text-[10px]">
-              {badge.label}
-            </Badge>
-          ) : (
-            <span className="text-[13px] text-neutral-400">—</span>
-          )}
-        </TableCell>
-      )}
       <TableCell className="py-1 text-right">
         {action && (
           <Button
             variant="outline"
             size="sm"
-            className="h-6 w-full text-xs"
+            className={cn(
+              'group h-6 w-full whitespace-nowrap text-xs',
+              mark === 'accept' &&
+                'border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 hover:text-emerald-800',
+              mark === 'revert' &&
+                'border-sky-300 bg-sky-50 text-sky-700 hover:bg-sky-100 hover:text-sky-800',
+            )}
             aria-label={action.ariaLabel}
             aria-pressed={mark !== null}
             disabled={disabled}
             onClick={() => onToggle(booking.id)}
+            onMouseEnter={() => canHover && setHovered(true)}
+            onMouseLeave={() => setHovered(false)}
           >
-            {action.label}
+            {action.cancelLabel ? (
+              hovered ? (
+                <span>{action.cancelLabel}</span>
+              ) : (
+                <>
+                  <span
+                    className={cn(
+                      'group-focus-visible:hidden',
+                      canHover && 'group-hover:hidden',
+                    )}
+                  >
+                    {action.restingLabel}
+                  </span>
+                  <span
+                    className={cn(
+                      'hidden group-focus-visible:inline',
+                      canHover && 'group-hover:inline',
+                    )}
+                  >
+                    {action.cancelLabel}
+                  </span>
+                </>
+              )
+            ) : (
+              action.restingLabel
+            )}
           </Button>
         )}
       </TableCell>
@@ -1865,16 +1883,14 @@ export function EquipmentAcceptancePanel({
                 <col />
                 {/* The status badge is 152 px wide; with the cell's 16 px
                     padding the column must stay above 184 px or the badge
-                    bleeds into the session column. */}
+                    bleeds into the action column. */}
                 <col style={{ width: 190 }} />
-                {isWide && <col style={{ width: 150 }} />}
                 <col style={{ width: 180 }} />
               </colgroup>
               <TableHeader>
                 <TableRow className="h-8 bg-muted/30 hover:bg-muted/30">
                   <TableHead className="h-8 py-0">Позиция</TableHead>
                   <TableHead className="h-8 py-0">Состояние</TableHead>
-                  {isWide && <TableHead className="h-8 py-0">В этой сессии</TableHead>}
                   <TableHead className="h-8 py-0 text-right">Действие</TableHead>
                 </TableRow>
               </TableHeader>
@@ -1882,7 +1898,7 @@ export function EquipmentAcceptancePanel({
                 {bookings.length === 0 ? (
                   <TableRow>
                     <TableCell
-                      colSpan={isWide ? 4 : 3}
+                      colSpan={3}
                       className="h-24 text-center text-xs text-muted-foreground"
                     >
                       В проекте нет позиций
@@ -1891,7 +1907,7 @@ export function EquipmentAcceptancePanel({
                 ) : visibleBookings.length === 0 ? (
                   <TableRow>
                     <TableCell
-                      colSpan={isWide ? 4 : 3}
+                      colSpan={3}
                       className="h-24 text-center text-xs text-muted-foreground"
                     >
                       Позиции не найдены
@@ -1906,7 +1922,6 @@ export function EquipmentAcceptancePanel({
                       accepted={acceptedIds.has(booking.id)}
                       reverted={revertedIds.has(booking.id)}
                       disabled={isSubmitting}
-                      showSessionColumn={isWide}
                       onToggle={(bookingId) => {
                         toggleMark(bookingId, Boolean(booking.actual_return_date));
                       }}
