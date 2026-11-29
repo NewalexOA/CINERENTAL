@@ -94,7 +94,18 @@ export function EquipmentPicker({ onAdd }: EquipmentPickerProps) {
       </div>
 
       <div className="border rounded-md flex-1 overflow-auto">
-        <Table className="text-xs">
+        {/*
+          Fixed layout with an explicit code column: some barcodes are 30+
+          characters long, and an auto layout made them stretch the table past
+          the dialog, scrolling the names out of view.
+        */}
+        <Table className="table-fixed text-xs">
+          <colgroup>
+            <col />
+            <col style={{ width: 132 }} />
+            <col style={{ width: 96 }} />
+            <col style={{ width: 40 }} />
+          </colgroup>
           <TableHeader>
             <TableRow className="h-8">
               <TableHead className="h-8 py-0">Название</TableHead>
@@ -109,18 +120,24 @@ export function EquipmentPicker({ onAdd }: EquipmentPickerProps) {
             ) : data?.items.map((item) => (
               <TableRow key={item.id} className="h-8">
                 <TableCell className="py-1 font-medium">
-                  <div className="flex flex-col">
-                    <span className="truncate max-w-[200px]">{item.name}</span>
-                    <span className="text-[10px] text-muted-foreground truncate max-w-[200px]">{item.category_name}</span>
+                  <div className="flex min-w-0 flex-col">
+                    <span className="truncate" title={item.name}>{item.name}</span>
+                    <span className="truncate text-[10px] text-muted-foreground" title={item.category_name ?? undefined}>
+                      {item.category_name}
+                    </span>
                   </div>
                 </TableCell>
                 <TableCell className="py-1">
-                   <div className="flex items-center gap-1 text-[10px]">
-                      <QrCode className="h-3 w-3 text-muted-foreground" />
-                      <span className="font-mono">{item.barcode}</span>
+                   <div className="flex min-w-0 items-center gap-1 text-[10px]">
+                      <QrCode className="h-3 w-3 shrink-0 text-muted-foreground" />
+                      <span className="truncate font-mono" title={item.barcode}>{item.barcode}</span>
                    </div>
                 </TableCell>
-                <TableCell className="py-1">{item.replacement_cost} ₽</TableCell>
+                <TableCell className="overflow-hidden py-1">
+                  <span className="block truncate" title={`${item.replacement_cost} ₽`}>
+                    {item.replacement_cost} ₽
+                  </span>
+                </TableCell>
                 <TableCell className="py-1">
                   <Button size="icon" variant="ghost" className="h-6 w-6" onClick={() => onAdd(item)}>
                     <Plus className="h-3 w-3" />
