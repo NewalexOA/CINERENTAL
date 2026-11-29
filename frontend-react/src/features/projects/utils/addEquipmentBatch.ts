@@ -1,6 +1,7 @@
 import { isSameMinute, parseISO } from 'date-fns';
 import { Booking, BookingCreate, BookingUpdate } from '../../../services/bookings';
 import { CartEntry, isSerialized, resolveEntryDates } from './equipmentCart';
+import { formatReturnDate } from './positionStatus';
 
 /**
  * Bulk transfer of the staging cart into a project, porting the legacy
@@ -39,10 +40,17 @@ export interface BatchInput {
   deps: BatchDeps;
 }
 
+export interface BatchError {
+  /** The cart position that failed — lets the UI attach the reason to its row. */
+  equipment_id: number;
+  /** Human-readable reason, already formatted for display. */
+  message: string;
+}
+
 export interface BatchResult {
   successCount: number;
   errorCount: number;
-  errors: string[];
+  errors: BatchError[];
 }
 
 function samePeriod(booking: Booking, start: string, end: string): boolean {
@@ -56,11 +64,18 @@ function samePeriod(booking: Booking, start: string, end: string): boolean {
   }
 }
 
+/** Conflict dates are instants from the API — show the Moscow calendar day. */
+function conflictPeriod(start?: string, end?: string): string {
+  const from = start ? formatReturnDate(start) : null;
+  const to = end ? formatReturnDate(end) : null;
+  return [from, to].filter(Boolean).join(' – ');
+}
+
 function describeConflicts(conflicts?: AvailabilityConflict[]): string {
   if (!conflicts?.length) return '';
   return conflicts
     .map((conflict) => {
-      const period = [conflict.start_date, conflict.end_date].filter(Boolean).join(' - ');
+      const period = conflictPeriod(conflict.start_date, conflict.end_date);
       return conflict.project_name ? `${period} (проект: ${conflict.project_name})` : period;
     })
     .filter(Boolean)
@@ -77,7 +92,7 @@ export async function addEquipmentBatchToProject({
   deps
 }: BatchInput): Promise<BatchResult> {
   let successCount = 0;
-  const errors: string[] = [];
+  const errors: BatchError[] = [];
 
   for (const entry of entries) {
     const { start, end } = resolveEntryDates(entry, projectStart, projectEnd);
@@ -88,11 +103,12 @@ export async function addEquipmentBatchToProject({
 
         if (!availability.is_available) {
           const conflicts = describeConflicts(availability.conflicts);
-          errors.push(
-            conflicts
+          errors.push({
+            equipment_id: entry.equipment_id,
+            message: conflicts
               ? `${entry.name}: недоступно на выбранные даты. Конфликты: ${conflicts}`
               : `${entry.name}: ${availability.message || 'недоступно на выбранные даты'}`
-          );
+          });
           continue;
         }
 
@@ -132,7 +148,7 @@ export async function addEquipmentBatchToProject({
       successCount++;
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      errors.push(`${entry.name}: ${detail}`);
+      errors.push({ equipment_id: entry.equipment_id, message: `${entry.name}: ${detail}` });
     }
   }
 

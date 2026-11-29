@@ -53,6 +53,7 @@ function renderPage(project: Project) {
         <Routes>
           <Route path="/projects/:id" element={<ProjectDetailsPage />} />
           <Route path="/projects/:id/acceptance" element={<div>acceptance route</div>} />
+          <Route path="/projects/:id/add-equipment" element={<div>add equipment route</div>} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -89,5 +90,18 @@ describe('ProjectDetailsPage — acceptance entry', () => {
 
     await screen.findByText('Проект DRAFT');
     expect(screen.queryByTestId('acceptance-open')).not.toBeInTheDocument();
+  });
+});
+
+describe('ProjectDetailsPage — add equipment entry', () => {
+  it('navigates to the add-equipment route from the «+ Добавить» button', async () => {
+    renderPage(makeProject(ProjectStatus.ACTIVE));
+
+    const button = await screen.findByTestId('add-equipment-open');
+    expect(button).toHaveTextContent('Добавить');
+
+    fireEvent.click(button);
+
+    expect(await screen.findByText('add equipment route')).toBeInTheDocument();
   });
 });
