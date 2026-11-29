@@ -165,6 +165,45 @@ describe('AddEquipmentPanel — shared scan bar', () => {
     });
   });
 
+  it('shows the most recently scanned position on top and lifts a rescanned one', async () => {
+    vi.spyOn(equipmentService, 'getByBarcode').mockImplementation(async (barcode) =>
+      barcode === '00000000001'
+        ? makeEquipment(1, 'Камера Sony')
+        : makeEquipment(2, 'Кабель BNC'),
+    );
+    renderPanel();
+
+    const input = await screen.findByTestId('scan-input');
+    const scan = async (barcode: string) => {
+      fireEvent.change(input, { target: { value: barcode } });
+      fireEvent.submit(input.closest('form') as HTMLFormElement);
+    };
+
+    await scan('00000000001');
+    await waitFor(() =>
+      expect(screen.getByTestId('add-equipment-cart')).toHaveTextContent('Камера Sony'),
+    );
+
+    await scan('00000000002');
+    const cart = screen.getByTestId('add-equipment-cart');
+    await waitFor(() => expect(cart).toHaveTextContent('Кабель BNC'));
+    expect(
+      within(cart)
+        .getAllByTestId(/^cart-item-/)
+        .map((item) => item.getAttribute('data-testid')),
+    ).toEqual(['cart-item-2', 'cart-item-1']);
+
+    // Rescanning the older position bumps its quantity and lifts it to the top.
+    await scan('00000000001');
+    await waitFor(() =>
+      expect(
+        within(cart)
+          .getAllByTestId(/^cart-item-/)
+          .map((item) => item.getAttribute('data-testid')),
+      ).toEqual(['cart-item-1', 'cart-item-2']),
+    );
+  });
+
   it('gives the cart 44% of every wide layout, with no 1440 px override', async () => {
     renderPanel();
 
