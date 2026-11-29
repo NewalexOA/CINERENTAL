@@ -41,6 +41,12 @@ vi.mock('../../../../features/scanner/api/equipmentApi', () => ({
   equipmentApi: equipmentApiMock,
 }));
 
+const equipmentServiceMock = vi.hoisted(() => ({ getById: vi.fn() }));
+
+vi.mock('../../../../services/equipment', () => ({
+  equipmentService: equipmentServiceMock,
+}));
+
 const feedbackMock = vi.hoisted(() => ({ triggerFeedback: vi.fn() }));
 
 vi.mock('../../../../features/scanner/hooks/useScanFeedback', () => ({
@@ -190,6 +196,7 @@ const foreignEquipment = {
   category_name: 'Камеры',
   status: 'RENTED',
   replacement_cost: 1000,
+  description: 'Верхняя ручка (2x); площадка; кабели',
 };
 
 const notFoundError = () =>
@@ -206,6 +213,14 @@ beforeEach(() => {
   scannerMock.state.onScan = null;
   // Default lookup: the barcode exists nowhere unless a test says otherwise.
   equipmentApiMock.getByBarcode.mockRejectedValue(notFoundError());
+  // Default equipment card: the description is what the preview shows.
+  equipmentServiceMock.getById.mockImplementation((id: number) =>
+    Promise.resolve({
+      id,
+      name: `Оборудование ${id}`,
+      description: `Состав оборудования ${id}`,
+    }),
+  );
 });
 
 afterEach(() => {
@@ -614,6 +629,11 @@ describe('EquipmentAcceptanceDialog', () => {
       expect(preview).toHaveTextContent('Камеры');
       // The card shows the session mark, not the stale database status.
       expect(within(preview).getByText('Будет принято')).toBeInTheDocument();
+      // The full composition is loaded by equipment id, like on the scanner page.
+      expect(equipmentServiceMock.getById).toHaveBeenCalledWith(100);
+      expect(
+        await within(preview).findByTestId('acceptance-preview-description'),
+      ).toHaveTextContent('Состав оборудования 100');
 
       expect(feedbackMock.triggerFeedback).toHaveBeenCalledWith('success');
       expect(toast.error).not.toHaveBeenCalled();
@@ -684,6 +704,7 @@ describe('EquipmentAcceptanceDialog', () => {
       expect(foreign).toHaveTextContent('Не из этого проекта');
       expect(foreign).toHaveTextContent('Чужая камера');
       expect(foreign).toHaveTextContent('SN-99');
+      expect(foreign).toHaveTextContent('Верхняя ручка (2x); площадка; кабели');
       expect(foreign).toHaveClass('bg-amber-500/10');
 
       expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
