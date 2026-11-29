@@ -152,7 +152,7 @@ export default function ProjectAcceptancePage() {
               <div className="mb-2 mt-1 text-[11px] text-muted-foreground">{caption}</div>
               <div className="flex h-1.5 overflow-hidden rounded-full bg-muted">
                 <div className="h-full bg-emerald-500" style={{ width: `${segments.accept}%` }} />
-                <div className="h-full bg-amber-500" style={{ width: `${segments.revert}%` }} />
+                <div className="h-full bg-sky-500" style={{ width: `${segments.revert}%` }} />
               </div>
             </div>
           )}

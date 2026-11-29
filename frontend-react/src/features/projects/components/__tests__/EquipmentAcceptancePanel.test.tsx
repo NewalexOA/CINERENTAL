@@ -629,23 +629,48 @@ describe('EquipmentAcceptancePanel', () => {
     expect(row(1)).toHaveClass('bg-emerald-50');
   });
 
-  it('shows the bulk marker and tints a bulk row neutrally, never amber', async () => {
+  it('highlights a bulk row in amber so the receiver notices several units', async () => {
     const project = makeProject({
       bookings: [makeBooking({ id: 1, quantity: 5, serial_number: undefined })],
     });
     renderPanel(project);
     await openPanel();
 
-    // Amber is reserved for the "На откате" session mark: a quantity row must
-    // not look like a revert mark.
-    expect(row(1)).toHaveClass('bg-muted/40');
-    expect(row(1)).not.toHaveClass('bg-amber-500/10');
+    // Spec: rows with quantity > 1 are visually highlighted. Amber belongs to
+    // the quantity; the session marks use green (accept) and sky (revert).
+    expect(row(1)).toHaveClass('bg-amber-500/10');
     expect(within(row(1)).getByText('5 шт.')).toBeInTheDocument();
+    // A second, unmissable marker next to the name: the meta line can truncate.
+    expect(within(row(1)).getByText('×5')).toBeInTheDocument();
 
     fireEvent.click(acceptButton(1));
 
     expect(row(1)).toHaveClass('bg-emerald-50');
-    expect(row(1)).not.toHaveClass('bg-muted/40');
+    expect(row(1)).not.toHaveClass('bg-amber-500/10');
+  });
+
+  it('tints a bulk row marked for revert in sky, not in the quantity amber', async () => {
+    const project = makeProject({
+      bookings: [
+        makeBooking({
+          id: 1,
+          quantity: 5,
+          serial_number: undefined,
+          booking_status: BookingStatus.COMPLETED,
+          actual_return_date: '2026-05-12T09:00:00Z',
+        }),
+      ],
+    });
+    renderPanel(project);
+    await openPanel();
+
+    expect(row(1)).toHaveClass('bg-amber-500/10');
+
+    fireEvent.click(revertButton(1));
+
+    expect(row(1)).toHaveClass('bg-sky-50');
+    expect(row(1)).not.toHaveClass('bg-amber-500/10');
+    expect(within(row(1)).getByText('На откате')).toBeInTheDocument();
   });
 
   it('changes the session date from the sidebar chip without leaving the page', async () => {
