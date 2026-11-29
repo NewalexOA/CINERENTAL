@@ -7,7 +7,7 @@ import {
   type ChangeEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { format, parseISO, startOfDay } from 'date-fns';
 import { ru } from 'date-fns/locale';
 import { CalendarDays, Check, Search, X } from 'lucide-react';
@@ -51,6 +51,7 @@ import { Project, ProjectStatus } from '../../../types/project';
 import { equipmentApi } from '../../scanner/api/equipmentApi';
 import { useScanFeedback } from '../../scanner/hooks/useScanFeedback';
 import { BARCODE_REGEX, SCANNER_CONSTANTS } from '../../scanner/types/scanner.types';
+import { equipmentService } from '../../../services/equipment';
 import {
   ACCEPTABLE_SCAN_STATUSES,
   classifyScanMatch,
@@ -113,12 +114,14 @@ function ScanPreviewCard({
   booking,
   accepted,
   reverted,
+  description,
 }: {
   project: Project;
   equipment: Equipment | null;
   booking: Booking | null;
   accepted: boolean;
   reverted: boolean;
+  description?: string | null;
 }) {
   if (equipment) {
     const category = equipment.category_name ?? equipment.category?.name;
@@ -143,6 +146,7 @@ function ScanPreviewCard({
             Не из этого проекта
           </Badge>
         </div>
+        {description && <PreviewDescription text={description} />}
       </div>
     );
   }
@@ -181,7 +185,20 @@ function ScanPreviewCard({
           {badge.label}
         </Badge>
       </div>
+      {description && <PreviewDescription text={description} />}
     </div>
+  );
+}
+
+/** Full composition of the equipment, the same field the scanner card shows. */
+function PreviewDescription({ text }: { text: string }) {
+  return (
+    <p
+      data-testid="acceptance-preview-description"
+      className="mt-2 max-h-28 overflow-auto whitespace-pre-wrap border-t pt-2 text-[10px] leading-snug text-muted-foreground"
+    >
+      {text}
+    </p>
   );
 }
 
@@ -514,6 +531,16 @@ export function EquipmentAcceptanceDialog({ project }: EquipmentAcceptanceDialog
     if (preview?.kind !== 'project') return null;
     return bookings.find((booking) => booking.id === preview.bookingId) ?? null;
   }, [bookings, preview]);
+
+  // The project response carries no equipment description, so the card loads
+  // it lazily — the same full composition the scanner page shows.
+  const previewEquipmentId = previewBooking?.equipment_id;
+  const { data: previewEquipment } = useQuery({
+    queryKey: ['equipment', previewEquipmentId],
+    queryFn: () => equipmentService.getById(previewEquipmentId as number),
+    enabled: previewEquipmentId !== undefined,
+    staleTime: 60_000,
+  });
 
   // A refetch can drop the previewed booking: never keep a card of a position
   // that is no longer in the project.
@@ -1037,6 +1064,7 @@ export function EquipmentAcceptanceDialog({ project }: EquipmentAcceptanceDialog
                 booking={previewBooking}
                 accepted={acceptedIds.has(previewBooking.id)}
                 reverted={revertedIds.has(previewBooking.id)}
+                description={previewEquipment?.description}
               />
             </div>
           ) : preview?.kind === 'foreign' ? (
@@ -1047,6 +1075,7 @@ export function EquipmentAcceptanceDialog({ project }: EquipmentAcceptanceDialog
                 booking={null}
                 accepted={false}
                 reverted={false}
+                description={preview.equipment.description}
               />
             </div>
           ) : null}
