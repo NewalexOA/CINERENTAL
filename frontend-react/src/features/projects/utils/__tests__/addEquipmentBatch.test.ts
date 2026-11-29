@@ -124,8 +124,12 @@ describe('addEquipmentBatchToProject', () => {
     );
 
     expect(result).toMatchObject({ successCount: 0, errorCount: 1 });
-    expect(result.errors[0]).toContain('Alexa Mini');
-    expect(result.errors[0]).toContain('Другой проект');
+    expect(result.errors[0].equipment_id).toBe(7);
+    expect(result.errors[0].message).toContain('Alexa Mini');
+    expect(result.errors[0].message).toContain('Другой проект');
+    // Conflict dates reach the UI as calendar days, not raw ISO strings.
+    expect(result.errors[0].message).toContain('02.08.2026 – 03.08.2026');
+    expect(result.errors[0].message).not.toContain('2026-08-02');
     expect(deps.createBooking).not.toHaveBeenCalled();
   });
 
@@ -166,6 +170,7 @@ describe('addEquipmentBatchToProject', () => {
 
     expect(result.successCount).toBe(1);
     expect(result.errorCount).toBe(1);
-    expect(result.errors[0]).toBe('XLR cable: boom');
+    expect(result.errors[0].equipment_id).toBe(1);
+    expect(result.errors[0].message).toBe('XLR cable: boom');
   });
 });

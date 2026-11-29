@@ -25,7 +25,6 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogD
 import { Textarea } from '../../../components/ui/textarea';
 import { Input } from '../../../components/ui/input';
 import { Label } from '../../../components/ui/label';
-import { AddEquipmentDialog } from '../components/AddEquipmentDialog';
 import { comparePrintOrder } from '../utils/bookingOrder';
 import { getPositionStatus } from '../utils/positionStatus';
 import { Badge } from '../../../components/ui/badge';
@@ -56,7 +55,6 @@ export default function ProjectDetailsPage() {
   const queryClient = useQueryClient();
   const projectId = Number(id);
 
-  const [isAddEquipmentOpen, setIsAddEquipmentOpen] = useState(false);
   const [isEditProjectOpen, setIsEditProjectOpen] = useState(false);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
   const [notes, setNotes] = useState("");
@@ -437,7 +435,12 @@ export default function ProjectDetailsPage() {
                 <Check className="mr-1 h-3 w-3" /> Принять
               </Button>
             )}
-            <Button size="sm" className="h-6 text-xs" onClick={() => setIsAddEquipmentOpen(true)}>
+            <Button
+              size="sm"
+              className="h-6 text-xs"
+              data-testid="add-equipment-open"
+              onClick={() => navigate(`/projects/${project.id}/add-equipment`)}
+            >
               <Plus className="mr-1 h-3 w-3" /> Добавить
             </Button>
           </div>
@@ -525,13 +528,6 @@ export default function ProjectDetailsPage() {
           </Table>
         </div>
       </div>
-
-      {/* Add Equipment Dialog */}
-      <AddEquipmentDialog
-        open={isAddEquipmentOpen}
-        onOpenChange={setIsAddEquipmentOpen}
-        project={project}
-      />
 
       {/* Edit Project Dialog */}
       <Dialog open={isEditProjectOpen} onOpenChange={(o) => { if (!isSubmitting) setIsEditProjectOpen(o); }}>

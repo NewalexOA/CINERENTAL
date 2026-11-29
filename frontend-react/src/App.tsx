@@ -11,6 +11,7 @@ import ProjectsPage from './features/projects/pages/ProjectsPage';
 import NewProjectPage from './features/projects/pages/NewProjectPage';
 import ProjectDetailsPage from './features/projects/pages/ProjectDetailsPage';
 import ProjectAcceptancePage from './features/projects/pages/ProjectAcceptancePage';
+import ProjectAddEquipmentPage from './features/projects/pages/ProjectAddEquipmentPage';
 import ScannerPage from './features/scanner/pages/ScannerPage';
 import BookingsPage from './features/bookings/pages/BookingsPage';
 
@@ -36,6 +37,7 @@ function App() {
             <Route path="/projects/new" element={<NewProjectPage />} />
             <Route path="/projects/:id" element={<ProjectDetailsPage />} />
             <Route path="/projects/:id/acceptance" element={<ProjectAcceptancePage />} />
+            <Route path="/projects/:id/add-equipment" element={<ProjectAddEquipmentPage />} />
 
             <Route path="/scanner" element={<ScannerPage />} />
           </Route>
