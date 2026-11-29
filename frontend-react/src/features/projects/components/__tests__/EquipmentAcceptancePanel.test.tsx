@@ -4,7 +4,7 @@ import { AxiosError } from 'axios';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from 'sonner';
 
-import { EquipmentAcceptanceDialog } from '../EquipmentAcceptanceDialog';
+import { EquipmentAcceptancePanel } from '../EquipmentAcceptancePanel';
 import { ApiError } from '../../../../lib/axios';
 import { Booking, BookingStatus, PaymentStatus } from '../../../../services/bookings';
 import { projectsService } from '../../../../services/projects';
@@ -20,7 +20,7 @@ vi.mock('sonner', () => ({
   },
 }));
 
-// The global HID hook: capture the handler the modal registers and drive it
+// The global HID hook: capture the handler the panel registers and drive it
 // from tests exactly like a scanner would.
 const scannerMock = vi.hoisted(() => ({
   start: vi.fn(),
@@ -100,7 +100,7 @@ function makeProject(overrides: Partial<Project> = {}): Project {
   };
 }
 
-function renderDialog(project: Project) {
+function renderPanel(project: Project) {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false },
@@ -108,28 +108,33 @@ function renderDialog(project: Project) {
     },
   });
   const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+  const onDone = vi.fn();
+  const onCancel = vi.fn();
 
-  const utils = render(
+  const renderTree = (nextProject: Project) => (
     <QueryClientProvider client={queryClient}>
-      <EquipmentAcceptanceDialog project={project} />
-    </QueryClientProvider>,
+      <EquipmentAcceptancePanel
+        project={nextProject}
+        onDone={onDone}
+        onCancel={onCancel}
+      />
+    </QueryClientProvider>
   );
 
-  return { ...utils, queryClient, invalidateSpy };
+  const utils = render(renderTree(project));
+
+  return {
+    ...utils,
+    queryClient,
+    invalidateSpy,
+    onDone,
+    onCancel,
+    rerenderWith: (nextProject: Project) => utils.rerender(renderTree(nextProject)),
+  };
 }
 
-async function openModal() {
-  fireEvent.click(screen.getByTestId('acceptance-open'));
-  await screen.findByText('Дата приёмки');
-  fireEvent.click(screen.getByRole('button', { name: 'Продолжить' }));
-  await screen.findByTestId('acceptance-list');
-}
-
-/** Reopen within the TTL: the fresh draft opens the modal without the date dialog. */
-async function reopenModal() {
-  fireEvent.click(screen.getByTestId('acceptance-open'));
-  await screen.findByTestId('acceptance-list');
-}
+/** The panel is rendered inline, so there is nothing to open first. */
+const openPanel = () => screen.findByTestId('acceptance-list');
 
 function seedDraft(
   projectId: number,
@@ -167,7 +172,7 @@ const scan = (barcode: string) => {
   fireEvent.keyDown(input, { key: 'Enter' });
 };
 
-/** The global HID hook — the second entrance, active only while the modal is open. */
+/** The global HID hook — the second entrance, active while the panel is idle. */
 const globalScan = async (barcode: string) => {
   const onScan = scannerMock.state.onScan;
   if (!onScan) throw new Error('the global scanner handler is not registered');
@@ -185,6 +190,13 @@ function deferred<T>() {
     reject = rej;
   });
   return { promise, resolve, reject };
+}
+
+/** A promise that stays pending for the whole test. */
+function never<T>(): Promise<T> {
+  return new Promise<T>(() => {
+    /* never settles */
+  });
 }
 
 const foreignEquipment = {
@@ -227,33 +239,28 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('EquipmentAcceptanceDialog', () => {
-  it('shows the acceptance button only for ACTIVE and COMPLETED projects', () => {
+describe('EquipmentAcceptancePanel', () => {
+  it('renders the panel for ACTIVE and COMPLETED projects and refuses other statuses', async () => {
     for (const status of [ProjectStatus.ACTIVE, ProjectStatus.COMPLETED]) {
-      const { unmount } = renderDialog(makeProject({ status }));
-      expect(screen.getByTestId('acceptance-open')).toBeInTheDocument();
+      const { unmount } = renderPanel(makeProject({ status }));
+      await openPanel();
+      expect(screen.getByTestId('acceptance-list')).toBeInTheDocument();
       unmount();
     }
 
     for (const status of [ProjectStatus.DRAFT, ProjectStatus.CANCELLED]) {
-      const { unmount } = renderDialog(makeProject({ status }));
-      expect(screen.queryByTestId('acceptance-open')).not.toBeInTheDocument();
+      const { unmount } = renderPanel(makeProject({ status }));
+      expect(screen.queryByTestId('acceptance-list')).not.toBeInTheDocument();
+      expect(screen.getByText('Приёмка недоступна для этого проекта')).toBeInTheDocument();
       unmount();
     }
   });
 
-  it('opens the date dialog prefilled with project.end_date and the modal only after it is confirmed', async () => {
-    const project = makeProject();
-    renderDialog(project);
+  it('starts the session from the project end date without an entry date dialog', async () => {
+    renderPanel(makeProject());
+    await openPanel();
 
-    fireEvent.click(screen.getByTestId('acceptance-open'));
-
-    await screen.findByText('Дата приёмки');
-    expect(screen.queryByTestId('acceptance-list')).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Продолжить' }));
-
-    await screen.findByTestId('acceptance-list');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.getByTestId('acceptance-date-chip')).toHaveTextContent('17.05.2026');
   });
 
@@ -274,8 +281,8 @@ describe('EquipmentAcceptanceDialog', () => {
         }),
       ],
     });
-    renderDialog(project);
-    await openModal();
+    renderPanel(project);
+    await openPanel();
 
     expect(row(1)).toBeInTheDocument();
     expect(row(2)).toBeInTheDocument();
@@ -289,6 +296,39 @@ describe('EquipmentAcceptanceDialog', () => {
     expect(within(row(3)).getByText('Отменено')).toBeInTheDocument();
   });
 
+  it('renders positions in a table with the acceptance columns', async () => {
+    const project = makeProject({
+      bookings: [
+        makeBooking({
+          id: 1,
+          barcode: 'BC-1',
+          serial_number: 'SN-1',
+          category_name: 'Камеры',
+          quantity: 3,
+        }),
+      ],
+    });
+    renderPanel(project);
+    await openPanel();
+
+    for (const header of [
+      'Оборудование',
+      'Штрих-код / S/N',
+      'Категория',
+      'Кол-во',
+      'Статус',
+      'Действие',
+    ]) {
+      expect(screen.getByRole('columnheader', { name: header })).toBeInTheDocument();
+    }
+
+    expect(within(row(1)).getByText('Оборудование 1')).toBeInTheDocument();
+    expect(within(row(1)).getByText('BC-1')).toBeInTheDocument();
+    expect(within(row(1)).getByText('S/N SN-1')).toBeInTheDocument();
+    expect(within(row(1)).getByText('Камеры')).toBeInTheDocument();
+    expect(within(row(1)).getByText('×3')).toBeInTheDocument();
+  });
+
   it('marks an active row as accepted and submits accepted_booking_ids', async () => {
     const project = makeProject({
       bookings: [makeBooking({ id: 1, equipment_name: 'Камера Sony' })],
@@ -296,8 +336,8 @@ describe('EquipmentAcceptanceDialog', () => {
     const applySpy = vi
       .spyOn(projectsService, 'applyAcceptance')
       .mockResolvedValue(project);
-    const { invalidateSpy } = renderDialog(project);
-    await openModal();
+    const { invalidateSpy, onDone } = renderPanel(project);
+    await openPanel();
 
     const markButton = acceptButton(1);
     expect(markButton).toHaveAttribute('aria-pressed', 'false');
@@ -306,6 +346,7 @@ describe('EquipmentAcceptanceDialog', () => {
 
     expect(clearMarkButton(1)).toHaveAttribute('aria-pressed', 'true');
     expect(row(1)).toHaveClass('bg-primary/5');
+    expect(within(row(1)).getByText('Будет принято')).toBeInTheDocument();
     expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 1');
 
     fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
@@ -317,9 +358,7 @@ describe('EquipmentAcceptanceDialog', () => {
         reverted_booking_ids: [],
       }),
     );
-    await waitFor(() =>
-      expect(screen.queryByTestId('acceptance-list')).not.toBeInTheDocument(),
-    );
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['project', project.id] });
     expect(toast.success).toHaveBeenCalled();
   });
@@ -338,13 +377,14 @@ describe('EquipmentAcceptanceDialog', () => {
     const applySpy = vi
       .spyOn(projectsService, 'applyAcceptance')
       .mockResolvedValue(project);
-    renderDialog(project);
-    await openModal();
+    renderPanel(project);
+    await openPanel();
 
     fireEvent.click(revertButton(2));
 
     expect(clearMarkButton(2)).toBeInTheDocument();
     expect(row(2)).not.toHaveClass('bg-primary/5');
+    expect(within(row(2)).getByText('На откате')).toBeInTheDocument();
     expect(screen.getByTestId('acceptance-reverted-count')).toHaveTextContent(
       'К отмене приёмки: 1',
     );
@@ -365,8 +405,8 @@ describe('EquipmentAcceptanceDialog', () => {
     const applySpy = vi
       .spyOn(projectsService, 'applyAcceptance')
       .mockResolvedValue(project);
-    renderDialog(project);
-    await openModal();
+    renderPanel(project);
+    await openPanel();
 
     fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
 
@@ -384,8 +424,8 @@ describe('EquipmentAcceptanceDialog', () => {
         makeBooking({ id: 2, booking_status: BookingStatus.CONFIRMED }),
       ],
     });
-    renderDialog(project);
-    await openModal();
+    renderPanel(project);
+    await openPanel();
 
     expect(within(row(1)).queryByRole('button')).not.toBeInTheDocument();
     expect(within(row(2)).queryByRole('button')).not.toBeInTheDocument();
@@ -393,15 +433,15 @@ describe('EquipmentAcceptanceDialog', () => {
     expect(row(2)).toHaveAttribute('title', 'Эту бронь нельзя принять в этом статусе');
   });
 
-  it('keeps the modal open and shows an error toast when the endpoint fails', async () => {
+  it('keeps the page open and shows an error toast when the endpoint fails', async () => {
     const project = makeProject({
       bookings: [makeBooking({ id: 1 })],
     });
     vi.spyOn(projectsService, 'applyAcceptance').mockRejectedValue(
       new Error('Бронь 1 недоступна для отката'),
     );
-    renderDialog(project);
-    await openModal();
+    renderPanel(project);
+    await openPanel();
 
     fireEvent.click(acceptButton(1));
     fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
@@ -417,14 +457,14 @@ describe('EquipmentAcceptanceDialog', () => {
     expect(screen.getByTestId('acceptance-list')).toBeInTheDocument();
   });
 
-  it('calls the service again on retry and closes after a successful submit', async () => {
+  it('calls the service again on retry and completes after a successful submit', async () => {
     const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
     const applySpy = vi
       .spyOn(projectsService, 'applyAcceptance')
       .mockRejectedValueOnce(new Error('Сервер недоступен'))
       .mockResolvedValueOnce(project);
-    renderDialog(project);
-    await openModal();
+    const { onDone } = renderPanel(project);
+    await openPanel();
 
     fireEvent.click(acceptButton(1));
     fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
@@ -436,32 +476,28 @@ describe('EquipmentAcceptanceDialog', () => {
     fireEvent.click(submit);
 
     await waitFor(() => expect(applySpy).toHaveBeenCalledTimes(2));
-    await waitFor(() =>
-      expect(screen.queryByTestId('acceptance-list')).not.toBeInTheDocument(),
-    );
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
   });
 
-  it('restores marks but not search when the modal is closed and reopened within the TTL', async () => {
+  it('restores marks but not search when the panel is mounted again within the TTL', async () => {
     const project = makeProject({
       bookings: [
         makeBooking({ id: 1, equipment_name: 'Камера Sony' }),
         makeBooking({ id: 2, equipment_name: 'Штатив' }),
       ],
     });
-    renderDialog(project);
-    await openModal();
+    const first = renderPanel(project);
+    await openPanel();
 
     fireEvent.click(acceptButton(1));
     const search = screen.getByLabelText('Поиск позиций');
     fireEvent.change(search, { target: { value: 'Штатив' } });
     expect(screen.queryByTestId('acceptance-row-1')).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-    await waitFor(() =>
-      expect(screen.queryByTestId('acceptance-list')).not.toBeInTheDocument(),
-    );
+    first.unmount();
 
-    await reopenModal();
+    renderPanel(project);
+    await openPanel();
 
     // The draft is the same UI snapshot: marks and date come back, search does not.
     expect(clearMarkButton(1)).toHaveAttribute('aria-pressed', 'true');
@@ -472,12 +508,12 @@ describe('EquipmentAcceptanceDialog', () => {
 
   it('shows the empty-project message when the project has no bookings', async () => {
     const project = makeProject({ bookings: [] });
-    renderDialog(project);
-    await openModal();
+    renderPanel(project);
+    await openPanel();
 
     expect(screen.getByText('В проекте нет позиций')).toBeInTheDocument();
     expect(screen.queryByText('Позиции не найдены')).not.toBeInTheDocument();
-    expect(screen.getByTestId('acceptance-open')).toBeInTheDocument();
+    expect(screen.getByTestId('acceptance-list')).toBeInTheDocument();
   });
 
   it('filters by name, barcode, serial number and category, and clears with ×', async () => {
@@ -494,8 +530,8 @@ describe('EquipmentAcceptanceDialog', () => {
         makeBooking({ id: 3, equipment_name: 'Свет', barcode: 'LT-3', category_name: 'Освещение' }),
       ],
     });
-    renderDialog(project);
-    await openModal();
+    renderPanel(project);
+    await openPanel();
 
     const search = screen.getByLabelText('Поиск позиций');
 
@@ -528,8 +564,8 @@ describe('EquipmentAcceptanceDialog', () => {
         makeBooking({ id: 2, equipment_name: 'Штатив' }),
       ],
     });
-    renderDialog(project);
-    await openModal();
+    renderPanel(project);
+    await openPanel();
 
     fireEvent.click(acceptButton(1));
 
@@ -547,8 +583,8 @@ describe('EquipmentAcceptanceDialog', () => {
     const project = makeProject({
       bookings: [makeBooking({ id: 1, quantity: 5, serial_number: undefined })],
     });
-    renderDialog(project);
-    await openModal();
+    renderPanel(project);
+    await openPanel();
 
     expect(row(1)).toHaveClass('bg-amber-500/10');
     expect(within(row(1)).getByText('×5')).toBeInTheDocument();
@@ -560,7 +596,7 @@ describe('EquipmentAcceptanceDialog', () => {
     expect(row(1)).not.toHaveClass('bg-primary/5');
   });
 
-  it('changes the session date from the header chip without closing the modal', async () => {
+  it('changes the session date from the sidebar chip without leaving the page', async () => {
     const project = makeProject({
       bookings: [
         makeBooking({ id: 1 }),
@@ -575,8 +611,8 @@ describe('EquipmentAcceptanceDialog', () => {
     const applySpy = vi
       .spyOn(projectsService, 'applyAcceptance')
       .mockResolvedValue(project);
-    renderDialog(project);
-    await openModal();
+    renderPanel(project);
+    await openPanel();
 
     fireEvent.click(screen.getByTestId('acceptance-date-chip'));
 
@@ -611,8 +647,8 @@ describe('EquipmentAcceptanceDialog', () => {
       });
 
     it('marks a project position on a scanned barcode, clears the search and fills the preview', async () => {
-      renderDialog(twoRows());
-      await openModal();
+      renderPanel(twoRows());
+      await openPanel();
 
       scan('bc-1');
 
@@ -641,9 +677,20 @@ describe('EquipmentAcceptanceDialog', () => {
       expect(equipmentApiMock.getByBarcode).not.toHaveBeenCalled();
     });
 
+    it('shows the full description without a max-height clamp', async () => {
+      renderPanel(twoRows());
+      await openPanel();
+
+      scan('BC-1');
+
+      const description = await screen.findByTestId('acceptance-preview-description');
+      expect(description).toHaveTextContent('Состав оборудования 100');
+      expect(description).not.toHaveClass('max-h-28');
+    });
+
     it('reports a repeat scan of an accepted row as a duplicate without changing state', async () => {
-      renderDialog(twoRows());
-      await openModal();
+      renderPanel(twoRows());
+      await openPanel();
 
       scan('BC-1');
       scan('BC-1');
@@ -667,8 +714,8 @@ describe('EquipmentAcceptanceDialog', () => {
           }),
         ],
       });
-      renderDialog(project);
-      await openModal();
+      renderPanel(project);
+      await openPanel();
 
       fireEvent.click(revertButton(2));
       expect(screen.getByTestId('acceptance-reverted-count')).toHaveTextContent(
@@ -689,8 +736,8 @@ describe('EquipmentAcceptanceDialog', () => {
 
     it('shows a foreign card and marks nothing for a barcode of another project', async () => {
       equipmentApiMock.getByBarcode.mockResolvedValue(foreignEquipment);
-      renderDialog(twoRows());
-      await openModal();
+      renderPanel(twoRows());
+      await openPanel();
 
       scan('FOREIGN-1');
 
@@ -713,8 +760,8 @@ describe('EquipmentAcceptanceDialog', () => {
 
     it('clears the preview and reports an unknown barcode', async () => {
       const project = twoRows();
-      renderDialog(project);
-      await openModal();
+      renderPanel(project);
+      await openPanel();
 
       // A project hit first, so the clearing below is observable.
       scan('BC-1');
@@ -736,8 +783,8 @@ describe('EquipmentAcceptanceDialog', () => {
           makeBooking({ id: 3, barcode: 'CANC-1', booking_status: BookingStatus.CANCELLED }),
         ],
       });
-      renderDialog(project);
-      await openModal();
+      renderPanel(project);
+      await openPanel();
 
       for (const [barcode, bookingId] of [
         ['PEND-1', 1],
@@ -757,8 +804,8 @@ describe('EquipmentAcceptanceDialog', () => {
     });
 
     it('clears the preview on manual typing and on the clear button', async () => {
-      renderDialog(twoRows());
-      await openModal();
+      renderPanel(twoRows());
+      await openPanel();
 
       scan('BC-1');
       expect(screen.getByTestId('acceptance-preview')).toBeInTheDocument();
@@ -775,8 +822,8 @@ describe('EquipmentAcceptanceDialog', () => {
     });
 
     it('marks a row on a global hook scan while the search input is not focused', async () => {
-      renderDialog(twoRows());
-      await openModal();
+      renderPanel(twoRows());
+      await openPanel();
 
       expect(scannerMock.state.onScan).not.toBeNull();
       await globalScan('BC-2');
@@ -788,47 +835,38 @@ describe('EquipmentAcceptanceDialog', () => {
       expect(feedbackMock.triggerFeedback).toHaveBeenCalledWith('success');
     });
 
-    it('starts the global hook with the modal, stops it on close and drops the preview', async () => {
-      renderDialog(twoRows());
+    it('starts the global hook on mount and stops it while submitting', async () => {
+      vi.spyOn(projectsService, 'applyAcceptance').mockReturnValue(never<Project>());
+      renderPanel(twoRows());
+      await openPanel();
 
-      expect(scannerMock.start).not.toHaveBeenCalled();
-
-      await openModal();
       expect(scannerMock.start).toHaveBeenCalled();
 
       scan('BC-1');
       expect(screen.getByTestId('acceptance-preview')).toBeInTheDocument();
 
-      const stopCallsBeforeClose = scannerMock.stop.mock.calls.length;
-      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
+      await screen.findByRole('button', { name: 'Сохранение...' });
 
-      await waitFor(() =>
-        expect(screen.queryByTestId('acceptance-list')).not.toBeInTheDocument(),
-      );
-      expect(scannerMock.stop.mock.calls.length).toBeGreaterThan(stopCallsBeforeClose);
-
-      await reopenModal();
-      expect(screen.queryByTestId('acceptance-preview')).not.toBeInTheDocument();
+      expect(scannerMock.stop).toHaveBeenCalled();
     });
 
-    it('ignores a global scan while the modal is closed', async () => {
-      renderDialog(twoRows());
+    it('does not start the global hook for a project that cannot be accepted', async () => {
+      renderPanel(
+        makeProject({
+          status: ProjectStatus.CANCELLED,
+          bookings: [makeBooking({ id: 1 })],
+        }),
+      );
 
-      expect(scannerMock.state.onScan).not.toBeNull();
-      await globalScan('BC-1');
-
-      expect(equipmentApiMock.getByBarcode).not.toHaveBeenCalled();
-      expect(toast.error).not.toHaveBeenCalled();
-
-      await openModal();
-      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
-      expect(screen.queryByTestId('acceptance-preview')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('acceptance-list')).not.toBeInTheDocument();
+      expect(scannerMock.start).not.toHaveBeenCalled();
     });
 
     it('looks up a scan in an empty project and marks nothing', async () => {
       equipmentApiMock.getByBarcode.mockRejectedValueOnce(notFoundError());
-      renderDialog(makeProject({ bookings: [] }));
-      await openModal();
+      renderPanel(makeProject({ bookings: [] }));
+      await openPanel();
 
       await globalScan('UNKNOWN-1');
 
@@ -848,8 +886,8 @@ describe('EquipmentAcceptanceDialog', () => {
     });
 
     it('drops a malformed barcode from the global path without a lookup', async () => {
-      renderDialog(twoRows());
-      await openModal();
+      renderPanel(twoRows());
+      await openPanel();
 
       await globalScan('AB/CD');
       await globalScan('WHAT?');
@@ -863,8 +901,8 @@ describe('EquipmentAcceptanceDialog', () => {
       equipmentApiMock.getByBarcode.mockRejectedValueOnce(
         new ApiError('Сервер недоступен', 0, new AxiosError('Network Error')),
       );
-      renderDialog(twoRows());
-      await openModal();
+      renderPanel(twoRows());
+      await openPanel();
 
       await globalScan('BC-9');
 
@@ -876,8 +914,8 @@ describe('EquipmentAcceptanceDialog', () => {
     it('does not let a slow foreign lookup overwrite a later project scan', async () => {
       const lookup = deferred<unknown>();
       equipmentApiMock.getByBarcode.mockReturnValue(lookup.promise);
-      renderDialog(twoRows());
-      await openModal();
+      renderPanel(twoRows());
+      await openPanel();
 
       scan('FOREIGN-1');
       expect(equipmentApiMock.getByBarcode).toHaveBeenCalledWith('FOREIGN-1');
@@ -897,8 +935,8 @@ describe('EquipmentAcceptanceDialog', () => {
     it('keeps the preview cleared when typing while a lookup is in flight', async () => {
       const lookup = deferred<unknown>();
       equipmentApiMock.getByBarcode.mockReturnValue(lookup.promise);
-      renderDialog(twoRows());
-      await openModal();
+      renderPanel(twoRows());
+      await openPanel();
 
       scan('FOREIGN-1');
       fireEvent.change(searchInput(), { target: { value: 'Штатив' } });
@@ -920,8 +958,8 @@ describe('EquipmentAcceptanceDialog', () => {
           makeBooking({ id: 2, equipment_name: 'Камера B', barcode: 'DUP-1' }),
         ],
       });
-      renderDialog(project);
-      await openModal();
+      renderPanel(project);
+      await openPanel();
 
       scan('DUP-1');
 
@@ -936,13 +974,9 @@ describe('EquipmentAcceptanceDialog', () => {
     });
 
     it('ignores a scan while the acceptance is being submitted', async () => {
-      vi.spyOn(projectsService, 'applyAcceptance').mockReturnValue(
-        new Promise(() => {
-          /* stays pending for the whole test */
-        }),
-      );
-      renderDialog(twoRows());
-      await openModal();
+      vi.spyOn(projectsService, 'applyAcceptance').mockReturnValue(never<Project>());
+      renderPanel(twoRows());
+      await openPanel();
 
       fireEvent.click(acceptButton(1));
       fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
@@ -957,8 +991,8 @@ describe('EquipmentAcceptanceDialog', () => {
 
     it('does not treat Enter on a manual search term as a scan', async () => {
       const now = vi.spyOn(Date, 'now');
-      renderDialog(twoRows());
-      await openModal();
+      renderPanel(twoRows());
+      await openPanel();
 
       now.mockReturnValue(1_000_000);
       fireEvent.change(searchInput(), { target: { value: 'Canon' } });
@@ -976,17 +1010,15 @@ describe('EquipmentAcceptanceDialog', () => {
   });
 
   describe('drafts', () => {
-    it('opens the modal directly with the marks and date of a fresh draft', async () => {
+    it('restores a fresh draft on mount with its marks and date, and says so', async () => {
       const project = makeProject({
         bookings: [makeBooking({ id: 1 }), makeBooking({ id: 2 })],
       });
       seedDraft(10, { acceptance_date: '2026-05-16', accepted_ids: [1] });
-      renderDialog(project);
+      renderPanel(project);
 
-      fireEvent.click(screen.getByTestId('acceptance-open'));
-
-      await screen.findByTestId('acceptance-list');
-      expect(screen.queryByRole('heading', { name: 'Дата приёмки' })).not.toBeInTheDocument();
+      await openPanel();
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
       expect(screen.getByTestId('acceptance-date-chip')).toHaveTextContent('16.05.2026');
       expect(clearMarkButton(1)).toHaveAttribute('aria-pressed', 'true');
       expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 1');
@@ -997,7 +1029,7 @@ describe('EquipmentAcceptanceDialog', () => {
       );
     });
 
-    it('offers to restore a stale draft with its date and counts, without refreshing updated_at', async () => {
+    it('renders a stale draft as an inline banner, and restoring it keeps updated_at', async () => {
       const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
       const updatedAt = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
       const seeded = seedDraft(10, {
@@ -1005,57 +1037,56 @@ describe('EquipmentAcceptanceDialog', () => {
         accepted_ids: [1],
         updated_at: updatedAt,
       });
-      renderDialog(project);
+      renderPanel(project);
 
-      fireEvent.click(screen.getByTestId('acceptance-open'));
-
-      await screen.findByText('Незавершённая приёмка');
+      await openPanel();
+      expect(screen.getByTestId('acceptance-stale-banner')).toBeInTheDocument();
       expect(
-        screen.getByText('Черновик приёмки от 16.05.2026: к приёмке 1, к отмене приёмки 0'),
+        screen.getByText(
+          'Черновик приёмки от 16.05.2026: к приёмке 1, к отмене приёмки 0. Черновик хранится в этом браузере 24 часа.',
+        ),
       ).toBeInTheDocument();
-      expect(screen.getByText('Черновик хранится в этом браузере 24 часа')).toBeInTheDocument();
-      expect(screen.queryByTestId('acceptance-list')).not.toBeInTheDocument();
+      // The session starts fresh until the banner is answered.
+      expect(screen.getByTestId('acceptance-date-chip')).toHaveTextContent('17.05.2026');
+      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
 
       fireEvent.click(screen.getByRole('button', { name: 'Восстановить' }));
 
-      await screen.findByTestId('acceptance-list');
       expect(clearMarkButton(1)).toHaveAttribute('aria-pressed', 'true');
       expect(screen.getByTestId('acceptance-date-chip')).toHaveTextContent('16.05.2026');
+      expect(screen.queryByTestId('acceptance-stale-banner')).not.toBeInTheDocument();
       // An explicit restore needs no toast, and it is not an edit: the draft
       // keeps its own timestamp.
       expect(toast.info).not.toHaveBeenCalledWith('Черновик приёмки восстановлен');
       expect(storedDraft()).toEqual(seeded);
     });
 
-    it('starts over from a stale draft: deletes it and opens the date dialog', async () => {
+    it('starts over from a stale draft: deletes it and keeps the default session', async () => {
       const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
       seedDraft(10, {
         accepted_ids: [1],
         updated_at: new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString(),
       });
-      renderDialog(project);
+      renderPanel(project);
 
-      fireEvent.click(screen.getByTestId('acceptance-open'));
-      await screen.findByText('Незавершённая приёмка');
+      await openPanel();
+      expect(screen.getByTestId('acceptance-stale-banner')).toBeInTheDocument();
 
       fireEvent.click(screen.getByRole('button', { name: 'Начать заново' }));
 
-      await screen.findByRole('heading', { name: 'Дата приёмки' });
-      expect(localStorage.getItem(draftKey(10))).toBeNull();
-
-      fireEvent.click(screen.getByRole('button', { name: 'Продолжить' }));
-
-      await screen.findByTestId('acceptance-list');
+      await waitFor(() => expect(localStorage.getItem(draftKey(10))).toBeNull());
+      expect(screen.queryByTestId('acceptance-stale-banner')).not.toBeInTheDocument();
+      expect(screen.getByTestId('acceptance-date-chip')).toHaveTextContent('17.05.2026');
       expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
       expect(acceptButton(1)).toHaveAttribute('aria-pressed', 'false');
     });
 
     it('persists every toggle and the chip date change', async () => {
       const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
-      renderDialog(project);
-      await openModal();
+      renderPanel(project);
+      await openPanel();
 
-      // An untouched session writes nothing: the next «Принять» asks for the date.
+      // An untouched session writes nothing.
       expect(storedDraft()).toBeNull();
 
       fireEvent.click(acceptButton(1));
@@ -1082,8 +1113,8 @@ describe('EquipmentAcceptanceDialog', () => {
       const project = makeProject({
         bookings: [makeBooking({ id: 1, barcode: 'BC-1' })],
       });
-      renderDialog(project);
-      await openModal();
+      renderPanel(project);
+      await openPanel();
 
       scan('BC-1');
 
@@ -1094,10 +1125,9 @@ describe('EquipmentAcceptanceDialog', () => {
     it('drops draft ids that are no longer bookings of the project', async () => {
       const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
       const seeded = seedDraft(10, { accepted_ids: [1, 999] });
-      renderDialog(project);
+      renderPanel(project);
 
-      fireEvent.click(screen.getByTestId('acceptance-open'));
-      await screen.findByTestId('acceptance-list');
+      await openPanel();
 
       expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 1');
       expect(screen.queryByTestId('acceptance-row-999')).not.toBeInTheDocument();
@@ -1112,10 +1142,9 @@ describe('EquipmentAcceptanceDialog', () => {
         ],
       });
       seedDraft(10, { accepted_ids: [1], reverted_ids: [2] });
-      renderDialog(project);
+      renderPanel(project);
 
-      fireEvent.click(screen.getByTestId('acceptance-open'));
-      await screen.findByTestId('acceptance-list');
+      await openPanel();
 
       expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
       expect(screen.getByTestId('acceptance-reverted-count')).toHaveTextContent(
@@ -1140,10 +1169,9 @@ describe('EquipmentAcceptanceDialog', () => {
         .spyOn(projectsService, 'applyAcceptance')
         .mockResolvedValue(project);
       seedDraft(10, { acceptance_date: '2026-05-16', accepted_ids: [2] });
-      renderDialog(project);
+      renderPanel(project);
 
-      fireEvent.click(screen.getByTestId('acceptance-open'));
-      await screen.findByTestId('acceptance-list');
+      await openPanel();
 
       // The mark is dropped, not flipped into a revert the manager never chose.
       expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
@@ -1168,10 +1196,9 @@ describe('EquipmentAcceptanceDialog', () => {
         .spyOn(projectsService, 'applyAcceptance')
         .mockResolvedValue(project);
       seedDraft(10, { acceptance_date: '2026-05-16', reverted_ids: [1] });
-      renderDialog(project);
+      renderPanel(project);
 
-      fireEvent.click(screen.getByTestId('acceptance-open'));
-      await screen.findByTestId('acceptance-list');
+      await openPanel();
 
       // The revert mark is dropped, not flipped into an acceptance.
       expect(screen.getByTestId('acceptance-reverted-count')).toHaveTextContent(
@@ -1201,19 +1228,17 @@ describe('EquipmentAcceptanceDialog', () => {
       const applySpy = vi
         .spyOn(projectsService, 'applyAcceptance')
         .mockResolvedValue(project);
-      renderDialog(project);
-      await openModal();
+      const first = renderPanel(project);
+      await openPanel();
 
       fireEvent.click(revertButton(2));
 
       expect(storedDraft()).toMatchObject({ accepted_ids: [], reverted_ids: [2] });
 
-      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-      await waitFor(() =>
-        expect(screen.queryByTestId('acceptance-list')).not.toBeInTheDocument(),
-      );
+      first.unmount();
 
-      await reopenModal();
+      renderPanel(project);
+      await openPanel();
 
       expect(screen.getByTestId('acceptance-reverted-count')).toHaveTextContent(
         'К отмене приёмки: 1',
@@ -1231,59 +1256,56 @@ describe('EquipmentAcceptanceDialog', () => {
       );
     });
 
-    it('removes the draft when the project becomes inapplicable while the modal is open', async () => {
+    it('removes the draft when the project becomes inapplicable while the page is open', async () => {
       const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
-      const { rerender, queryClient } = renderDialog(project);
-      await openModal();
+      const { rerenderWith, onCancel } = renderPanel(project);
+      await openPanel();
 
       fireEvent.click(acceptButton(1));
       expect(storedDraft()).not.toBeNull();
 
-      rerender(
-        <QueryClientProvider client={queryClient}>
-          <EquipmentAcceptanceDialog
-            project={{ ...project, status: ProjectStatus.CANCELLED }}
-          />
-        </QueryClientProvider>,
-      );
+      rerenderWith({ ...project, status: ProjectStatus.CANCELLED });
 
       await waitFor(() => expect(localStorage.getItem(draftKey(10))).toBeNull());
       expect(screen.queryByTestId('acceptance-list')).not.toBeInTheDocument();
+      expect(onCancel).toHaveBeenCalled();
     });
 
-    it('opens the date dialog when the restored draft date cannot be read', async () => {
+    it('clears a draft whose date cannot be read and keeps the default session', async () => {
       const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
       // Passes the shape check but has no Moscow calendar day (year 0).
       seedDraft(10, { acceptance_date: '0000-01-01', accepted_ids: [1] });
-      renderDialog(project);
+      renderPanel(project);
 
-      fireEvent.click(screen.getByTestId('acceptance-open'));
+      await openPanel();
 
-      await screen.findByRole('heading', { name: 'Дата приёмки' });
-      expect(screen.queryByTestId('acceptance-list')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('acceptance-stale-banner')).not.toBeInTheDocument();
       expect(localStorage.getItem(draftKey(10))).toBeNull();
+      expect(screen.getByTestId('acceptance-date-chip')).toHaveTextContent('17.05.2026');
+      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
     });
 
-    it('treats an empty draft as no draft and opens the date dialog', async () => {
+    it('treats an empty draft as no draft', async () => {
       const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
       seedDraft(10, {});
-      renderDialog(project);
+      renderPanel(project);
 
-      fireEvent.click(screen.getByTestId('acceptance-open'));
+      await openPanel();
 
-      await screen.findByRole('heading', { name: 'Дата приёмки' });
       expect(localStorage.getItem(draftKey(10))).toBeNull();
+      expect(screen.queryByTestId('acceptance-stale-banner')).not.toBeInTheDocument();
+      expect(screen.getByTestId('acceptance-date-chip')).toHaveTextContent('17.05.2026');
     });
 
-    it('opens the date dialog for a corrupted draft and removes it', async () => {
+    it('removes a corrupted draft and keeps the default session', async () => {
       const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
       localStorage.setItem(draftKey(10), '{not json');
-      renderDialog(project);
+      renderPanel(project);
 
-      fireEvent.click(screen.getByTestId('acceptance-open'));
+      await openPanel();
 
-      await screen.findByRole('heading', { name: 'Дата приёмки' });
       expect(localStorage.getItem(draftKey(10))).toBeNull();
+      expect(screen.getByTestId('acceptance-date-chip')).toHaveTextContent('17.05.2026');
     });
 
     it('keeps independent drafts for different projects', async () => {
@@ -1292,13 +1314,14 @@ describe('EquipmentAcceptanceDialog', () => {
         id: 11,
         bookings: [makeBooking({ id: 1 })],
       });
-      renderDialog(otherProject);
+      renderPanel(otherProject);
 
-      fireEvent.click(screen.getByTestId('acceptance-open'));
+      await openPanel();
 
-      await screen.findByRole('heading', { name: 'Дата приёмки' });
+      expect(screen.queryByTestId('acceptance-stale-banner')).not.toBeInTheDocument();
       expect(storedDraft(10)?.accepted_ids).toEqual([1]);
       expect(storedDraft(11)).toBeNull();
+      expect(screen.getByTestId('acceptance-date-chip')).toHaveTextContent('17.05.2026');
     });
 
     it('refreshes updated_at on a real edit but not on a restore', async () => {
@@ -1309,10 +1332,9 @@ describe('EquipmentAcceptanceDialog', () => {
         accepted_ids: [1],
         updated_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
       });
-      renderDialog(project);
+      renderPanel(project);
 
-      fireEvent.click(screen.getByTestId('acceptance-open'));
-      await screen.findByTestId('acceptance-list');
+      await openPanel();
 
       expect(storedDraft()?.updated_at).toBe(seeded.updated_at);
 
@@ -1324,13 +1346,12 @@ describe('EquipmentAcceptanceDialog', () => {
       expect(storedDraft()?.accepted_ids).toEqual([1, 2]);
     });
 
-    it('clears the draft and the marks on a confirmed reset, keeping the modal open', async () => {
+    it('clears the draft and the marks on a confirmed reset, keeping the page open', async () => {
       const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
       seedDraft(10, { accepted_ids: [1] });
-      renderDialog(project);
+      renderPanel(project);
 
-      fireEvent.click(screen.getByTestId('acceptance-open'));
-      await screen.findByTestId('acceptance-list');
+      await openPanel();
       expect(storedDraft()).not.toBeNull();
       expect(screen.getByTestId('acceptance-draft-indicator')).toBeInTheDocument();
 
@@ -1356,8 +1377,8 @@ describe('EquipmentAcceptanceDialog', () => {
 
     it('keeps marks and the draft when the reset is cancelled', async () => {
       const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
-      renderDialog(project);
-      await openModal();
+      renderPanel(project);
+      await openPanel();
 
       fireEvent.click(acceptButton(1));
       fireEvent.click(screen.getByTestId('acceptance-reset'));
@@ -1379,8 +1400,8 @@ describe('EquipmentAcceptanceDialog', () => {
           makeBooking({ id: 2, equipment_name: 'Штатив' }),
         ],
       });
-      renderDialog(project);
-      await openModal();
+      renderPanel(project);
+      await openPanel();
 
       fireEvent.click(acceptButton(1));
       fireEvent.change(searchInput(), { target: { value: 'Штатив' } });
@@ -1402,8 +1423,8 @@ describe('EquipmentAcceptanceDialog', () => {
         .spyOn(projectsService, 'applyAcceptance')
         .mockRejectedValueOnce(new Error('Сервер недоступен'))
         .mockResolvedValueOnce(project);
-      renderDialog(project);
-      await openModal();
+      const { onDone } = renderPanel(project);
+      await openPanel();
 
       fireEvent.click(acceptButton(1));
       fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
@@ -1416,22 +1437,20 @@ describe('EquipmentAcceptanceDialog', () => {
       fireEvent.click(submit);
 
       await waitFor(() => expect(localStorage.getItem(draftKey(10))).toBeNull());
-      await waitFor(() =>
-        expect(screen.queryByTestId('acceptance-list')).not.toBeInTheDocument(),
-      );
+      await waitFor(() => expect(onDone).toHaveBeenCalled());
       expect(applySpy).toHaveBeenCalledTimes(2);
     });
 
-    it('warns once per session when the draft cannot be stored, and again after reopening', async () => {
+    it('warns once per session when the draft cannot be stored, and again after remounting', async () => {
       const project = makeProject({
         bookings: [makeBooking({ id: 1 }), makeBooking({ id: 2 })],
       });
       vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
         throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
       });
-      renderDialog(project);
+      const first = renderPanel(project);
 
-      await openModal();
+      await openPanel();
 
       // An untouched session writes nothing, so it cannot warn.
       expect(toast.warning).not.toHaveBeenCalled();
@@ -1448,12 +1467,10 @@ describe('EquipmentAcceptanceDialog', () => {
       expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 2');
       expect(toast.warning).toHaveBeenCalledTimes(1);
 
-      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-      await waitFor(() =>
-        expect(screen.queryByTestId('acceptance-list')).not.toBeInTheDocument(),
-      );
+      first.unmount();
 
-      await openModal();
+      renderPanel(project);
+      await openPanel();
       fireEvent.click(acceptButton(1));
 
       expect(toast.warning).toHaveBeenCalledTimes(2);

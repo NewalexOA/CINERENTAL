@@ -26,11 +26,10 @@ import { Textarea } from '../../../components/ui/textarea';
 import { Input } from '../../../components/ui/input';
 import { Label } from '../../../components/ui/label';
 import { AddEquipmentDialog } from '../components/AddEquipmentDialog';
-import { EquipmentAcceptanceDialog } from '../components/EquipmentAcceptanceDialog';
 import { comparePrintOrder } from '../utils/bookingOrder';
 import { getPositionStatus } from '../utils/positionStatus';
 import { Badge } from '../../../components/ui/badge';
-import { ArrowLeft, Trash2, Plus, Calendar as CalendarIcon, User, Printer, Minus, Save, Edit, AlertTriangle } from 'lucide-react';
+import { ArrowLeft, Trash2, Plus, Calendar as CalendarIcon, User, Printer, Minus, Save, Edit, AlertTriangle, Check } from 'lucide-react';
 import { useState, useEffect, useMemo } from 'react';
 import { toast } from 'sonner';
 import { DateRange } from 'react-day-picker';
@@ -427,7 +426,17 @@ export default function ProjectDetailsPage() {
             </span>
           </h2>
           <div className="flex items-center gap-2">
-            <EquipmentAcceptanceDialog key={project.id} project={project} />
+            {(project.status === ProjectStatus.ACTIVE || project.status === ProjectStatus.COMPLETED) && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-6 text-xs"
+                data-testid="acceptance-open"
+                onClick={() => navigate(`/projects/${project.id}/acceptance`)}
+              >
+                <Check className="mr-1 h-3 w-3" /> Принять
+              </Button>
+            )}
             <Button size="sm" className="h-6 text-xs" onClick={() => setIsAddEquipmentOpen(true)}>
               <Plus className="mr-1 h-3 w-3" /> Добавить
             </Button>
