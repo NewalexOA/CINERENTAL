@@ -25,13 +25,20 @@ vi.mock('sonner', () => ({
 const scannerMock = vi.hoisted(() => ({
   start: vi.fn(),
   stop: vi.fn(),
-  state: { onScan: null as ((barcode: string) => void | Promise<void>) | null },
+  state: {
+    onScan: null as ((barcode: string) => void | Promise<void>) | null,
+    isActive: true,
+  },
 }));
 
 vi.mock('../../../../hooks/useBarcodeScanner', () => ({
   useBarcodeScanner: (options: { onScan: (barcode: string) => void | Promise<void> }) => {
     scannerMock.state.onScan = options.onScan;
-    return { isActive: true, start: scannerMock.start, stop: scannerMock.stop };
+    return {
+      isActive: scannerMock.state.isActive,
+      start: scannerMock.start,
+      stop: scannerMock.stop,
+    };
   },
 }));
 
@@ -62,6 +69,43 @@ class ResizeObserverStub {
   observe() {}
   unobserve() {}
   disconnect() {}
+}
+
+// The panel switches to the narrow layout below 1 280 px. jsdom has no real
+// media queries, so the tests own the matchMedia object: the panel registers a
+// `change` listener, and `setWideLayout` fires it like a resize would.
+const layoutMock = vi.hoisted(() => ({
+  wide: true,
+  listeners: new Set<(event: MediaQueryListEvent) => void>(),
+}));
+
+function installMatchMedia() {
+  window.matchMedia = ((media: string) => ({
+    get matches() {
+      return layoutMock.wide;
+    },
+    media,
+    onchange: null,
+    addEventListener: (type: string, listener: (event: MediaQueryListEvent) => void) => {
+      if (type === 'change') layoutMock.listeners.add(listener);
+    },
+    removeEventListener: (type: string, listener: (event: MediaQueryListEvent) => void) => {
+      if (type === 'change') layoutMock.listeners.delete(listener);
+    },
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  })) as unknown as typeof window.matchMedia;
+}
+
+/** Cross the 1280 px breakpoint exactly as the media listener would. */
+function setWideLayout(wide: boolean) {
+  layoutMock.wide = wide;
+  act(() => {
+    layoutMock.listeners.forEach((listener) =>
+      listener({ matches: wide } as MediaQueryListEvent),
+    );
+  });
 }
 
 function makeBooking(overrides: Partial<Booking> & Pick<Booking, 'id'>): Booking {
@@ -158,12 +202,17 @@ function storedDraft(projectId = 10): AcceptanceDraft | null {
 
 const row = (bookingId: number) => screen.getByTestId(`acceptance-row-${bookingId}`);
 const acceptButton = (bookingId: number) =>
-  within(row(bookingId)).getByRole('button', { name: /^Принять:/ });
+  within(row(bookingId)).getByRole('button', { name: /^Отметить к приёмке:/ });
 const clearMarkButton = (bookingId: number) =>
   within(row(bookingId)).getByRole('button', { name: /^Снять отметку:/ });
 const revertButton = (bookingId: number) =>
-  within(row(bookingId)).getByRole('button', { name: /^Отменить приёмку:/ });
-const searchInput = () => screen.getByLabelText('Поиск позиций');
+  within(row(bookingId)).getByRole('button', { name: /^Отметить к откату:/ });
+const searchInput = () =>
+  screen.getByLabelText('Сканирование и поиск позиций: Enter отмечает найденную позицию');
+/** The only button that writes to the database, in either layout. */
+const submitButton = () => screen.getByTestId('acceptance-submit');
+const acceptedCountCell = () => screen.getByTestId('acceptance-accepted-count');
+const revertedCountCell = () => screen.getByTestId('acceptance-reverted-count');
 
 /** Enter in the search input — the first of the two scan entrances. */
 const scan = (barcode: string) => {
@@ -217,12 +266,16 @@ const notFoundError = () =>
 beforeAll(() => {
   globalThis.ResizeObserver = ResizeObserverStub as unknown as typeof ResizeObserver;
   Element.prototype.scrollIntoView = () => {};
+  installMatchMedia();
 });
 
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
   scannerMock.state.onScan = null;
+  scannerMock.state.isActive = true;
+  layoutMock.wide = true;
+  layoutMock.listeners.clear();
   // Default lookup: the barcode exists nowhere unless a test says otherwise.
   equipmentApiMock.getByBarcode.mockRejectedValue(notFoundError());
   // Default equipment card: the description is what the preview shows.
@@ -311,14 +364,7 @@ describe('EquipmentAcceptancePanel', () => {
     renderPanel(project);
     await openPanel();
 
-    for (const header of [
-      'Оборудование',
-      'Штрих-код / S/N',
-      'Категория',
-      'Кол-во',
-      'Статус',
-      'Действие',
-    ]) {
+    for (const header of ['Позиция', 'Состояние', 'В этой сессии', 'Действие']) {
       expect(screen.getByRole('columnheader', { name: header })).toBeInTheDocument();
     }
 
@@ -326,7 +372,10 @@ describe('EquipmentAcceptancePanel', () => {
     expect(within(row(1)).getByText('BC-1')).toBeInTheDocument();
     expect(within(row(1)).getByText('S/N SN-1')).toBeInTheDocument();
     expect(within(row(1)).getByText('Камеры')).toBeInTheDocument();
-    expect(within(row(1)).getByText('×3')).toBeInTheDocument();
+    expect(within(row(1)).getByText('3 шт.')).toBeInTheDocument();
+    expect(within(row(1)).getByText('В аренде')).toBeInTheDocument();
+    // An untouched position has nothing to apply in this session.
+    expect(within(row(1)).getByText('—')).toBeInTheDocument();
   });
 
   it('marks an active row as accepted and submits accepted_booking_ids', async () => {
@@ -345,11 +394,11 @@ describe('EquipmentAcceptancePanel', () => {
     fireEvent.click(markButton);
 
     expect(clearMarkButton(1)).toHaveAttribute('aria-pressed', 'true');
-    expect(row(1)).toHaveClass('bg-primary/5');
+    expect(row(1)).toHaveClass('bg-emerald-50');
     expect(within(row(1)).getByText('Будет принято')).toBeInTheDocument();
-    expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 1');
+    expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*1$/);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
+    fireEvent.click(submitButton());
 
     await waitFor(() =>
       expect(applySpy).toHaveBeenCalledWith(project.id, {
@@ -383,13 +432,13 @@ describe('EquipmentAcceptancePanel', () => {
     fireEvent.click(revertButton(2));
 
     expect(clearMarkButton(2)).toBeInTheDocument();
-    expect(row(2)).not.toHaveClass('bg-primary/5');
+    expect(row(2)).not.toHaveClass('bg-emerald-50');
     expect(within(row(2)).getByText('На откате')).toBeInTheDocument();
-    expect(screen.getByTestId('acceptance-reverted-count')).toHaveTextContent(
-      'К отмене приёмки: 1',
+    expect(revertedCountCell()).toHaveTextContent(
+      /К откату приёмки\s*1$/
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
+    fireEvent.click(submitButton());
 
     await waitFor(() =>
       expect(applySpy).toHaveBeenCalledWith(project.id, {
@@ -400,7 +449,7 @@ describe('EquipmentAcceptancePanel', () => {
     );
   });
 
-  it('shows an info toast and does not call the service when nothing is marked', async () => {
+  it('disables the submit button when nothing is marked and never calls the service', async () => {
     const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
     const applySpy = vi
       .spyOn(projectsService, 'applyAcceptance')
@@ -408,11 +457,12 @@ describe('EquipmentAcceptancePanel', () => {
     renderPanel(project);
     await openPanel();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
+    const submit = submitButton();
+    expect(submit).toBeDisabled();
+    expect(submit).toHaveTextContent('Подтвердить приёмку · 0');
 
-    await waitFor(() =>
-      expect(toast.info).toHaveBeenCalledWith('Отметьте хотя бы одну позицию'),
-    );
+    fireEvent.click(submit);
+
     expect(applySpy).not.toHaveBeenCalled();
     expect(screen.getByTestId('acceptance-list')).toBeInTheDocument();
   });
@@ -444,16 +494,16 @@ describe('EquipmentAcceptancePanel', () => {
     await openPanel();
 
     fireEvent.click(acceptButton(1));
-    fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
+    fireEvent.click(submitButton());
 
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith('Бронь 1 недоступна для отката'),
     );
     // A failed submit keeps the selection intact so the manager can retry.
     const markedButton = clearMarkButton(1);
-    expect(markedButton).toHaveTextContent('Отмена');
+    expect(markedButton).toHaveTextContent('Снять отметку');
     expect(markedButton).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 1');
+    expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*1$/);
     expect(screen.getByTestId('acceptance-list')).toBeInTheDocument();
   });
 
@@ -467,10 +517,10 @@ describe('EquipmentAcceptancePanel', () => {
     await openPanel();
 
     fireEvent.click(acceptButton(1));
-    fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
+    fireEvent.click(submitButton());
 
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Сервер недоступен'));
-    const submit = screen.getByRole('button', { name: 'Подтвердить' });
+    const submit = submitButton();
     await waitFor(() => expect(submit).toBeEnabled());
 
     fireEvent.click(submit);
@@ -490,7 +540,7 @@ describe('EquipmentAcceptancePanel', () => {
     await openPanel();
 
     fireEvent.click(acceptButton(1));
-    const search = screen.getByLabelText('Поиск позиций');
+    const search = searchInput();
     fireEvent.change(search, { target: { value: 'Штатив' } });
     expect(screen.queryByTestId('acceptance-row-1')).not.toBeInTheDocument();
 
@@ -502,7 +552,7 @@ describe('EquipmentAcceptancePanel', () => {
     // The draft is the same UI snapshot: marks and date come back, search does not.
     expect(clearMarkButton(1)).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByTestId('acceptance-date-chip')).toHaveTextContent('17.05.2026');
-    expect(screen.getByLabelText('Поиск позиций')).toHaveValue('');
+    expect(searchInput()).toHaveValue('');
     expect(row(2)).toBeInTheDocument();
   });
 
@@ -533,7 +583,7 @@ describe('EquipmentAcceptancePanel', () => {
     renderPanel(project);
     await openPanel();
 
-    const search = screen.getByLabelText('Поиск позиций');
+    const search = searchInput();
 
     const cases: Array<[string, number]> = [
       ['sony', 1],
@@ -569,31 +619,33 @@ describe('EquipmentAcceptancePanel', () => {
 
     fireEvent.click(acceptButton(1));
 
-    const search = screen.getByLabelText('Поиск позиций');
+    const search = searchInput();
     fireEvent.change(search, { target: { value: 'Штатив' } });
     expect(screen.queryByTestId('acceptance-row-1')).not.toBeInTheDocument();
 
     fireEvent.change(search, { target: { value: '' } });
 
     expect(clearMarkButton(1)).toBeInTheDocument();
-    expect(row(1)).toHaveClass('bg-primary/5');
+    expect(row(1)).toHaveClass('bg-emerald-50');
   });
 
-  it('highlights bulk rows as a whole row and marks selection with a ring', async () => {
+  it('shows the bulk marker and tints a bulk row neutrally, never amber', async () => {
     const project = makeProject({
       bookings: [makeBooking({ id: 1, quantity: 5, serial_number: undefined })],
     });
     renderPanel(project);
     await openPanel();
 
-    expect(row(1)).toHaveClass('bg-amber-500/10');
-    expect(within(row(1)).getByText('×5')).toBeInTheDocument();
+    // Amber is reserved for the "На откате" session mark: a quantity row must
+    // not look like a revert mark.
+    expect(row(1)).toHaveClass('bg-muted/40');
+    expect(row(1)).not.toHaveClass('bg-amber-500/10');
+    expect(within(row(1)).getByText('5 шт.')).toBeInTheDocument();
 
     fireEvent.click(acceptButton(1));
 
-    expect(row(1)).toHaveClass('bg-amber-500/10');
-    expect(row(1)).toHaveClass('ring-primary');
-    expect(row(1)).not.toHaveClass('bg-primary/5');
+    expect(row(1)).toHaveClass('bg-emerald-50');
+    expect(row(1)).not.toHaveClass('bg-muted/40');
   });
 
   it('changes the session date from the sidebar chip without leaving the page', async () => {
@@ -626,7 +678,7 @@ describe('EquipmentAcceptancePanel', () => {
     expect(within(row(2)).getByText('Возвращено, 15.05.2026')).toBeInTheDocument();
 
     fireEvent.click(acceptButton(1));
-    fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
+    fireEvent.click(submitButton());
 
     await waitFor(() =>
       expect(applySpy).toHaveBeenCalledWith(project.id, {
@@ -652,8 +704,8 @@ describe('EquipmentAcceptancePanel', () => {
 
       scan('bc-1');
 
-      expect(row(1)).toHaveClass('bg-primary/5');
-      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 1');
+      expect(row(1)).toHaveClass('bg-emerald-50');
+      expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*1$/);
       expect(searchInput()).toHaveValue('');
       // The full list stays visible after a hit.
       expect(row(1)).toBeInTheDocument();
@@ -695,11 +747,88 @@ describe('EquipmentAcceptancePanel', () => {
       scan('BC-1');
       scan('BC-1');
 
-      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 1');
+      expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*1$/);
       expect(clearMarkButton(1)).toHaveAttribute('aria-pressed', 'true');
       expect(toast.info).toHaveBeenCalledWith('Уже принято');
       expect(feedbackMock.triggerFeedback).toHaveBeenLastCalledWith('duplicate');
       expect(screen.getByTestId('acceptance-preview-project')).toHaveTextContent('Камера Sony');
+      // The toast reports the repeat, while the panel reads the live state of the
+      // position: it is still marked for acceptance, so it stays «Будет принято».
+      const result = screen.getByTestId('acceptance-scan-result');
+      expect(within(result).getByText('Будет принято')).toBeInTheDocument();
+      expect(screen.getByTestId('acceptance-scan-note')).toHaveTextContent(
+        'Отмечено к приёмке. После «Подтвердить» позиция получит дату возврата 17.05.2026.',
+      );
+    });
+
+    it('closes the result panel on the next scan', async () => {
+      renderPanel(twoRows());
+      await openPanel();
+
+      scan('BC-1');
+      expect(screen.getByTestId('acceptance-scan-result')).toHaveTextContent('Камера Sony');
+
+      scan('BC-2');
+
+      const result = screen.getByTestId('acceptance-scan-result');
+      expect(result).toHaveTextContent('Штатив');
+      expect(result).not.toHaveTextContent('Камера Sony');
+    });
+
+    it('recomputes the result panel when the session mark is removed', async () => {
+      renderPanel(twoRows());
+      await openPanel();
+
+      scan('BC-1');
+      expect(screen.getByTestId('acceptance-scan-result')).toHaveTextContent('Будет принято');
+
+      fireEvent.click(clearMarkButton(1));
+
+      const result = screen.getByTestId('acceptance-scan-result');
+      expect(within(result).getByText('В аренде')).toBeInTheDocument();
+      expect(within(result).queryByText('Будет принято')).not.toBeInTheDocument();
+      expect(screen.getByTestId('acceptance-scan-note')).toHaveTextContent(
+        'Позиция не отмечена — после «Подтвердить» она останется в аренде.',
+      );
+      expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*0$/);
+    });
+
+    it('recomputes the result panel when an accepted row is marked for revert and back', async () => {
+      const project = makeProject({
+        bookings: [
+          makeBooking({
+            id: 2,
+            barcode: 'BC-2',
+            actual_return_date: '2026-05-15T00:00:00Z',
+            booking_status: BookingStatus.COMPLETED,
+          }),
+        ],
+      });
+      renderPanel(project);
+      await openPanel();
+
+      scan('BC-2');
+      expect(screen.getByTestId('acceptance-scan-result')).toHaveTextContent(
+        /Уже принято, 15\.05\.2026/,
+      );
+
+      fireEvent.click(revertButton(2));
+
+      const result = screen.getByTestId('acceptance-scan-result');
+      expect(within(result).getByText('На откате')).toBeInTheDocument();
+      expect(within(result).queryByText(/Уже принято/)).not.toBeInTheDocument();
+      expect(screen.getByTestId('acceptance-scan-note')).toHaveTextContent(
+        'Отмечено к откату. После «Подтвердить» у позиции будет снята дата возврата 15.05.2026.',
+      );
+
+      fireEvent.click(clearMarkButton(2));
+
+      expect(screen.getByTestId('acceptance-scan-result')).toHaveTextContent(
+        /Уже принято, 15\.05\.2026/,
+      );
+      expect(screen.getByTestId('acceptance-scan-note')).toHaveTextContent(
+        /Позиция уже принята 15\.05\.2026/,
+      );
     });
 
     it('clears the revert mark when a row queued for revert is scanned', async () => {
@@ -718,20 +847,25 @@ describe('EquipmentAcceptancePanel', () => {
       await openPanel();
 
       fireEvent.click(revertButton(2));
-      expect(screen.getByTestId('acceptance-reverted-count')).toHaveTextContent(
-        'К отмене приёмки: 1',
+      expect(revertedCountCell()).toHaveTextContent(
+        /К откату приёмки\s*1$/
       );
 
       scan('BC-2');
 
-      expect(screen.getByTestId('acceptance-reverted-count')).toHaveTextContent(
-        'К отмене приёмки: 0',
+      expect(revertedCountCell()).toHaveTextContent(
+        /К откату приёмки\s*0$/
       );
       // Back to the non-reverted action, i.e. the row is accepted again.
       expect(revertButton(2)).toBeInTheDocument();
       expect(feedbackMock.triggerFeedback).toHaveBeenLastCalledWith('success');
       expect(toast.info).toHaveBeenCalledWith('Откат отменён');
       expect(screen.getByTestId('acceptance-preview-project')).toHaveTextContent('Штатив');
+      const result = screen.getByTestId('acceptance-scan-result');
+      expect(within(result).getByText('Откат отменён')).toBeInTheDocument();
+      expect(screen.getByTestId('acceptance-scan-note')).toHaveTextContent(
+        'Откат отменён. Позиция останется принятой 15.05.2026.',
+      );
     });
 
     it('shows a foreign card and marks nothing for a barcode of another project', async () => {
@@ -752,27 +886,36 @@ describe('EquipmentAcceptancePanel', () => {
       expect(foreign).toHaveTextContent('Чужая камера');
       expect(foreign).toHaveTextContent('SN-99');
       expect(foreign).toHaveTextContent('Верхняя ручка (2x); площадка; кабели');
-      expect(foreign).toHaveClass('bg-amber-500/10');
+      expect(screen.getByTestId('acceptance-scan-note')).toHaveTextContent(
+        'Оборудование есть в системе, но не забронировано в этом проекте. Отметка не поставлена.',
+      );
 
-      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
+      expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*0$/);
       expect(acceptButton(1)).toHaveAttribute('aria-pressed', 'false');
     });
 
-    it('clears the preview and reports an unknown barcode', async () => {
+    it('replaces the result with a not-found panel for an unknown barcode', async () => {
       const project = twoRows();
       renderPanel(project);
       await openPanel();
 
-      // A project hit first, so the clearing below is observable.
+      // A project hit first, so the replacement below is observable.
       scan('BC-1');
       expect(screen.getByTestId('acceptance-preview')).toBeInTheDocument();
 
       scan('UNKNOWN-1');
 
       await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Штрих-код не найден'));
-      expect(screen.queryByTestId('acceptance-preview')).not.toBeInTheDocument();
+      expect(screen.getByTestId('acceptance-preview-missing')).toBeInTheDocument();
+      expect(screen.getByTestId('acceptance-scan-result')).toHaveTextContent(
+        'Штрих-код не найден',
+      );
+      expect(screen.getByTestId('acceptance-scan-note')).toHaveTextContent(
+        'Такого оборудования нет в системе. Отметка не поставлена.',
+      );
+      expect(screen.queryByTestId('acceptance-preview-project')).not.toBeInTheDocument();
       expect(feedbackMock.triggerFeedback).toHaveBeenLastCalledWith('not_found');
-      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 1');
+      expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*1$/);
     });
 
     it('refuses PENDING, CONFIRMED and CANCELLED bookings with a toast and no mark', async () => {
@@ -796,10 +939,16 @@ describe('EquipmentAcceptancePanel', () => {
         expect(toast.error).toHaveBeenLastCalledWith('Эту бронь нельзя принять');
         expect(feedbackMock.triggerFeedback).toHaveBeenLastCalledWith('not_found');
         expect(screen.getByTestId('acceptance-preview-project')).toBeInTheDocument();
-        expect(row(bookingId)).not.toHaveClass('bg-primary/5');
+        expect(row(bookingId)).not.toHaveClass('bg-emerald-50');
+        // The panel names the whole outcome, not only the toast.
+        const result = screen.getByTestId('acceptance-scan-result');
+        expect(within(result).getByText('Нельзя принять')).toBeInTheDocument();
+        expect(screen.getByTestId('acceptance-scan-note')).toHaveTextContent(
+          'Эту бронь нельзя принять в этом статусе. Отметка не поставлена.',
+        );
       }
 
-      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
+      expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*0$/);
       expect(equipmentApiMock.getByBarcode).not.toHaveBeenCalled();
     });
 
@@ -828,8 +977,8 @@ describe('EquipmentAcceptancePanel', () => {
       expect(scannerMock.state.onScan).not.toBeNull();
       await globalScan('BC-2');
 
-      expect(row(2)).toHaveClass('bg-primary/5');
-      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 1');
+      expect(row(2)).toHaveClass('bg-emerald-50');
+      expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*1$/);
       expect(searchInput()).toHaveValue('');
       expect(screen.getByTestId('acceptance-preview-project')).toHaveTextContent('Штатив');
       expect(feedbackMock.triggerFeedback).toHaveBeenCalledWith('success');
@@ -845,8 +994,8 @@ describe('EquipmentAcceptancePanel', () => {
       scan('BC-1');
       expect(screen.getByTestId('acceptance-preview')).toBeInTheDocument();
 
-      fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
-      await screen.findByRole('button', { name: 'Сохранение...' });
+      fireEvent.click(submitButton());
+      await screen.findByText('Сохранение...');
 
       expect(scannerMock.stop).toHaveBeenCalled();
     });
@@ -872,7 +1021,9 @@ describe('EquipmentAcceptancePanel', () => {
 
       await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Штрих-код не найден'));
       expect(equipmentApiMock.getByBarcode).toHaveBeenCalledWith('UNKNOWN-1');
-      expect(screen.queryByTestId('acceptance-preview')).not.toBeInTheDocument();
+      expect(screen.getByTestId('acceptance-preview-missing')).toBeInTheDocument();
+      // The missing code itself is named in the result panel.
+      expect(screen.getByTestId('acceptance-scan-result')).toHaveTextContent('UNKNOWN-1');
 
       // The same path ends in the foreign card when the code exists elsewhere.
       equipmentApiMock.getByBarcode.mockResolvedValueOnce(foreignEquipment);
@@ -882,7 +1033,7 @@ describe('EquipmentAcceptancePanel', () => {
         expect(toast.error).toHaveBeenLastCalledWith('Позиция не из этого проекта'),
       );
       expect(screen.getByTestId('acceptance-preview-foreign')).toBeInTheDocument();
-      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
+      expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*0$/);
     });
 
     it('drops a malformed barcode from the global path without a lookup', async () => {
@@ -894,7 +1045,7 @@ describe('EquipmentAcceptancePanel', () => {
 
       expect(equipmentApiMock.getByBarcode).not.toHaveBeenCalled();
       expect(toast.error).not.toHaveBeenCalled();
-      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
+      expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*0$/);
     });
 
     it('shows the network error message for a non-404 lookup failure', async () => {
@@ -948,7 +1099,7 @@ describe('EquipmentAcceptancePanel', () => {
       });
 
       expect(screen.queryByTestId('acceptance-preview')).not.toBeInTheDocument();
-      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
+      expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*0$/);
     });
 
     it('refuses to mark when several project bookings share one barcode', async () => {
@@ -965,11 +1116,16 @@ describe('EquipmentAcceptancePanel', () => {
 
       expect(toast.error).toHaveBeenCalledWith('Найдено несколько позиций с этим штрих-кодом');
       expect(feedbackMock.triggerFeedback).toHaveBeenLastCalledWith('not_found');
-      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
-      expect(row(1)).not.toHaveClass('bg-primary/5');
-      expect(row(2)).not.toHaveClass('bg-primary/5');
+      expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*0$/);
+      expect(row(1)).not.toHaveClass('bg-emerald-50');
+      expect(row(2)).not.toHaveClass('bg-emerald-50');
       // The preview still names the first match so the manager sees the conflict.
       expect(screen.getByTestId('acceptance-preview-project')).toHaveTextContent('Камера A');
+      const result = screen.getByTestId('acceptance-scan-result');
+      expect(within(result).getByText('Несколько позиций')).toBeInTheDocument();
+      expect(screen.getByTestId('acceptance-scan-note')).toHaveTextContent(
+        'Найдено несколько позиций с этим штрих-кодом. Отметка не поставлена — выберите позицию в списке.',
+      );
       expect(equipmentApiMock.getByBarcode).not.toHaveBeenCalled();
     });
 
@@ -979,12 +1135,12 @@ describe('EquipmentAcceptancePanel', () => {
       await openPanel();
 
       fireEvent.click(acceptButton(1));
-      fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
-      await screen.findByRole('button', { name: 'Сохранение...' });
+      fireEvent.click(submitButton());
+      await screen.findByText('Сохранение...');
 
       await globalScan('BC-2');
 
-      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 1');
+      expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*1$/);
       expect(toast.error).not.toHaveBeenCalled();
       expect(screen.queryByTestId('acceptance-preview')).not.toBeInTheDocument();
     });
@@ -1021,11 +1177,11 @@ describe('EquipmentAcceptancePanel', () => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
       expect(screen.getByTestId('acceptance-date-chip')).toHaveTextContent('16.05.2026');
       expect(clearMarkButton(1)).toHaveAttribute('aria-pressed', 'true');
-      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 1');
+      expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*1$/);
       expect(acceptButton(2)).toHaveAttribute('aria-pressed', 'false');
       expect(toast.info).toHaveBeenCalledWith('Черновик приёмки восстановлен');
       expect(screen.getByTestId('acceptance-draft-indicator')).toHaveTextContent(
-        'Черновик от 16.05.2026',
+        /Черновик сохранён в \d{2}:\d{2}/,
       );
     });
 
@@ -1041,16 +1197,14 @@ describe('EquipmentAcceptancePanel', () => {
 
       await openPanel();
       expect(screen.getByTestId('acceptance-stale-banner')).toBeInTheDocument();
-      expect(
-        screen.getByText(
-          'Черновик приёмки от 16.05.2026: к приёмке 1, к отмене приёмки 0. Черновик хранится в этом браузере 24 часа.',
-        ),
-      ).toBeInTheDocument();
+      expect(screen.getByTestId('acceptance-stale-banner')).toHaveTextContent(
+        /Черновик от \d{2}\.\d{2}\.\d{4} \d{2}:\d{2}: к приёмке 1, к откату приёмки 0\. Хранится в этом браузере 24 часа — сам он уже не применится\./,
+      );
       // The session starts fresh until the banner is answered.
       expect(screen.getByTestId('acceptance-date-chip')).toHaveTextContent('17.05.2026');
-      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
+      expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*0$/);
 
-      fireEvent.click(screen.getByRole('button', { name: 'Восстановить' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Восстановить черновик' }));
 
       expect(clearMarkButton(1)).toHaveAttribute('aria-pressed', 'true');
       expect(screen.getByTestId('acceptance-date-chip')).toHaveTextContent('16.05.2026');
@@ -1077,7 +1231,7 @@ describe('EquipmentAcceptancePanel', () => {
       await waitFor(() => expect(localStorage.getItem(draftKey(10))).toBeNull());
       expect(screen.queryByTestId('acceptance-stale-banner')).not.toBeInTheDocument();
       expect(screen.getByTestId('acceptance-date-chip')).toHaveTextContent('17.05.2026');
-      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
+      expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*0$/);
       expect(acceptButton(1)).toHaveAttribute('aria-pressed', 'false');
     });
 
@@ -1129,7 +1283,7 @@ describe('EquipmentAcceptancePanel', () => {
 
       await openPanel();
 
-      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 1');
+      expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*1$/);
       expect(screen.queryByTestId('acceptance-row-999')).not.toBeInTheDocument();
       expect(storedDraft()?.updated_at).toBe(seeded.updated_at);
     });
@@ -1146,11 +1300,11 @@ describe('EquipmentAcceptancePanel', () => {
 
       await openPanel();
 
-      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
-      expect(screen.getByTestId('acceptance-reverted-count')).toHaveTextContent(
-        'К отмене приёмки: 0',
+      expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*0$/);
+      expect(revertedCountCell()).toHaveTextContent(
+        /К откату приёмки\s*0$/
       );
-      expect(row(1)).not.toHaveClass('bg-primary/5');
+      expect(row(1)).not.toHaveClass('bg-emerald-50');
       expect(within(row(1)).queryByRole('button')).not.toBeInTheDocument();
       expect(within(row(2)).queryByRole('button')).not.toBeInTheDocument();
     });
@@ -1174,17 +1328,16 @@ describe('EquipmentAcceptancePanel', () => {
       await openPanel();
 
       // The mark is dropped, not flipped into a revert the manager never chose.
-      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
-      expect(screen.getByTestId('acceptance-reverted-count')).toHaveTextContent(
-        'К отмене приёмки: 0',
+      expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*0$/);
+      expect(revertedCountCell()).toHaveTextContent(
+        /К откату приёмки\s*0$/
       );
       expect(revertButton(2)).toHaveAttribute('aria-pressed', 'false');
 
-      fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
+      // Nothing is marked, so the only button that writes is disabled.
+      expect(submitButton()).toBeDisabled();
+      fireEvent.click(submitButton());
 
-      await waitFor(() =>
-        expect(toast.info).toHaveBeenCalledWith('Отметьте хотя бы одну позицию'),
-      );
       expect(applySpy).not.toHaveBeenCalled();
     });
 
@@ -1201,17 +1354,16 @@ describe('EquipmentAcceptancePanel', () => {
       await openPanel();
 
       // The revert mark is dropped, not flipped into an acceptance.
-      expect(screen.getByTestId('acceptance-reverted-count')).toHaveTextContent(
-        'К отмене приёмки: 0',
+      expect(revertedCountCell()).toHaveTextContent(
+        /К откату приёмки\s*0$/
       );
-      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
+      expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*0$/);
       expect(acceptButton(1)).toHaveAttribute('aria-pressed', 'false');
 
-      fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
+      // Nothing is marked, so the only button that writes is disabled.
+      expect(submitButton()).toBeDisabled();
+      fireEvent.click(submitButton());
 
-      await waitFor(() =>
-        expect(toast.info).toHaveBeenCalledWith('Отметьте хотя бы одну позицию'),
-      );
       expect(applySpy).not.toHaveBeenCalled();
     });
 
@@ -1240,12 +1392,12 @@ describe('EquipmentAcceptancePanel', () => {
       renderPanel(project);
       await openPanel();
 
-      expect(screen.getByTestId('acceptance-reverted-count')).toHaveTextContent(
-        'К отмене приёмки: 1',
+      expect(revertedCountCell()).toHaveTextContent(
+        /К откату приёмки\s*1$/
       );
       expect(clearMarkButton(2)).toHaveAttribute('aria-pressed', 'true');
 
-      fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
+      fireEvent.click(submitButton());
 
       await waitFor(() =>
         expect(applySpy).toHaveBeenCalledWith(project.id, {
@@ -1282,7 +1434,7 @@ describe('EquipmentAcceptancePanel', () => {
       expect(screen.queryByTestId('acceptance-stale-banner')).not.toBeInTheDocument();
       expect(localStorage.getItem(draftKey(10))).toBeNull();
       expect(screen.getByTestId('acceptance-date-chip')).toHaveTextContent('17.05.2026');
-      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
+      expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*0$/);
     });
 
     it('treats an empty draft as no draft', async () => {
@@ -1368,7 +1520,7 @@ describe('EquipmentAcceptancePanel', () => {
 
       await waitFor(() => expect(localStorage.getItem(draftKey(10))).toBeNull());
       expect(screen.getByTestId('acceptance-list')).toBeInTheDocument();
-      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 0');
+      expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*0$/);
       expect(acceptButton(1)).toHaveAttribute('aria-pressed', 'false');
       // The session date survives the reset; only the marks and the draft go.
       expect(screen.getByTestId('acceptance-date-chip')).toHaveTextContent('16.05.2026');
@@ -1427,12 +1579,12 @@ describe('EquipmentAcceptancePanel', () => {
       await openPanel();
 
       fireEvent.click(acceptButton(1));
-      fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
+      fireEvent.click(submitButton());
 
       await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Сервер недоступен'));
       expect(storedDraft()?.accepted_ids).toEqual([1]);
 
-      const submit = screen.getByRole('button', { name: 'Подтвердить' });
+      const submit = submitButton();
       await waitFor(() => expect(submit).toBeEnabled());
       fireEvent.click(submit);
 
@@ -1464,7 +1616,7 @@ describe('EquipmentAcceptancePanel', () => {
 
       fireEvent.click(acceptButton(2));
 
-      expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent('К приёмке: 2');
+      expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*2$/);
       expect(toast.warning).toHaveBeenCalledTimes(1);
 
       first.unmount();
@@ -1475,5 +1627,309 @@ describe('EquipmentAcceptancePanel', () => {
 
       expect(toast.warning).toHaveBeenCalledTimes(2);
     });
+
+    it('drops a stale save time when a write fails and shows it again after a successful write', async () => {
+      const project = makeProject({
+        bookings: [makeBooking({ id: 1 }), makeBooking({ id: 2 }), makeBooking({ id: 3 })],
+      });
+      const originalSetItem = Storage.prototype.setItem;
+      let writes = 0;
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+        this: Storage,
+        key: string,
+        value: string,
+      ) {
+        writes += 1;
+        // The second mark cannot be persisted: localStorage is full.
+        if (writes === 2) {
+          throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+        }
+        originalSetItem.call(this, key, value);
+      });
+      renderPanel(project);
+      await openPanel();
+
+      fireEvent.click(acceptButton(1));
+
+      const indicator = screen.getByTestId('acceptance-draft-indicator');
+      expect(indicator).toHaveTextContent(/Черновик сохранён в \d{2}:\d{2}/);
+
+      fireEvent.click(acceptButton(2));
+
+      expect(indicator).toHaveTextContent(
+        'Черновик не сохранён — отметки останутся только в этой вкладке',
+      );
+      expect(indicator).not.toHaveTextContent(/сохранён в \d{2}:\d{2}/);
+      expect(screen.getByTestId('acceptance-draft-card')).toHaveTextContent(
+        '2 отметки хранятся только в текущей вкладке',
+      );
+
+      fireEvent.click(acceptButton(3));
+
+      expect(indicator).toHaveTextContent(/Черновик сохранён в \d{2}:\d{2}/);
+    });
+  });
+
+  describe('session summary', () => {
+    it('forecasts the acceptance result and names the button with its count', async () => {
+      const project = makeProject({
+        bookings: [makeBooking({ id: 1 }), makeBooking({ id: 2 }), makeBooking({ id: 3 })],
+      });
+      renderPanel(project);
+      await openPanel();
+
+      fireEvent.click(acceptButton(1));
+
+      expect(screen.getByTestId('acceptance-summary')).toBeInTheDocument();
+      expect(screen.getByTestId('acceptance-summary-marked')).toHaveTextContent('1');
+      expect(screen.getByTestId('acceptance-outcome')).toHaveTextContent(
+        '1 позиция получит дату возврата 17.05.2026. Остальные 2 останутся в аренде.',
+      );
+      expect(screen.getByTestId('acceptance-unchanged-count')).toHaveTextContent(
+        /Без изменений\s*2$/,
+      );
+      expect(submitButton()).toHaveTextContent('Подтвердить приёмку · 1');
+      expect(submitButton()).toBeEnabled();
+    });
+
+    it('forecasts the revert result for a completed project', async () => {
+      const project = makeProject({
+        status: ProjectStatus.COMPLETED,
+        bookings: [
+          makeBooking({
+            id: 2,
+            actual_return_date: '2026-05-15T00:00:00Z',
+            booking_status: BookingStatus.COMPLETED,
+          }),
+          makeBooking({
+            id: 3,
+            actual_return_date: '2026-05-15T00:00:00Z',
+            booking_status: BookingStatus.COMPLETED,
+          }),
+        ],
+      });
+      renderPanel(project);
+      await openPanel();
+
+      fireEvent.click(revertButton(2));
+
+      expect(screen.getByTestId('acceptance-outcome')).toHaveTextContent(
+        'У 1 позиции будет снята дата возврата — она снова станет в аренде.',
+      );
+      expect(submitButton()).toHaveTextContent('Подтвердить откат · 1');
+    });
+
+    it('labels a mixed delta as «Подтвердить изменения» with the total count', async () => {
+      const project = makeProject({
+        bookings: [
+          makeBooking({ id: 1 }),
+          makeBooking({
+            id: 2,
+            actual_return_date: '2026-05-15T00:00:00Z',
+            booking_status: BookingStatus.COMPLETED,
+          }),
+        ],
+      });
+      renderPanel(project);
+      await openPanel();
+
+      fireEvent.click(acceptButton(1));
+      fireEvent.click(revertButton(2));
+
+      expect(screen.getByTestId('acceptance-outcome')).toHaveTextContent(
+        '1 позиция получит дату возврата 17.05.2026.',
+      );
+      expect(screen.getByTestId('acceptance-outcome')).toHaveTextContent(
+        'У 1 позиции будет снята дата возврата — она снова станет в аренде.',
+      );
+      expect(submitButton()).toHaveTextContent('Подтвердить изменения · 2');
+    });
+
+    it('collapses the summary into a pinned action bar below 1280 px', async () => {
+      layoutMock.wide = false;
+      const project = makeProject({
+        bookings: [makeBooking({ id: 1, equipment_name: 'Камера Sony' })],
+      });
+      const applySpy = vi
+        .spyOn(projectsService, 'applyAcceptance')
+        .mockResolvedValue(project);
+      renderPanel(project);
+      await openPanel();
+
+      // The right column and the session column are gone in the narrow layout.
+      expect(screen.queryByTestId('acceptance-summary')).not.toBeInTheDocument();
+      expect(screen.getByTestId('acceptance-action-bar')).toBeInTheDocument();
+      expect(
+        screen.queryByRole('columnheader', { name: 'В этой сессии' }),
+      ).not.toBeInTheDocument();
+      expect(screen.getByTestId('acceptance-narrow-outcome')).toHaveTextContent(
+        'Пока ничего не отмечено',
+      );
+
+      fireEvent.click(acceptButton(1));
+
+      // The mark badge moves into the second line of the position cell.
+      expect(within(row(1)).getByText('Будет принято')).toBeInTheDocument();
+      expect(screen.getByTestId('acceptance-narrow-outcome')).toHaveTextContent(
+        '1 позиция получит дату возврата 17.05.2026',
+      );
+
+      fireEvent.click(submitButton());
+
+      await waitFor(() =>
+        expect(applySpy).toHaveBeenCalledWith(project.id, {
+          acceptance_date: '2026-05-17',
+          accepted_booking_ids: [1],
+          reverted_booking_ids: [],
+        }),
+      );
+    });
+  });
+
+  describe('number grammar', () => {
+    const bookings = (count: number) =>
+      Array.from({ length: count }, (_, index) => makeBooking({ id: index + 1 }));
+
+    const markAll = (count: number) => {
+      for (let id = 1; id <= count; id += 1) fireEvent.click(acceptButton(id));
+    };
+
+    it('uses the genitive after «из» for 1 position', async () => {
+      renderPanel(makeProject({ bookings: bookings(1) }));
+      await openPanel();
+
+      expect(screen.getByTestId('acceptance-summary')).toHaveTextContent('из 1 позиции');
+      expect(screen.getByTestId('acceptance-summary')).not.toHaveTextContent('из 1 позиция ');
+    });
+
+    it('uses the genitive after «из» for 3 and 14 positions', async () => {
+      const three = renderPanel(makeProject({ bookings: bookings(3) }));
+      await openPanel();
+      expect(screen.getByTestId('acceptance-summary')).toHaveTextContent('из 3 позиций');
+      three.unmount();
+      localStorage.clear();
+
+      renderPanel(makeProject({ bookings: bookings(14) }));
+      await openPanel();
+      expect(screen.getByTestId('acceptance-summary')).toHaveTextContent('из 14 позиций');
+    });
+
+    it('agrees the verb with 1 and 3 marked positions', async () => {
+      const one = renderPanel(makeProject({ bookings: bookings(1) }));
+      await openPanel();
+      markAll(1);
+      expect(screen.getByTestId('acceptance-outcome')).toHaveTextContent(
+        '1 позиция получит дату возврата 17.05.2026.',
+      );
+      expect(screen.getByTestId('acceptance-draft-card')).toHaveTextContent('1 отметка хранится');
+      one.unmount();
+      localStorage.clear();
+
+      renderPanel(makeProject({ bookings: bookings(3) }));
+      await openPanel();
+      markAll(3);
+      expect(screen.getByTestId('acceptance-outcome')).toHaveTextContent(
+        '3 позиции получат дату возврата 17.05.2026.',
+      );
+      expect(screen.getByTestId('acceptance-draft-card')).toHaveTextContent(
+        '3 отметки хранятся',
+      );
+    });
+
+    it('treats 21 by its last digit and 14 as plural', async () => {
+      const twentyOne = renderPanel(makeProject({ bookings: bookings(21) }));
+      await openPanel();
+      markAll(21);
+      expect(screen.getByTestId('acceptance-summary')).toHaveTextContent('из 21 позиции');
+      expect(screen.getByTestId('acceptance-outcome')).toHaveTextContent(
+        '21 позиция получит дату возврата 17.05.2026.',
+      );
+      expect(screen.getByTestId('acceptance-draft-card')).toHaveTextContent(
+        '21 отметка хранится',
+      );
+      twentyOne.unmount();
+      localStorage.clear();
+
+      renderPanel(makeProject({ bookings: bookings(14) }));
+      await openPanel();
+      markAll(14);
+      expect(screen.getByTestId('acceptance-outcome')).toHaveTextContent(
+        '14 позиций получат дату возврата 17.05.2026.',
+      );
+      expect(screen.getByTestId('acceptance-draft-card')).toHaveTextContent(
+        '14 отметок хранятся',
+      );
+    });
+  });
+
+  describe('layout and sidebar cards', () => {
+    it('rebuilds the layout when the 1280 px breakpoint is crossed', async () => {
+      renderPanel(makeProject({ bookings: [makeBooking({ id: 1 })] }));
+      await openPanel();
+
+      expect(screen.getByRole('columnheader', { name: 'В этой сессии' })).toBeInTheDocument();
+      expect(screen.getByTestId('acceptance-summary')).toBeInTheDocument();
+      expect(screen.queryByTestId('acceptance-action-bar')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('acceptance-narrow-outcome')).not.toBeInTheDocument();
+
+      setWideLayout(false);
+
+      expect(
+        screen.queryByRole('columnheader', { name: 'В этой сессии' }),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByTestId('acceptance-summary')).not.toBeInTheDocument();
+      expect(screen.getByTestId('acceptance-action-bar')).toBeInTheDocument();
+      expect(screen.getByTestId('acceptance-narrow-outcome')).toBeInTheDocument();
+
+      setWideLayout(true);
+
+      expect(screen.getByRole('columnheader', { name: 'В этой сессии' })).toBeInTheDocument();
+      expect(screen.getByTestId('acceptance-summary')).toBeInTheDocument();
+      expect(screen.queryByTestId('acceptance-action-bar')).not.toBeInTheDocument();
+    });
+
+    it('shows the date and draft cards, including the saved draft state', async () => {
+      renderPanel(makeProject({ bookings: [makeBooking({ id: 1 })] }));
+      await openPanel();
+
+      const dateCard = screen.getByTestId('acceptance-date-card');
+      expect(dateCard).toHaveTextContent('Дата приёмки');
+      expect(dateCard).toHaveTextContent(
+        'По умолчанию — дата окончания проекта. Одна дата на всю сессию.',
+      );
+
+      const draftCard = screen.getByTestId('acceptance-draft-card');
+      expect(draftCard).toHaveTextContent('Черновика нет');
+      expect(draftCard).toHaveTextContent(
+        'Черновик появится после первой отметки и проживёт 24 часа.',
+      );
+
+      fireEvent.click(acceptButton(1));
+
+      expect(draftCard).toHaveTextContent(/Черновик сохранён в \d{2}:\d{2}/);
+      expect(draftCard).toHaveTextContent('1 отметка хранится в этом браузере 24 часа.');
+    });
+  });
+
+  it('describes the scan field as scanning plus search and links the hint', async () => {
+    renderPanel(makeProject({ bookings: [makeBooking({ id: 1 })] }));
+    await openPanel();
+
+    const input = screen.getByLabelText(
+      'Сканирование и поиск позиций: Enter отмечает найденную позицию',
+    );
+    expect(input).toHaveAccessibleDescription(
+      'Скан сразу отмечает позицию к приёмке. Ручной ввод фильтрует список и ничего не меняет.',
+    );
+  });
+
+  it('does not report the scanner as stopped before it has started', async () => {
+    scannerMock.state.isActive = false;
+    renderPanel(makeProject({ bookings: [makeBooking({ id: 1 })] }));
+    await openPanel();
+
+    const status = screen.getByTestId('acceptance-scanner-status');
+    expect(status).toHaveTextContent('Сканер запускается…');
+    expect(status).not.toHaveTextContent('Сканер остановлен');
   });
 });
