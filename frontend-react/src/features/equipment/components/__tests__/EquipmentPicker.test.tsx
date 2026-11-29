@@ -112,4 +112,17 @@ describe('EquipmentPicker', () => {
     expect(check).toBeDisabled();
     expect(screen.queryByRole('button', { name: /^Добавить в корзину:/ })).not.toBeInTheDocument();
   });
+
+  it('keeps the add button clear of the overlay scrollbar', async () => {
+    renderPicker();
+
+    const region = screen.getByRole('region', { name: 'Каталог оборудования' });
+    expect(region).toHaveClass('[scrollbar-gutter:stable]');
+    expect(region).toHaveClass('pr-2');
+
+    const add = await screen.findByRole('button', {
+      name: 'Добавить в корзину: Объектив Sony NP-FZ100',
+    });
+    expect(add.closest('td')).toHaveClass('pr-3');
+  });
 });

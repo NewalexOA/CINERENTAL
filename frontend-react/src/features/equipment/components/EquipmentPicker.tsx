@@ -133,7 +133,7 @@ export function EquipmentPicker({ onAdd, inCartIds }: EquipmentPickerProps) {
       </div>
 
       <div
-        className="border rounded-md flex-1 overflow-auto"
+        className="border rounded-md flex-1 overflow-auto pr-2 [scrollbar-gutter:stable]"
         role="region"
         aria-label="Каталог оборудования"
         tabIndex={0}
@@ -150,13 +150,13 @@ export function EquipmentPicker({ onAdd, inCartIds }: EquipmentPickerProps) {
           <colgroup>
             <col />
             <col style={{ width: fullCodeColumn ? 248 : 176 }} />
-            <col style={{ width: 40 }} />
+            <col style={{ width: 48 }} />
           </colgroup>
           <TableHeader className="sticky top-0 z-10 bg-muted/60">
             <TableRow className="h-8">
               <TableHead scope="col" className="h-8 py-0">Название</TableHead>
               <TableHead scope="col" className="h-8 py-0">Код</TableHead>
-              <TableHead scope="col" className="h-8 py-0 w-[40px]">
+              <TableHead scope="col" className="h-8 py-0 w-[48px]">
                 <span className="sr-only">Действие</span>
               </TableHead>
             </TableRow>
@@ -187,7 +187,7 @@ export function EquipmentPicker({ onAdd, inCartIds }: EquipmentPickerProps) {
                       </span>
                    </div>
                 </TableCell>
-                <TableCell className="py-1">
+                <TableCell className="py-1 pr-3">
                   {inCart ? (
                     <Button
                       size="icon"
