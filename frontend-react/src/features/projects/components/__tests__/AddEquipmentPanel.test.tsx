@@ -68,13 +68,13 @@ function renderPanel() {
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
 
-  render(
+  const utils = render(
     <QueryClientProvider client={queryClient}>
       <AddEquipmentPanel project={makeProject()} onDone={onDone} />
     </QueryClientProvider>,
   );
 
-  return { onDone };
+  return { ...utils, onDone };
 }
 
 beforeAll(() => {
@@ -98,8 +98,8 @@ describe('AddEquipmentPanel — partial success', () => {
 
     renderPanel();
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Добавить: Камера Sony' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Добавить: Кабель BNC' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Добавить в корзину: Камера Sony' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Добавить в корзину: Кабель BNC' }));
 
     const cart = screen.getByTestId('add-equipment-cart');
     expect(within(cart).getByTestId('cart-item-1')).toBeInTheDocument();
@@ -122,5 +122,55 @@ describe('AddEquipmentPanel — partial success', () => {
       expect(create.mock.calls.filter(([data]) => data.equipment_id === 1)).toHaveLength(1),
     );
     expect(create.mock.calls.filter(([data]) => data.equipment_id === 2)).toHaveLength(2);
+  });
+});
+
+describe('AddEquipmentPanel — shared scan bar', () => {
+  it('has neither the Enter keycap nor a scanner status chip', async () => {
+    const { container } = renderPanel();
+    await screen.findByRole('button', { name: 'Добавить в корзину: Камера Sony' });
+
+    expect(container.querySelector('kbd')).toBeNull();
+    expect(screen.queryByText('Сканер готов')).not.toBeInTheDocument();
+    expect(screen.queryByText('Сканер запущен')).not.toBeInTheDocument();
+    expect(screen.queryByText('Сканер остановлен')).not.toBeInTheDocument();
+  });
+
+  it('links the scan input to the hint under the bar', async () => {
+    renderPanel();
+
+    const input = await screen.findByTestId('scan-input');
+    expect(input).toHaveAccessibleDescription(
+      'Скан и ручной ввод штрихкода добавляют позицию в корзину. Каталог ниже ищет по названию.',
+    );
+  });
+
+  it('adds a scanned position when the scan form is submitted', async () => {
+    vi.spyOn(equipmentService, 'getByBarcode').mockResolvedValue(
+      makeEquipment(1, 'Камера Sony'),
+    );
+    renderPanel();
+
+    const input = await screen.findByTestId('scan-input');
+    fireEvent.change(input, { target: { value: '00000000001' } });
+    fireEvent.submit(input.closest('form') as HTMLFormElement);
+
+    await waitFor(() =>
+      expect(
+        within(screen.getByTestId('add-equipment-cart')).getByTestId('cart-item-1'),
+      ).toBeInTheDocument(),
+    );
+    expect(toast.success).toHaveBeenCalledWith('Добавлено в корзину: Камера Sony', {
+      duration: 2000,
+    });
+  });
+
+  it('gives the cart 44% of every wide layout, with no 1440 px override', async () => {
+    renderPanel();
+
+    const grid = await screen.findByTestId('add-equipment-columns');
+    expect(grid).toHaveClass('xl:grid-cols-[minmax(0,56fr)_minmax(0,44fr)]');
+    expect(grid.className).not.toContain('min-[1440px]');
+    expect(grid).not.toHaveClass('min-[1440px]:grid-cols-[minmax(0,1fr)_488px]');
   });
 });

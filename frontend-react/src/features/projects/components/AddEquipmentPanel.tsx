@@ -4,7 +4,6 @@ import { DateRange } from 'react-day-picker';
 import { toast } from 'sonner';
 import {
   AlertTriangle,
-  Barcode,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -13,7 +12,6 @@ import {
   Minus,
   PackageOpen,
   Plus,
-  ScanLine,
   Trash2,
   X
 } from 'lucide-react';
@@ -22,7 +20,6 @@ import { Badge } from '../../../components/ui/badge';
 import { Button } from '../../../components/ui/button';
 import { Checkbox } from '../../../components/ui/checkbox';
 import { DateTimeRangePicker } from '../../../components/ui/date-range-picker';
-import { Input } from '../../../components/ui/input';
 import { cn } from '../../../lib/utils';
 
 import { Equipment } from '../../../types/equipment';
@@ -31,6 +28,7 @@ import { equipmentService } from '../../../services/equipment';
 import { bookingsService } from '../../../services/bookings';
 import { EquipmentPicker } from '../../equipment/components/EquipmentPicker';
 import { useGlobalScanCapture } from '../hooks/useGlobalScanCapture';
+import { ProjectScanBar } from './ProjectScanBar';
 
 import {
   AddToCartOutcome,
@@ -258,7 +256,7 @@ function CartItemCard({
       </div>
 
       <div className="mt-1.5 space-y-1">
-        <label className="flex items-center gap-2 text-[10.5px] text-muted-foreground">
+        <label className="-my-1 flex min-h-6 items-center gap-2 py-1 text-[10.5px] text-muted-foreground">
           <Checkbox
             checked={entry.use_project_dates}
             aria-label={`Даты проекта для ${entry.name}`}
@@ -652,13 +650,6 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
       ? `Добавить в проект · ${entries.length}`
       : 'Добавить в проект';
 
-  const scanChip =
-    lastScan?.kind === 'error'
-      ? 'Скан не удался'
-      : lastScan?.quantity
-        ? `Добавлено · ${lastScan.quantity} шт.`
-        : 'Сканер готов';
-
   const cartBody = (
     <>
       {lastResult && lastResult.addedNames.length > 0 && (
@@ -689,66 +680,19 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
-      {/* The main action of the warehouse worker: a full-width scan bar. */}
-      <div className="shrink-0">
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            void lookupAndAdd(barcode);
-          }}
-          className="flex h-14 items-center gap-3 rounded-[10px] border-[1.5px] border-neutral-900 bg-card px-3.5"
-        >
-          <Barcode aria-hidden="true" className="h-5 w-5 shrink-0" />
-          <label htmlFor="equipment-scan-input" className="sr-only">
-            Штрихкод оборудования
-          </label>
-          <Input
-            autoFocus
-            id="equipment-scan-input"
-            name="barcode"
-            data-testid="scan-input"
-            className="h-8 flex-1 border-0 bg-transparent px-0 text-sm shadow-none"
-            placeholder="Сканируйте или введите штрихкод — позиция сразу попадёт в корзину"
-            value={barcode}
-            autoComplete="off"
-            autoCapitalize="none"
-            autoCorrect="off"
-            spellCheck={false}
-            enterKeyHint="done"
-            onChange={(event) => setBarcode(event.target.value)}
-          />
-          <kbd className="hidden shrink-0 rounded border border-neutral-200 border-b-2 bg-neutral-50 px-1.5 py-0.5 text-[10.5px] text-muted-foreground sm:block">
-            Enter
-          </kbd>
-          <span
-            className={cn(
-              'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11.5px]',
-              lastScan?.kind === 'error'
-                ? 'border-amber-200 bg-amber-50 text-amber-800'
-                : 'border-emerald-200 bg-emerald-50 text-emerald-700'
-            )}
-          >
-            {isLookingUp ? (
-              <Loader2 className="h-3 w-3 animate-spin" />
-            ) : (
-              <i className="block h-1.5 w-1.5 rounded-full bg-current" />
-            )}
-            {isLookingUp ? 'Поиск…' : scanChip}
-          </span>
-          <Button
-            type="submit"
-            size="sm"
-            className="h-8 shrink-0"
-            disabled={isLookingUp || !barcode.trim()}
-          >
-            {isLookingUp ? <Loader2 className="h-3 w-3 animate-spin" /> : 'Найти'}
-          </Button>
-        </form>
-        <p className="mx-0.5 mt-1 text-[11px] text-muted-foreground">
-          <ScanLine aria-hidden="true" className="mr-1 inline h-3 w-3" />
-          Скан и ручной ввод штрихкода добавляют позицию в корзину. Каталог ниже ищет по названию.
-        </p>
-      </div>
+      {/* The same scan bar as the acceptance page: one shared component. */}
+      <ProjectScanBar
+        value={barcode}
+        onChange={(event) => setBarcode(event.target.value)}
+        onClear={() => setBarcode('')}
+        onSubmit={() => void lookupAndAdd(barcode)}
+        placeholder="Сканируйте или введите штрихкод — позиция сразу попадёт в корзину"
+        ariaLabel="Штрихкод оборудования: Enter добавляет позицию в корзину"
+        hint="Скан и ручной ввод штрихкода добавляют позицию в корзину. Каталог ниже ищет по названию."
+        hintId="equipment-scan-hint"
+        autoFocus
+        testId="scan-input"
+      />
 
       {lastScan && (
         <ScanResultStrip
@@ -786,7 +730,10 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
         </div>
       )}
 
-      <div className="grid min-h-0 flex-1 gap-4 xl:grid-cols-[minmax(0,56fr)_minmax(0,44fr)] xl:gap-6 min-[1440px]:grid-cols-[minmax(0,1fr)_488px]">
+      <div
+        data-testid="add-equipment-columns"
+        className="grid min-h-0 flex-1 gap-4 xl:grid-cols-[minmax(0,56fr)_minmax(0,44fr)] xl:gap-6"
+      >
         {/* Catalogue */}
         <div className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[10px] border bg-card">
           <div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2">
@@ -1060,14 +1007,18 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
                     </Button>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-neutral-600">
-                    <Checkbox
-                      checked={entry.use_project_dates}
-                      aria-label={`Даты проекта для ${entry.name}`}
-                      onCheckedChange={(checked) =>
-                        handleToggleProjectDates(entry.equipment_id, checked === true)
-                      }
-                    />
-                    {entry.use_project_dates ? 'Даты проекта' : entryPeriod(entry, projectPeriod)}
+                    <label className="-my-1 flex min-h-6 items-center gap-1.5 py-1">
+                      <Checkbox
+                        checked={entry.use_project_dates}
+                        aria-label={`Даты проекта для ${entry.name}`}
+                        onCheckedChange={(checked) =>
+                          handleToggleProjectDates(entry.equipment_id, checked === true)
+                        }
+                      />
+                      <span>
+                        {entry.use_project_dates ? 'Даты проекта' : entryPeriod(entry, projectPeriod)}
+                      </span>
+                    </label>
                   </div>
                   {failedReasons[entry.equipment_id] && (
                     <p className="col-span-2 border-t border-dashed border-red-200 pt-1 text-[10px] leading-snug text-destructive">

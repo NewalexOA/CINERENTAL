@@ -204,7 +204,7 @@ export function EquipmentPicker({ onAdd, inCartIds }: EquipmentPickerProps) {
                       size="icon"
                       variant="ghost"
                       className="h-6 w-6"
-                      aria-label={`Добавить: ${item.name}`}
+                      aria-label={`Добавить в корзину: ${item.name}`}
                       onClick={() => onAdd(item)}
                     >
                       <Plus className="h-3 w-3" />

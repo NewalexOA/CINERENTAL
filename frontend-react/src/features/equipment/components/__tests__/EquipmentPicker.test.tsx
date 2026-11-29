@@ -110,6 +110,6 @@ describe('EquipmentPicker', () => {
 
     const check = await screen.findByRole('button', { name: 'Уже в корзине' });
     expect(check).toBeDisabled();
-    expect(screen.queryByRole('button', { name: /^Добавить:/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Добавить в корзину:/ })).not.toBeInTheDocument();
   });
 });

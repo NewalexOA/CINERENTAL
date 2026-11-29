@@ -12,7 +12,6 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { format, parseISO, startOfDay } from 'date-fns';
 import { ru } from 'date-fns/locale';
 import {
-  Barcode,
   CalendarDays,
   Check,
   ChevronDown,
@@ -36,7 +35,6 @@ import {
 import { Badge } from '../../../components/ui/badge';
 import { Button } from '../../../components/ui/button';
 import { Calendar } from '../../../components/ui/calendar';
-import { Input } from '../../../components/ui/input';
 import {
   Popover,
   PopoverContent,
@@ -82,6 +80,7 @@ import {
   saveDraft,
   type AcceptanceDraft,
 } from '../utils/acceptanceDraft';
+import { ProjectScanBar } from './ProjectScanBar';
 import { comparePrintOrder } from '../utils/bookingOrder';
 import {
   formatReturnDate,
@@ -381,90 +380,37 @@ interface AcceptanceScanBarProps {
   value: string;
   inputRef: RefObject<HTMLInputElement>;
   disabled: boolean;
-  scannerStatus: 'starting' | 'ready' | 'stopped';
   onChange: (event: ChangeEvent<HTMLInputElement>) => void;
   onKeyDown: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
   onClear: () => void;
 }
 
 /**
- * The main action of the warehouse worker: a full-width scan bar with the
- * manual search living inside it. The hint below explains the dual behaviour.
+ * The scan bar of the acceptance page. It is the shared `ProjectScanBar`, so
+ * «Приёмка» and «Добавить» cannot drift apart visually.
  */
 function AcceptanceScanBar({
   value,
   inputRef,
   disabled,
-  scannerStatus,
   onChange,
   onKeyDown,
   onClear,
 }: AcceptanceScanBarProps) {
-  const scannerReady = scannerStatus === 'ready';
-  const scannerLabel =
-    scannerStatus === 'ready'
-      ? 'Сканер готов'
-      : scannerStatus === 'starting'
-        ? 'Сканер запускается…'
-        : 'Сканер остановлен';
-
   return (
-    <div className="shrink-0">
-      <div className="flex h-14 items-center gap-3 rounded-[10px] border-[1.5px] border-neutral-900 bg-card px-3.5">
-        <Barcode className="h-5 w-5 shrink-0 text-neutral-900" aria-hidden="true" />
-        <Input
-          ref={inputRef}
-          aria-label="Сканирование и поиск позиций: Enter отмечает найденную позицию"
-          aria-describedby="acceptance-scan-hint"
-          className="h-9 min-w-0 flex-1 border-0 bg-transparent px-0 text-sm shadow-none focus-visible:ring-0 focus-visible:ring-offset-0"
-          placeholder="Сканируйте штрих-код или ищите по названию, S/N, категории"
-          title="Сканируйте штрих-код или ищите по названию, S/N, категории"
-          disabled={disabled}
-          value={value}
-          onChange={onChange}
-          onKeyDown={onKeyDown}
-        />
-        {value && (
-          <button
-            type="button"
-            aria-label="Очистить поиск"
-            data-testid="acceptance-search-clear"
-            disabled={disabled}
-            className="text-muted-foreground hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
-            onClick={onClear}
-          >
-            <X className="h-4 w-4" />
-          </button>
-        )}
-        <kbd className="hidden shrink-0 rounded-[5px] border border-b-2 bg-muted/40 px-1.5 py-0.5 text-[10.5px] text-muted-foreground sm:block">
-          Enter
-        </kbd>
-        <span
-          data-testid="acceptance-scanner-status"
-          className={cn(
-            'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11.5px]',
-            scannerReady
-              ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-              : 'border-neutral-200 bg-neutral-50 text-neutral-500',
-          )}
-        >
-          <span
-            className={cn(
-              'h-1.5 w-1.5 rounded-full',
-              scannerReady ? 'bg-emerald-500' : 'bg-neutral-400',
-            )}
-            aria-hidden="true"
-          />
-          {scannerLabel}
-        </span>
-      </div>
-      <p
-        id="acceptance-scan-hint"
-        className="mt-1 px-0.5 text-[11px] text-muted-foreground"
-      >
-        Скан сразу отмечает позицию к приёмке. Ручной ввод фильтрует список и ничего не меняет.
-      </p>
-    </div>
+    <ProjectScanBar
+      value={value}
+      inputRef={inputRef}
+      disabled={disabled}
+      onChange={onChange}
+      onKeyDown={onKeyDown}
+      onClear={onClear}
+      placeholder="Сканируйте штрих-код или ищите по названию, S/N, категории"
+      ariaLabel="Сканирование и поиск позиций: Enter отмечает найденную позицию"
+      hint="Скан сразу отмечает позицию к приёмке. Ручной ввод фильтрует список и ничего не меняет."
+      hintId="acceptance-scan-hint"
+      clearTestId="acceptance-search-clear"
+    />
   );
 }
 
@@ -1302,9 +1248,6 @@ export function EquipmentAcceptancePanel({
   );
   // The last write to localStorage failed: the marks live only in this tab.
   const [draftSaveFailed, setDraftSaveFailed] = useState(false);
-  // The hook starts with `autoStart: false`; the first paint must not claim
-  // the scanner is stopped before it has ever been started.
-  const [scannerStarted, setScannerStarted] = useState(false);
   const [sessionDate, setSessionDate] = useState<Date | null>(initial.sessionDate);
   const [search, setSearch] = useState('');
   const [acceptedIds, setAcceptedIds] = useState<Set<number>>(initial.acceptedIds);
@@ -1496,7 +1439,7 @@ export function EquipmentAcceptancePanel({
     ],
   );
 
-  const { isActive: scannerActive, start: startScanner, stop: stopScanner } = useBarcodeScanner({
+  const { start: startScanner, stop: stopScanner } = useBarcodeScanner({
     onScan: handleScan,
     autoStart: false,
     minLength: SCANNER_CONSTANTS.MIN_BARCODE_LENGTH,
@@ -1508,15 +1451,6 @@ export function EquipmentAcceptancePanel({
     startScanner();
     return () => stopScanner();
   }, [canApplyAcceptance, isSubmitting, startScanner, stopScanner]);
-
-  // `isActive` only becomes true after `start()` has run; before that the
-  // scanner is neither ready nor stopped.
-  useEffect(() => {
-    if (scannerActive) setScannerStarted(true);
-  }, [scannerActive]);
-
-  const scannerStatus: 'starting' | 'ready' | 'stopped' =
-    scannerActive && !isSubmitting ? 'ready' : scannerStarted || isSubmitting ? 'stopped' : 'starting';
 
   const previewBooking = useMemo(() => {
     if (preview?.kind !== 'project') return null;
@@ -1832,7 +1766,6 @@ export function EquipmentAcceptancePanel({
         value={search}
         inputRef={scanInputRef}
         disabled={isSubmitting}
-        scannerStatus={scannerStatus}
         onChange={handleSearchChange}
         onKeyDown={handleSearchKeyDown}
         onClear={handleClearSearch}
