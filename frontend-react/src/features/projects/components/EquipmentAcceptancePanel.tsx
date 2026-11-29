@@ -372,7 +372,7 @@ function useIsWideLayout(): boolean {
 
 /** The darker side of the status pill: what the session will change. */
 function sessionBadge(accepted: boolean, reverted: boolean) {
-  if (reverted) return { label: 'На откате', variant: 'warning' as const };
+  if (reverted) return { label: 'На откате', variant: 'info' as const };
   if (accepted) return { label: 'Будет принято', variant: 'success' as const };
   return null;
 }
@@ -588,7 +588,7 @@ function AcceptanceScanResult({
       case 'accepted-session':
         return { label: 'Будет принято', variant: 'success' as const };
       case 'reverted':
-        return { label: 'На откате', variant: 'warning' as const };
+        return { label: 'На откате', variant: 'info' as const };
       case 'accepted-db':
         return {
           label: `Уже принято${acceptedDateLabel ? `, ${acceptedDateLabel}` : ''}`,
@@ -921,7 +921,7 @@ function AcceptanceSummaryCard({
             data-testid="acceptance-progress-bar-accept"
           />
           <div
-            className="h-full bg-amber-500"
+            className="h-full bg-sky-500"
             style={{ width: `${segments.revert}%` }}
             data-testid="acceptance-progress-bar-revert"
           />
@@ -934,7 +934,7 @@ function AcceptanceSummaryCard({
             <b className="ml-auto font-semibold text-neutral-900">{acceptedCount}</b>
           </li>
           <li className="flex items-center gap-2" data-testid="acceptance-reverted-count">
-            <span className="h-[7px] w-[7px] rounded-full bg-amber-500" aria-hidden="true" />
+            <span className="h-[7px] w-[7px] rounded-full bg-sky-500" aria-hidden="true" />
             К откату приёмки
             <b className="ml-auto font-semibold text-neutral-900">{revertedCount}</b>
           </li>
@@ -1175,7 +1175,7 @@ function AcceptanceRow({
     mark === 'accept'
       ? 'shadow-[inset_3px_0_0_#10b981]'
       : mark === 'revert'
-        ? 'shadow-[inset_3px_0_0_#f59e0b]'
+        ? 'shadow-[inset_3px_0_0_#0ea5e9]'
         : undefined;
 
   return (
@@ -1184,16 +1184,32 @@ function AcceptanceRow({
       title={unavailableTitle}
       className={cn(
         'h-8',
-        // Bulk rows get a neutral tint: amber is reserved for "На откате",
-        // otherwise a quantity row reads as a session mark.
-        isBulk && !mark && 'bg-muted/40',
+        // Amber marks a row with several units of unsized equipment: the
+        // receiver must notice that more than one copy comes back. Session
+        // marks use their own hues (green accept, sky revert), so the tints
+        // never read as the same thing.
+        isBulk && !mark && 'bg-amber-500/10',
         mark === 'accept' && 'bg-emerald-50',
-        mark === 'revert' && 'bg-amber-50',
+        mark === 'revert' && 'bg-sky-50',
       )}
     >
       <TableCell className={cn('py-1 font-medium', stripeClass)}>
-        <div className="truncate text-xs font-semibold leading-tight" title={equipmentName}>
-          {equipmentName}
+        <div className="flex items-center gap-1.5">
+          <span
+            className="min-w-0 flex-1 truncate text-xs font-semibold leading-tight"
+            title={equipmentName}
+          >
+            {equipmentName}
+          </span>
+          {isBulk && (
+            <Badge
+              variant="warning"
+              className="shrink-0 px-1.5 text-[10px]"
+              title={`${booking.quantity} шт. — проверьте количество при приёмке`}
+            >
+              ×{booking.quantity}
+            </Badge>
+          )}
         </div>
         <div className="mt-0.5 flex min-w-0 items-center gap-2 text-[10.5px] leading-snug text-muted-foreground">
           <span className="min-w-0 truncate">
