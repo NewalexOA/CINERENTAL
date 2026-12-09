@@ -111,6 +111,16 @@ async def create_booking_for_acceptance(
     return booking
 
 
+async def soft_delete_client(db_session: AsyncSession, client: Client) -> None:
+    """Soft delete the client, as ClientService.delete_client does.
+
+    Deletion is allowed only when the client has no active bookings, so it
+    must run after the project's bookings reach a final status.
+    """
+    client.deleted_at = datetime.now(timezone.utc)
+    await db_session.commit()
+
+
 async def post_acceptance(
     async_client: AsyncClient,
     project_id: int,
@@ -611,6 +621,94 @@ class TestProjectAcceptanceAPI:
         assert booking.actual_return_date is None
         assert booking.deleted_at is not None
         assert equipment.status == EquipmentStatus.RENTED
+
+    @pytest.mark.asyncio
+    async def test_revert_accepted_booking_with_soft_deleted_client(
+        self,
+        async_client: AsyncClient,
+        db_session: AsyncSession,
+        test_client: Client,
+        acceptance_category: Category,
+    ) -> None:
+        """Reverting works when the project client is soft-deleted."""
+        project = await create_project_for_acceptance(
+            db_session, test_client, status=ProjectStatus.COMPLETED
+        )
+        equipment = await create_equipment_for_acceptance(
+            db_session, acceptance_category, EquipmentStatus.AVAILABLE
+        )
+        booking = await create_booking_for_acceptance(
+            db_session,
+            test_client,
+            equipment,
+            project,
+            BookingStatus.COMPLETED,
+            actual_return_date=PREVIOUS_ACCEPTANCE_DATE,
+        )
+        await soft_delete_client(db_session, test_client)
+
+        response = await post_acceptance(
+            async_client, project.id, reverted_booking_ids=[booking.id]
+        )
+
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert data['id'] == project.id
+        assert data['client_name'] == test_client.name
+        returned = {item['id']: item for item in data['bookings']}
+        assert returned[booking.id]['booking_status'] == 'ACTIVE'
+        assert returned[booking.id]['actual_return_date'] is None
+
+        await db_session.refresh(booking)
+        await db_session.refresh(equipment)
+        assert booking.booking_status == BookingStatus.ACTIVE
+        assert booking.actual_return_date is None
+        assert equipment.status == EquipmentStatus.RENTED
+
+    @pytest.mark.asyncio
+    async def test_accept_active_booking_with_soft_deleted_client(
+        self,
+        async_client: AsyncClient,
+        db_session: AsyncSession,
+        test_client: Client,
+        acceptance_category: Category,
+    ) -> None:
+        """Accepting works when the project client is soft-deleted."""
+        project = await create_project_for_acceptance(db_session, test_client)
+        equipment = await create_equipment_for_acceptance(
+            db_session, acceptance_category, EquipmentStatus.RENTED
+        )
+        booking = await create_booking_for_acceptance(
+            db_session,
+            test_client,
+            equipment,
+            project,
+            BookingStatus.ACTIVE,
+        )
+        await soft_delete_client(db_session, test_client)
+
+        response = await post_acceptance(
+            async_client, project.id, accepted_booking_ids=[booking.id]
+        )
+
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert data['id'] == project.id
+        assert data['client_name'] == test_client.name
+        returned = {item['id']: item for item in data['bookings']}
+        assert returned[booking.id]['booking_status'] == 'COMPLETED'
+        returned_date = returned[booking.id]['actual_return_date']
+        assert isinstance(returned_date, str)
+        assert (
+            datetime.fromisoformat(returned_date.replace('Z', '+00:00'))
+            == ACCEPTANCE_DATE
+        )
+
+        await db_session.refresh(booking)
+        await db_session.refresh(equipment)
+        assert booking.booking_status == BookingStatus.COMPLETED
+        assert booking.actual_return_date == ACCEPTANCE_DATE
+        assert equipment.status == EquipmentStatus.AVAILABLE
 
     @pytest.mark.asyncio
     async def test_overlapping_booking_groups_rejected(

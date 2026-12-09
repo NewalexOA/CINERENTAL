@@ -186,7 +186,7 @@ class AcceptanceOperations:
 
             await self.db_session.flush()
             project = await self.crud_operations.get_project(
-                project_id, with_bookings=True
+                project_id, with_bookings=True, include_deleted_client=True
             )
             await self.db_session.commit()
 
