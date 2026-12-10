@@ -52,6 +52,7 @@ class AcceptanceOperations:
         acceptance_date: datetime,
         accepted_booking_ids: List[int],
         reverted_booking_ids: List[int],
+        accepted_booking_dates: dict[int, datetime] | None = None,
     ) -> Project:
         """Apply acceptance delta to project bookings in one transaction.
 
@@ -170,7 +171,11 @@ class AcceptanceOperations:
                 if booking.actual_return_date is not None:
                     continue
                 booking.booking_status = BookingStatus.COMPLETED
-                booking.actual_return_date = acceptance_date
+                booking.actual_return_date = (
+                    ensure_timezone_aware(accepted_booking_dates[booking_id])
+                    if accepted_booking_dates is not None
+                    else acceptance_date
+                )
                 await self._set_equipment_status(
                     booking.equipment_id, EquipmentStatus.AVAILABLE
                 )

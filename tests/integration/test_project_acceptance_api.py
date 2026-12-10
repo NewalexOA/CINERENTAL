@@ -143,6 +143,55 @@ class TestProjectAcceptanceAPI:
     """Cover the acceptance behavior matrix."""
 
     @pytest.mark.asyncio
+    async def test_accept_with_individual_dates(
+        self, async_client: AsyncClient, db_session: AsyncSession,
+        test_client: Client, acceptance_category: Category,
+    ) -> None:
+        project = await create_project_for_acceptance(db_session, test_client)
+        bookings = []
+        for _ in range(2):
+            equipment = await create_equipment_for_acceptance(
+                db_session, acceptance_category, EquipmentStatus.RENTED
+            )
+            booking = await create_booking_for_acceptance(
+                db_session, test_client, equipment, project, BookingStatus.ACTIVE
+            )
+            bookings.append(booking)
+        first, second = bookings
+        path = f'/api/v1/projects/{project.id}/acceptance'
+        payload = {
+            'acceptance_date': ACCEPTANCE_DATE.isoformat(),
+            'accepted_booking_ids': [first.id, second.id],
+        }
+        days = {
+            str(first.id): PREVIOUS_ACCEPTANCE_DATE.isoformat(),
+            str(second.id): ACCEPTANCE_DATE.isoformat(),
+        }
+        for invalid in [
+            {str(first.id): days[str(first.id)]},
+            {**days, '999999': days[str(second.id)]},
+            {**days, str(first.id): '2019-01-01'},
+            {**days, f'0{first.id}': days[str(first.id)]},
+        ]:
+            response = await async_client.post(
+                path, json={**payload, 'accepted_booking_dates': invalid}
+            )
+            assert response.status_code == 400, response.text
+            for booking in bookings:
+                await db_session.refresh(booking)
+                assert booking.actual_return_date is None
+                assert booking.booking_status == BookingStatus.ACTIVE
+
+        response = await async_client.post(
+            path, json={**payload, 'accepted_booking_dates': days}
+        )
+        assert response.status_code == 200, response.text
+        for booking, expected in zip(bookings, [PREVIOUS_ACCEPTANCE_DATE, ACCEPTANCE_DATE]):
+            await db_session.refresh(booking)
+            assert booking.actual_return_date == expected
+            assert booking.booking_status == BookingStatus.COMPLETED
+
+    @pytest.mark.asyncio
     async def test_accept_active_booking(
         self,
         async_client: AsyncClient,

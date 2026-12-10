@@ -128,19 +128,19 @@ type ScanPreview =
  */
 function draftSnapshot(
   date: Date | null,
-  acceptedIds: Set<number>,
+  acceptedIds: Map<number, string>,
   revertedIds: Set<number>,
 ): string {
   return JSON.stringify({
     date: date ? format(date, API_DATE_FORMAT) : null,
-    accepted: Array.from(acceptedIds).sort((a, b) => a - b),
+    accepted: Array.from(acceptedIds).sort(([a], [b]) => a - b),
     reverted: Array.from(revertedIds).sort((a, b) => a - b),
   });
 }
 
 interface RestoredMarks {
   date: Date;
-  acceptedIds: Set<number>;
+  acceptedIds: Map<number, string>;
   revertedIds: Set<number>;
 }
 
@@ -169,10 +169,10 @@ function buildRestoreState(
     return booking !== undefined && ACCEPTABLE_SCAN_STATUSES.includes(booking.booking_status);
   };
 
-  const accepted = new Set(
+  const accepted = new Map(
     draft.accepted_ids.filter(
       (id) => isMarkable(id) && !currentBookings.get(id)?.actual_return_date,
-    ),
+    ).map((id) => [id, draft.accepted_booking_dates?.[id] ?? draft.acceptance_date] as const),
   );
   const reverted = new Set(
     draft.reverted_ids.filter(
@@ -185,7 +185,7 @@ function buildRestoreState(
 
 interface InitialAcceptanceState {
   sessionDate: Date | null;
-  acceptedIds: Set<number>;
+  acceptedIds: Map<number, string>;
   revertedIds: Set<number>;
   /** A stale draft offered by the inline banner; the session itself starts fresh. */
   staleDraft: AcceptanceDraft | null;
@@ -207,7 +207,7 @@ interface InitialAcceptanceState {
  */
 function resolveInitialState(project: Project): InitialAcceptanceState {
   const defaultDate = moscowCalendarDay(project.end_date);
-  const emptyAccepted = new Set<number>();
+  const emptyAccepted = new Map<number, string>();
   const emptyReverted = new Set<number>();
   const base: InitialAcceptanceState = {
     sessionDate: defaultDate,
@@ -304,7 +304,9 @@ function buildForecast(
   if (accepted > 0) {
     const verb = isSingularCount(accepted) ? 'получит' : 'получат';
     sentences.push(
-      `${accepted} ${positionsWord(accepted)} ${verb} дату возврата ${dateLabel ?? '—'}.`,
+      dateLabel
+        ? `${accepted} ${positionsWord(accepted)} ${verb} дату возврата ${dateLabel}.`
+        : `К приёмке: ${accepted}. У каждой позиции сохранится дата её отметки.`,
     );
   }
 
@@ -797,6 +799,7 @@ function AcceptanceResetDialog({
 }
 
 interface AcceptanceSummaryCardProps {
+  forecast: string;
   total: number;
   acceptedCount: number;
   revertedCount: number;
@@ -812,6 +815,7 @@ interface AcceptanceSummaryCardProps {
  * the submit will change — the only card with the button that writes to the DB.
  */
 function AcceptanceSummaryCard({
+  forecast,
   total,
   acceptedCount,
   revertedCount,
@@ -823,8 +827,6 @@ function AcceptanceSummaryCard({
 }: AcceptanceSummaryCardProps) {
   const marked = acceptedCount + revertedCount;
   const unchanged = Math.max(total - marked, 0);
-  const dateLabel = sessionDate ? format(sessionDate, DATE_FORMAT) : null;
-  const forecast = buildForecast(acceptedCount, revertedCount, total, dateLabel);
   const canSubmit = marked > 0 && Boolean(sessionDate) && !isSubmitting;
   const markKind = sessionMarkKind(acceptedCount, revertedCount);
   const caption = progressCaption(markKind, isRevertSession);
@@ -1268,7 +1270,7 @@ export function EquipmentAcceptancePanel({
   const [draftSaveFailed, setDraftSaveFailed] = useState(false);
   const [sessionDate, setSessionDate] = useState<Date | null>(initial.sessionDate);
   const [search, setSearch] = useState('');
-  const [acceptedIds, setAcceptedIds] = useState<Set<number>>(initial.acceptedIds);
+  const [acceptedIds, setAcceptedIds] = useState(initial.acceptedIds);
   const [revertedIds, setRevertedIds] = useState<Set<number>>(initial.revertedIds);
   const [preview, setPreview] = useState<ScanPreview | null>(null);
   const [isPreviewCollapsed, setIsPreviewCollapsed] = useState(false);
@@ -1342,7 +1344,7 @@ export function EquipmentAcceptancePanel({
    */
   const handleScan = useCallback(
     async (rawBarcode: string) => {
-      if (!canApplyAcceptance || isSubmitting) return;
+      if (!canApplyAcceptance || isSubmitting || !sessionDate) return;
 
       const barcode = rawBarcode.trim();
       // Both entrances validate here: a manual search term or a malformed code
@@ -1399,8 +1401,9 @@ export function EquipmentAcceptancePanel({
           case 'accept':
             setPreview({ kind: 'project', bookingId: match.id, outcome: 'accept' });
             setAcceptedIds((current) => {
-              const next = new Set(current);
-              next.add(match.id);
+              if (current.has(match.id)) return current;
+              const next = new Map(current);
+              next.set(match.id, format(sessionDate, API_DATE_FORMAT));
               return next;
             });
             setRevertedIds((current) => {
@@ -1449,6 +1452,7 @@ export function EquipmentAcceptancePanel({
     },
     [
       acceptedIds,
+      sessionDate,
       bookings,
       canApplyAcceptance,
       isSubmitting,
@@ -1536,7 +1540,10 @@ export function EquipmentAcceptancePanel({
       const next = new Set(Array.from(current).filter((id) => currentIds.has(id)));
       return next.size === current.size ? current : next;
     };
-    setAcceptedIds(prune);
+    setAcceptedIds((current) => {
+      const next = new Map([...current].filter(([id]) => currentIds.has(id)));
+      return next.size === current.size ? current : next;
+    });
     setRevertedIds(prune);
   }, [project.bookings]);
 
@@ -1560,7 +1567,8 @@ export function EquipmentAcceptancePanel({
 
     const saved = saveDraft(project.id, {
       acceptance_date: format(sessionDate, API_DATE_FORMAT),
-      accepted_ids: Array.from(acceptedIds),
+      accepted_ids: Array.from(acceptedIds.keys()),
+      accepted_booking_dates: Object.fromEntries(acceptedIds),
       reverted_ids: Array.from(revertedIds),
     });
 
@@ -1596,7 +1604,7 @@ export function EquipmentAcceptancePanel({
     setDraftSavedAt(null);
     setStaleDraft(null);
     setSessionDate(null);
-    setAcceptedIds(new Set());
+    setAcceptedIds(new Map());
     setRevertedIds(new Set());
     setPreview(null);
     setSearch('');
@@ -1611,12 +1619,13 @@ export function EquipmentAcceptancePanel({
    * restored or refetched data can move a row between the sets.
    */
   const toggleMark = (bookingId: number, isAcceptedInDb: boolean) => {
+    if (!sessionDate) return;
     setStaleDraft(null);
 
     if (isAcceptedInDb) {
       setAcceptedIds((current) => {
         if (!current.has(bookingId)) return current;
-        const next = new Set(current);
+        const next = new Map(current);
         next.delete(bookingId);
         return next;
       });
@@ -1636,9 +1645,9 @@ export function EquipmentAcceptancePanel({
       return next;
     });
     setAcceptedIds((current) => {
-      const next = new Set(current);
+      const next = new Map(current);
       if (next.has(bookingId)) next.delete(bookingId);
-      else next.add(bookingId);
+      else next.set(bookingId, format(sessionDate, API_DATE_FORMAT));
       return next;
     });
   };
@@ -1689,7 +1698,7 @@ export function EquipmentAcceptancePanel({
     clearDraft(project.id);
     scanSeqRef.current += 1;
 
-    const emptyAccepted = new Set<number>();
+    const emptyAccepted = new Map<number, string>();
     const emptyReverted = new Set<number>();
     // The cleared draft must not be re-created by the persistence effect.
     draftSnapshotRef.current = draftSnapshot(sessionDate, emptyAccepted, emptyReverted);
@@ -1711,7 +1720,7 @@ export function EquipmentAcceptancePanel({
     setDraftSavedAt(null);
     setDraftSaveFailed(false);
     setSessionDate(null);
-    setAcceptedIds(new Set());
+    setAcceptedIds(new Map());
     setRevertedIds(new Set());
     setPreview(null);
     setSearch('');
@@ -1737,9 +1746,14 @@ export function EquipmentAcceptancePanel({
 
     setIsSubmitting(true);
     try {
+      const day = format(sessionDate, API_DATE_FORMAT);
+      const needsIndividualDates = [...acceptedIds.values()].some((markDay) => markDay !== day);
       const updated = await projectsService.applyAcceptance(project.id, {
-        acceptance_date: format(sessionDate, API_DATE_FORMAT),
-        accepted_booking_ids: Array.from(acceptedIds),
+        acceptance_date: day,
+        accepted_booking_ids: Array.from(acceptedIds.keys()),
+        ...(needsIndividualDates
+          ? { accepted_booking_dates: Object.fromEntries(acceptedIds) }
+          : {}),
         reverted_booking_ids: Array.from(revertedIds),
       });
       // The marks are now facts in the database: drop the draft before the
@@ -1770,12 +1784,14 @@ export function EquipmentAcceptancePanel({
   }
 
   const markedCount = acceptedCount + revertedCount;
-  const sessionDateLabel = sessionDate ? format(sessionDate, DATE_FORMAT) : null;
+  const markDays = new Set(acceptedIds.values());
+  const [firstDay] = markDays;
+  const commonDateLabel = markDays.size === 1 ? format(parseISO(firstDay), DATE_FORMAT) : null;
   const forecast = buildForecast(
     acceptedCount,
     revertedCount,
     totalCount,
-    sessionDateLabel,
+    commonDateLabel,
   );
 
   return (
@@ -1816,7 +1832,8 @@ export function EquipmentAcceptancePanel({
                   booking={previewBooking}
                   accepted={previewBooking ? acceptedIds.has(previewBooking.id) : false}
                   reverted={previewBooking ? revertedIds.has(previewBooking.id) : false}
-                  sessionDate={sessionDate}
+                  sessionDate={previewBooking && acceptedIds.has(previewBooking.id)
+                    ? moscowCalendarDay(acceptedIds.get(previewBooking.id)!) : sessionDate}
                   description={
                     preview.kind === 'foreign'
                       ? preview.equipment.description
@@ -1937,6 +1954,7 @@ export function EquipmentAcceptancePanel({
         {isWide && (
           <aside className="flex w-[312px] shrink-0 flex-col gap-3 overflow-auto">
             <AcceptanceSummaryCard
+              forecast={forecast}
               total={totalCount}
               acceptedCount={acceptedCount}
               revertedCount={revertedCount}
@@ -1957,7 +1975,7 @@ export function EquipmentAcceptancePanel({
                 onConfirm={handleSessionDateChange}
               />
               <p className="mt-2 text-[10.5px] leading-snug text-muted-foreground">
-                По умолчанию — дата окончания проекта. Одна дата на всю сессию.
+                Смена даты применяется к следующим отметкам.
               </p>
             </div>
 

@@ -41,7 +41,7 @@ export function findProjectBookingMatches(bookings: Booking[], barcode: string):
  */
 export function classifyScanMatch(
   booking: Booking,
-  acceptedIds: ReadonlySet<number>,
+  acceptedIds: Pick<ReadonlySet<number>, 'has'>,
   revertedIds: ReadonlySet<number>,
 ): ScanMatchKind {
   if (!ACCEPTABLE_SCAN_STATUSES.includes(booking.booking_status)) {

@@ -373,6 +373,36 @@ class ProjectAcceptanceApply(BaseModel):
         description='Bookings whose acceptance should be reverted (ACTIVE)',
     )
 
+    accepted_booking_dates: Optional[dict[int, datetime]] = Field(
+        default=None,
+        description='Dates by accepted booking ID. When provided, every accepted ID '
+        'must appear exactly once. Otherwise acceptance_date applies to all.',
+    )
+
+    @field_validator('accepted_booking_dates', mode='before')
+    @classmethod
+    def _validate_date_keys(cls, dates: object) -> object:
+        # Reject aliases such as "01" before Pydantic converts them to integers.
+        if isinstance(dates, dict) and any(
+            not str(key).isascii() or not str(key).isdecimal() or str(key).startswith('0')
+            for key in dates
+        ):
+            raise ValueError('Booking date keys must be canonical positive IDs')
+        return dates
+
+    @field_validator('accepted_booking_dates')
+    @classmethod
+    def _validate_mark_dates(
+        cls, dates: Optional[dict[int, datetime]], info: ValidationInfo
+    ) -> Optional[dict[int, datetime]]:
+        if dates is not None:
+            ids = info.data.get('accepted_booking_ids', [])
+            if len(ids) != len(dates) or set(ids) != set(dates):
+                raise ValueError('accepted_booking_dates must match accepted_booking_ids')
+            for date in dates.values():
+                _validate_year(date)
+        return dates
+
     @field_validator('acceptance_date')
     @classmethod
     def _validate_acceptance_date_year(cls, v: datetime) -> datetime:

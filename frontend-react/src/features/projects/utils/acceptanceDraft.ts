@@ -15,6 +15,7 @@ export interface AcceptanceDraft {
   /** Acceptance session date, `YYYY-MM-DD`. */
   acceptance_date: string;
   accepted_ids: number[];
+  accepted_booking_dates?: Record<number, string>;
   reverted_ids: number[];
   /** ISO instant of the last write; the TTL is counted from it. */
   updated_at: string;
@@ -62,6 +63,15 @@ function isValidDraft(value: unknown): value is AcceptanceDraft {
   // The two sets are disjoint by construction: one id cannot be both applied
   // as accepted and queued for revert in a single submit.
   const acceptedIds = draft.accepted_ids;
+  const dates = draft.accepted_booking_dates;
+  if (dates !== undefined) {
+    if (!dates || typeof dates !== 'object' || Array.isArray(dates)) return false;
+    const entries = Object.entries(dates);
+    if (entries.length !== acceptedIds.length || !entries.every(([id, day]) =>
+      String(Number(id)) === id && acceptedIds.includes(Number(id)) &&
+      typeof day === 'string' && DATE_ONLY_RE.test(day) && isCalendarDate(day)
+    )) return false;
+  }
   const revertedIds = draft.reverted_ids;
   return !acceptedIds.some((id) => revertedIds.includes(id));
 }
@@ -88,7 +98,7 @@ export function loadDraft(projectId: number | string): AcceptanceDraft | null {
     if (!isValidDraft(parsed)) throw new Error('Acceptance draft has an invalid shape');
 
     return {
-      acceptance_date: parsed.acceptance_date,
+      ...parsed,
       accepted_ids: [...parsed.accepted_ids],
       reverted_ids: [...parsed.reverted_ids],
       updated_at: parsed.updated_at,
@@ -111,7 +121,7 @@ export function saveDraft(
   input: AcceptanceDraftInput,
 ): boolean {
   const draft: AcceptanceDraft = {
-    acceptance_date: input.acceptance_date,
+    ...input,
     accepted_ids: [...input.accepted_ids].sort((a, b) => a - b),
     reverted_ids: [...input.reverted_ids].sort((a, b) => a - b),
     updated_at: new Date().toISOString(),

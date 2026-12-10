@@ -56,6 +56,19 @@ describe('acceptanceDraft', () => {
     expect(loadDraft(PROJECT_ID)).toEqual(stored);
   });
 
+  it('restores individual dates and rejects incomplete or invalid date maps', () => {
+    const draft = {
+      ...baseDraft, accepted_ids: [2, 5],
+      accepted_booking_dates: { 2: '2026-05-14', 5: '2026-05-16' },
+    };
+    localStorage.setItem(KEY, JSON.stringify(draft));
+    expect(loadDraft(PROJECT_ID)).toEqual(draft);
+    for (const dates of [{ 2: '2026-05-14' }, { 2: '2026-02-31', 5: '2026-05-16' }]) {
+      localStorage.setItem(KEY, JSON.stringify({ ...draft, accepted_booking_dates: dates }));
+      expect(loadDraft(PROJECT_ID)).toBeNull();
+    }
+  });
+
   it('reads a missing draft as null without creating anything', () => {
     expect(loadDraft(PROJECT_ID)).toBeNull();
     expect(localStorage.getItem(KEY)).toBeNull();

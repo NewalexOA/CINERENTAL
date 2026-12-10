@@ -801,6 +801,35 @@ describe('EquipmentAcceptancePanel', () => {
         ],
       });
 
+    it('retains the dates of click and scan marks across a reload and submits once', async () => {
+      const project = twoRows();
+      const apply = vi.spyOn(projectsService, 'applyAcceptance').mockResolvedValue(project);
+      const first = renderPanel(project);
+      await openPanel();
+      fireEvent.click(acceptButton(1));
+      fireEvent.click(screen.getByTestId('acceptance-date-chip'));
+      const picker = await screen.findByTestId('acceptance-date-chip-popover');
+      fireEvent.click(within(picker).getByText('20'));
+      fireEvent.click(within(picker).getByRole('button', { name: 'Готово' }));
+      scan('BC-2');
+      const message = 'У каждой позиции сохранится дата её отметки.';
+      expect(screen.getByTestId('acceptance-outcome')).toHaveTextContent(message);
+      setWideLayout(false);
+      expect(screen.getByTestId('acceptance-narrow-outcome')).toHaveTextContent(message);
+      first.unmount();
+
+      renderPanel(project);
+      await openPanel();
+      fireEvent.click(submitButton());
+      await waitFor(() => expect(apply).toHaveBeenCalledTimes(1));
+      expect(apply).toHaveBeenCalledWith(project.id, {
+        acceptance_date: '2026-05-20',
+        accepted_booking_ids: [1, 2],
+        accepted_booking_dates: { 1: '2026-05-17', 2: '2026-05-20' },
+        reverted_booking_ids: [],
+      });
+    });
+
     it('marks a project position on a scanned barcode, clears the search and fills the preview', async () => {
       renderPanel(twoRows());
       await openPanel();
@@ -2003,7 +2032,7 @@ describe('EquipmentAcceptancePanel', () => {
       const dateCard = screen.getByTestId('acceptance-date-card');
       expect(dateCard).toHaveTextContent('Дата приёмки');
       expect(dateCard).toHaveTextContent(
-        'По умолчанию — дата окончания проекта. Одна дата на всю сессию.',
+        'Смена даты применяется к следующим отметкам.',
       );
 
       const draftCard = screen.getByTestId('acceptance-draft-card');
