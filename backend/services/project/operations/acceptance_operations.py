@@ -152,6 +152,7 @@ class AcceptanceOperations:
                     booking.start_date,
                     booking.end_date,
                     exclude_booking_id=booking.id,
+                    include_overdue=True,
                 )
                 if not is_available:
                     raise ValidationError(

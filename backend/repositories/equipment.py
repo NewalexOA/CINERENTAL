@@ -240,6 +240,8 @@ class EquipmentRepository(BaseRepository[Equipment]):
         start_date: datetime,
         end_date: datetime,
         exclude_booking_id: Optional[int] = None,
+        *,
+        include_overdue: bool = False,
     ) -> bool:
         """Check if equipment is available for the specified period.
 
@@ -268,6 +270,8 @@ class EquipmentRepository(BaseRepository[Equipment]):
 
         # For equipment with serial number, check for overlapping bookings
         booking_statuses = [BookingStatus.CONFIRMED, BookingStatus.ACTIVE]
+        if include_overdue:
+            booking_statuses.append(BookingStatus.OVERDUE)
         query = select(Booking).where(
             and_(
                 Booking.equipment_id == equipment_id,

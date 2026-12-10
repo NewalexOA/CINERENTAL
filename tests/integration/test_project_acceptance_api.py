@@ -524,8 +524,10 @@ class TestProjectAcceptanceAPI:
         assert equipment.status == EquipmentStatus.RENTED
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize('conflict_status', [BookingStatus.ACTIVE, BookingStatus.OVERDUE])
     async def test_overlapping_booking_blocks_revert(
         self,
+        conflict_status: BookingStatus,
         async_client: AsyncClient,
         db_session: AsyncSession,
         test_client: Client,
@@ -544,12 +546,12 @@ class TestProjectAcceptanceAPI:
             BookingStatus.COMPLETED,
             actual_return_date=PREVIOUS_ACCEPTANCE_DATE,
         )
-        await create_booking_for_acceptance(
+        conflict = await create_booking_for_acceptance(
             db_session,
             test_client,
             equipment,
             project,
-            BookingStatus.ACTIVE,
+            conflict_status,
         )
 
         response = await post_acceptance(
@@ -557,6 +559,8 @@ class TestProjectAcceptanceAPI:
         )
 
         assert response.status_code == 400
+        await db_session.refresh(conflict)
+        assert conflict.booking_status == conflict_status
         await db_session.refresh(booking)
         await db_session.refresh(equipment)
         assert booking.booking_status == BookingStatus.COMPLETED
