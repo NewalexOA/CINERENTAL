@@ -9,7 +9,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, List, Optional
 
-from sqlalchemy import DateTime, ForeignKey, Integer, Numeric, String
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, Numeric, String
 from sqlalchemy.dialects.postgresql import ENUM
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -87,6 +87,12 @@ class Booking(TimestampMixin, SoftDeleteMixin, Base):
     """
 
     __tablename__ = 'bookings'
+    __table_args__ = (
+        CheckConstraint(
+            "EXTRACT(YEAR FROM actual_return_date AT TIME ZONE 'Europe/Moscow') BETWEEN 2020 AND 2100",
+            name="bookings_actual_return_date_year_chk",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     client_id: Mapped[int] = mapped_column(

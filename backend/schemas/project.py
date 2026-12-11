@@ -10,6 +10,7 @@ from typing import List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
+from backend.core.timezone_utils import MOSCOW_TZ, ensure_timezone_aware
 from backend.models import ProjectPaymentStatus, ProjectStatus
 
 
@@ -400,14 +401,14 @@ class ProjectAcceptanceApply(BaseModel):
             if len(ids) != len(dates) or set(ids) != set(dates):
                 raise ValueError('accepted_booking_dates must match accepted_booking_ids')
             for date in dates.values():
-                _validate_year(date)
+                _validate_year(ensure_timezone_aware(date).astimezone(MOSCOW_TZ))
         return dates
 
     @field_validator('acceptance_date')
     @classmethod
     def _validate_acceptance_date_year(cls, v: datetime) -> datetime:
         """Reject acceptance dates outside the 2020-2100 DB CHECK range."""
-        _validate_year(v)
+        _validate_year(ensure_timezone_aware(v).astimezone(MOSCOW_TZ))
         return v
 
     @field_validator('reverted_booking_ids')

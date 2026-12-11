@@ -9,6 +9,8 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 from httpx import AsyncClient, Response
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.core.database import get_db
@@ -164,6 +166,42 @@ class TestProjectAcceptanceAPI:
             await db_session.refresh(booking)
             assert booking.actual_return_date == PREVIOUS_ACCEPTANCE_DATE
             assert booking.booking_status == BookingStatus.COMPLETED
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('instant,code', [
+        ('2019-12-31T20:59:59Z', 400), ('2019-12-31T21:00:00Z', 200),
+        ('2100-12-31T20:59:59Z', 200), ('2100-12-31T21:00:00Z', 400),
+    ])
+    async def test_moscow_year_boundary(self, async_client, db_session, test_client,
+                                        acceptance_category, instant, code):
+        project = await create_project_for_acceptance(db_session, test_client)
+        equipment = await create_equipment_for_acceptance(db_session, acceptance_category, EquipmentStatus.RENTED)
+        booking = await create_booking_for_acceptance(
+            db_session, test_client, equipment, project, BookingStatus.ACTIVE,
+        )
+        result = await post_acceptance(async_client, project.id, accepted_booking_ids=[booking.id],
+                                       acceptance_date=datetime.fromisoformat(instant))
+        assert result.status_code == code, result.text
+        await db_session.refresh(booking)
+        assert booking.actual_return_date == (datetime.fromisoformat(instant) if code == 200 else None)
+
+    @pytest.mark.asyncio
+    async def test_database_checks_moscow_day_in_utc_session(
+        self, db_session, test_client, acceptance_category
+    ):
+        project = await create_project_for_acceptance(db_session, test_client)
+        equipment = await create_equipment_for_acceptance(db_session, acceptance_category, EquipmentStatus.AVAILABLE)
+        booking = await create_booking_for_acceptance(
+            db_session, test_client, equipment, project, BookingStatus.COMPLETED
+        )
+        await db_session.execute(text("SET LOCAL TIME ZONE 'UTC'"))
+        update = text("UPDATE bookings SET actual_return_date = :instant WHERE id = :id")
+        for instant in ('2019-12-31T21:00:00Z', '2100-12-31T20:59:59Z'):
+            await db_session.execute(update, {'instant': datetime.fromisoformat(instant), 'id': booking.id})
+        for instant in ('2019-12-31T20:59:59Z', '2100-12-31T21:00:00Z'):
+            with pytest.raises(IntegrityError, match='bookings_actual_return_date_year_chk'):
+                async with db_session.begin_nested():
+                    await db_session.execute(update, {'instant': datetime.fromisoformat(instant), 'id': booking.id})
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('overlap', [True, False])
