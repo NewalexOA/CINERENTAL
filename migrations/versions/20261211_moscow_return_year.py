@@ -3,6 +3,8 @@
 The upgrade and downgrade refuse to run while rows violate the target
 constraint: Moscow days are the source of truth, so out-of-range dates are
 reported for manual correction instead of being changed silently.
+The row check runs only in online mode; ``--sql`` generation has no data to
+inspect and emits the DDL alone.
 """
 
 import sqlalchemy as sa
@@ -20,8 +22,19 @@ MOSCOW_YEAR = "EXTRACT(YEAR FROM actual_return_date AT TIME ZONE 'Europe/Moscow'
 UTC_YEAR = 'EXTRACT(YEAR FROM actual_return_date)'
 
 
-def _reject_out_of_range(conn: Connection, year_expression: str, hint: str) -> None:
-    """Abort the migration when rows violate the 2020-2100 year window."""
+def _reject_out_of_range(
+    conn: Connection,
+    year_expression: str,
+    hint: str,
+    offline: bool = False,
+) -> None:
+    """Abort the migration when rows violate the 2020-2100 year window.
+
+    In offline (``--sql``) mode there is no query result to inspect, so the
+    guard returns immediately and only DDL is generated.
+    """
+    if offline:
+        return
     row = conn.execute(
         sa.text(
             f"""
@@ -48,6 +61,7 @@ def upgrade() -> None:
         conn,
         MOSCOW_YEAR,
         'Correct these rows manually before upgrading.',
+        offline=op.get_context().as_sql,
     )
     op.drop_constraint(NAME, 'bookings', type_='check')
     op.create_check_constraint(
@@ -65,6 +79,7 @@ def downgrade() -> None:
         UTC_YEAR,
         'The schema cannot be rolled back until these dates are corrected '
         'manually; the previous application would have rejected them.',
+        offline=op.get_context().as_sql,
     )
     op.drop_constraint(NAME, 'bookings', type_='check')
     op.create_check_constraint(

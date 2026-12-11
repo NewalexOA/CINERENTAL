@@ -27,6 +27,25 @@ def _load_migration() -> Any:
     return module
 
 
+class _NoQueryConnection:
+    """Connection that fails the test when the guard runs any SQL."""
+
+    def execute(self, *args: Any, **kwargs: Any) -> Any:
+        """Fail: offline mode must not query the database."""
+        raise AssertionError('offline guard must not query the database')
+
+
+def test_offline_guard_does_not_query_the_database() -> None:
+    """offline=True returns before the guard touches the connection."""
+    migration = _load_migration()
+    migration._reject_out_of_range(
+        _NoQueryConnection(),
+        migration.MOSCOW_YEAR,
+        'upgrade',
+        offline=True,
+    )
+
+
 @async_test
 async def test_year_guards_reject_mismatched_dates(engine: AsyncEngine) -> None:
     """Each guard flags the boundary row the other side considers valid."""

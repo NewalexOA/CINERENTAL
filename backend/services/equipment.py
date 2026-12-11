@@ -624,6 +624,7 @@ class EquipmentService:
         equipment_id: int,
         new_status: EquipmentStatus,
         exclude_booking_id: Optional[int] = None,
+        commit: bool = True,
     ) -> EquipmentResponse:
         """Change equipment status.
 
@@ -633,6 +634,10 @@ class EquipmentService:
             exclude_booking_id: Booking whose status is changing in this
                 transaction. It is ignored when checking whether other active
                 or overdue bookings still hold the equipment.
+            commit: Commit the transaction. Pass False to keep the status
+                change in the current transaction and commit it together
+                with the caller's other operations. The row lock acquired
+                here is then held until that commit.
 
         Returns:
             Updated equipment
@@ -718,7 +723,7 @@ class EquipmentService:
 
         # Update equipment status
         equipment.status = new_status
-        updated_equipment = await self.repository.update(equipment)
+        updated_equipment = await self.repository.update(equipment, commit=commit)
         loaded_equipment = await self._load_equipment_with_category(updated_equipment)
         return EquipmentResponse.model_validate(loaded_equipment)
 

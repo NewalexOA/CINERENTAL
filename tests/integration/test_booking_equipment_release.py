@@ -49,6 +49,7 @@ async def _create_booking(
     booking_status: BookingStatus,
     start_date: datetime,
     end_date: datetime,
+    quantity: int = 1,
 ) -> Booking:
     """Create a booking with explicit dates and status."""
     booking = Booking(
@@ -56,6 +57,7 @@ async def _create_booking(
         equipment_id=equipment.id,
         start_date=start_date,
         end_date=end_date,
+        quantity=quantity,
         booking_status=booking_status,
         payment_status=PaymentStatus.PENDING,
         total_amount=Decimal('0.00'),
@@ -153,6 +155,55 @@ async def test_put_activation_conflicting_with_overdue_returns_400(
     assert response.status_code == status.HTTP_400_BAD_REQUEST, response.text
     await db_session.refresh(pending)
     assert pending.booking_status == BookingStatus.PENDING
+
+
+@pytest.mark.asyncio
+async def test_rejected_put_keeps_stored_dates_and_quantity(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+) -> None:
+    """A rejected PUT leaves dates, quantity and status as stored."""
+    equipment = await _create_equipment(
+        db_session, test_category, EquipmentStatus.RENTED
+    )
+    now = datetime.now(timezone.utc)
+    await _create_booking(
+        db_session,
+        test_client,
+        equipment,
+        BookingStatus.OVERDUE,
+        now - timedelta(days=2),
+        now + timedelta(days=2),
+    )
+    original_start = now + timedelta(days=1)
+    original_end = now + timedelta(days=3)
+    pending = await _create_booking(
+        db_session,
+        test_client,
+        equipment,
+        BookingStatus.PENDING,
+        original_start,
+        original_end,
+        quantity=1,
+    )
+
+    response = await async_client.put(
+        f'/api/v1/bookings/{pending.id}',
+        json={
+            'end_date': (now + timedelta(days=5)).isoformat(),
+            'quantity': 2,
+            'booking_status': BookingStatus.ACTIVE.value,
+        },
+    )
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST, response.text
+    await db_session.refresh(pending)
+    assert pending.booking_status == BookingStatus.PENDING
+    assert pending.quantity == 1
+    assert pending.start_date == original_start
+    assert pending.end_date == original_end
 
 
 @pytest.mark.asyncio

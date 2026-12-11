@@ -228,6 +228,7 @@ class BookingService:
         paid_amount: Optional[float] = None,
         quantity: Optional[int] = None,
         notes: Optional[str] = None,
+        commit: bool = True,
     ) -> Booking:
         """Update booking.
 
@@ -240,6 +241,9 @@ class BookingService:
             paid_amount: New paid amount (optional)
             quantity: New quantity (optional)
             notes: New notes (optional)
+            commit: Commit the transaction. Pass False to keep the update in
+                the current transaction and commit it together with the
+                caller's other operations.
 
         Returns:
             Updated booking with related objects loaded
@@ -331,7 +335,7 @@ class BookingService:
             # Ensure equipment_id is preserved
             booking.equipment_id = booking.equipment_id
 
-            updated_booking = await self.repository.update(booking)
+            updated_booking = await self.repository.update(booking, commit=commit)
             return await self.get_booking_with_relations(updated_booking.id)
         except (ValidationError, DateError, StateError) as e:
             # Do not convert domain-specific errors to ValueError
@@ -531,12 +535,16 @@ class BookingService:
         self,
         booking_id: int,
         new_status: BookingStatus,
+        commit: bool = True,
     ) -> Booking:
         """Change booking status.
 
         Args:
             booking_id: Booking ID
             new_status: New booking status
+            commit: Commit the transaction. Pass False to keep the status
+                change in the current transaction and commit it together
+                with the caller's other operations.
 
         Returns:
             Updated booking with related objects loaded
@@ -585,25 +593,30 @@ class BookingService:
             await self.equipment_service.change_status(
                 booking.equipment_id,
                 EquipmentStatus.RENTED,
+                commit=commit,
             )
         elif new_status in [BookingStatus.COMPLETED, BookingStatus.CANCELLED]:
             await self.equipment_service.change_status(
                 booking.equipment_id,
                 EquipmentStatus.AVAILABLE,
                 exclude_booking_id=booking.id,
+                commit=commit,
             )
 
-        updated_booking = await self.repository.update(booking)
+        updated_booking = await self.repository.update(booking, commit=commit)
         return await self.get_booking_with_relations(updated_booking.id)
 
     async def change_payment_status(
-        self, booking_id: int, status: PaymentStatus
+        self, booking_id: int, status: PaymentStatus, commit: bool = True
     ) -> Booking:
         """Change booking payment status.
 
         Args:
             booking_id: Booking ID
             status: New payment status
+            commit: Commit the transaction. Pass False to keep the payment
+                status change in the current transaction and commit it
+                together with the caller's other operations.
 
         Returns:
             Updated booking with related objects loaded
@@ -650,7 +663,7 @@ class BookingService:
             )
 
         booking.payment_status = status
-        updated_booking = await self.repository.update(booking)
+        updated_booking = await self.repository.update(booking, commit=commit)
 
         return await self.get_booking_with_relations(updated_booking.id)
 

@@ -379,13 +379,17 @@ async def update_booking(
         if booking_update.booking_status == BookingStatus.ACTIVE:
             booking_service.validate_activation(current)
 
-        # Update booking
+        # Update booking. Dates, quantity, status, equipment status and
+        # payment status form one transaction: nothing is committed until
+        # every step has passed, so a rejected status change leaves the
+        # stored booking untouched.
         booking_obj = await booking_service.update_booking(
             booking_id=booking_id,
             start_date=booking_update.start_date,
             end_date=booking_update.end_date,
             quantity=booking_update.quantity,
             notes=None,
+            commit=False,
         )
 
         if booking_update.booking_status is not None:
@@ -393,12 +397,14 @@ async def update_booking(
             await booking_service.change_status(
                 booking_id=booking_id,
                 new_status=booking_update.booking_status,
+                commit=False,
             )
         if booking_update.payment_status is not None:
             logger.debug('Updating payment status to {}', booking_update.payment_status)
             await booking_service.change_payment_status(
                 booking_id=booking_id,
                 status=booking_update.payment_status,
+                commit=False,
             )
 
         # Commit transaction after booking update
@@ -412,14 +418,17 @@ async def update_booking(
 
         return response
     except StateError as e:
+        await db.rollback()
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except NotFoundError:
+        await db.rollback()
         logger.error('Booking not found. ID: {}', booking_id)
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f'Booking with ID {booking_id} not found',
         )
     except AvailabilityError as e:
+        await db.rollback()
         logger.error(
             'Availability error updating booking {}. Error: {}', booking_id, str(e)
         )
@@ -428,6 +437,7 @@ async def update_booking(
             detail=str(e),
         )
     except ValidationError as e:
+        await db.rollback()
         logger.error(
             'Validation error updating booking {}. Error: {}', booking_id, str(e)
         )
