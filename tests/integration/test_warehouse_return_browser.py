@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import pytest_asyncio
 
 pytest.importorskip('playwright')
 
@@ -21,15 +22,18 @@ from sqlalchemy.ext.asyncio import AsyncSession  # noqa: E402
 
 from backend.main import app  # noqa: E402
 from backend.models import Booking, BookingStatus, Client, EquipmentStatus  # noqa: E402
-from tests.integration.test_project_acceptance_api import (  # noqa: E402
+from tests.integration.test_project_acceptance_api import (  # noqa: E402,F401
     acceptance_category,
     create_booking_for_acceptance,
     create_equipment_for_acceptance,
     create_project_for_acceptance,
 )
 
-# Importing the fixture registers it for pytest; this tuple marks it as used.
-_FIXTURE_IMPORTS = (acceptance_category,)
+
+@pytest_asyncio.fixture
+async def category(acceptance_category):  # noqa: F811
+    """Expose the acceptance category as a local async fixture."""
+    return acceptance_category
 
 
 @pytest.mark.skipif(
@@ -40,10 +44,9 @@ _FIXTURE_IMPORTS = (acceptance_category,)
 async def test_warehouse_return_and_issue(
     db_session: AsyncSession,
     test_client: Client,
-    request: pytest.FixtureRequest,
+    category: Any,
 ) -> None:
     """Drive the acceptance cart and return flow in a real browser."""
-    category = request.getfixturevalue('acceptance_category')
     project = await create_project_for_acceptance(db_session, test_client)
     project.end_date = datetime(2027, 2, 17, 12, tzinfo=timezone.utc)
     await db_session.commit()

@@ -505,8 +505,8 @@ class BookingService:
         # Delete the booking directly instead of changing status
         await self.repository.delete(booking_id)
 
-        # If the equipment was rented (ACTIVE booking status), set it back to available
-        if booking.booking_status == BookingStatus.ACTIVE:
+        # Release equipment for ACTIVE and OVERDUE bookings alike.
+        if booking.booking_status in (BookingStatus.ACTIVE, BookingStatus.OVERDUE):
             await self.equipment_service.change_status(
                 booking.equipment_id,
                 EquipmentStatus.AVAILABLE,

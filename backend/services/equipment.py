@@ -644,6 +644,15 @@ class EquipmentService:
         """
         equipment = await self.get_equipment(equipment_id)
 
+        # Serialize status changes on this equipment row. Concurrent releases
+        # must see each other's committed bookings, otherwise both keep the
+        # equipment rented; the lock is held until the transaction commits.
+        await self.session.execute(
+            select(Equipment.id).where(Equipment.id == equipment_id).with_for_update()
+        )
+        # Re-read after the lock is acquired so the status is not stale.
+        await self.session.refresh(equipment)
+
         # Check if status transition is valid
         if not self._is_valid_status_transition(equipment.status, new_status):
             current = equipment.status.value

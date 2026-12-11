@@ -23,7 +23,7 @@ from backend.api.v1.decorators import (
     typed_put,
 )
 from backend.core.database import get_db
-from backend.exceptions import AvailabilityError, NotFoundError, StatusTransitionError
+from backend.exceptions import AvailabilityError, NotFoundError
 from backend.exceptions.state_exceptions import StateError
 from backend.exceptions.validation_exceptions import ValidationError
 from backend.models import BookingStatus, PaymentStatus
@@ -411,7 +411,7 @@ async def update_booking(
         logger.debug('Booking {} updated successfully', booking_id)
 
         return response
-    except StatusTransitionError as e:
+    except StateError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except NotFoundError:
         logger.error('Booking not found. ID: {}', booking_id)
