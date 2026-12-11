@@ -331,14 +331,7 @@ function buildForecast(
     );
   }
 
-  // The remainder only stays «в аренде» when nothing is reverted.
-  if (reverted === 0 && unchanged > 0) {
-    sentences.push(
-      isSingularCount(unchanged)
-        ? `Оставшаяся ${unchanged} позиция останется в аренде.`
-        : `Остальные ${unchanged} останутся в аренде.`,
-    );
-  }
+  if (unchanged > 0) sentences.push(`Без изменений: ${unchanged}.`);
 
   return sentences.join(' ');
 }
@@ -479,7 +472,7 @@ function AcceptanceScanResult({
   const outcome: ResultOutcome = (() => {
     if (preview.kind !== 'project') return preview.kind;
     if (
-      preview.outcome === 'revert-cancel' ||
+      (preview.outcome === 'revert-cancel' && !reverted && booking?.actual_return_date) ||
       preview.outcome === 'unavailable' ||
       preview.outcome === 'ambiguous'
     ) {

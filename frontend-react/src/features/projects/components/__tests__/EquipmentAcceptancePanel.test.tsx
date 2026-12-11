@@ -1021,6 +1021,8 @@ describe('EquipmentAcceptancePanel', () => {
       expect(screen.getByTestId('acceptance-scan-note')).toHaveTextContent(
         'Откат отменён. Позиция останется принятой 15.05.2026.',
       );
+      fireEvent.click(revertButton(2));
+      expect(screen.getByTestId('acceptance-scan-note')).toHaveTextContent('будет снята дата возврата');
     });
 
     it('shows a foreign card and marks nothing for a barcode of another project', async () => {
@@ -1847,7 +1849,11 @@ describe('EquipmentAcceptancePanel', () => {
   describe('session summary', () => {
     it('forecasts the acceptance result and names the button with its count', async () => {
       const project = makeProject({
-        bookings: [makeBooking({ id: 1 }), makeBooking({ id: 2 }), makeBooking({ id: 3 })],
+        bookings: [
+          makeBooking({ id: 1 }),
+          makeBooking({ id: 2, booking_status: BookingStatus.COMPLETED, actual_return_date: '2026-05-15' }),
+          makeBooking({ id: 3, booking_status: BookingStatus.CANCELLED }),
+        ],
       });
       renderPanel(project);
       await openPanel();
@@ -1857,7 +1863,7 @@ describe('EquipmentAcceptancePanel', () => {
       expect(screen.getByTestId('acceptance-summary')).toBeInTheDocument();
       expect(screen.getByTestId('acceptance-summary-marked')).toHaveTextContent('1');
       expect(screen.getByTestId('acceptance-outcome')).toHaveTextContent(
-        '1 позиция получит дату возврата 17.05.2026. Остальные 2 останутся в аренде.',
+        '1 позиция получит дату возврата 17.05.2026. Без изменений: 2.',
       );
       expect(screen.getByTestId('acceptance-unchanged-count')).toHaveTextContent(
         /Без изменений\s*2$/,
