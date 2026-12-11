@@ -13,6 +13,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from fastapi_pagination import Page, Params
 from fastapi_pagination.ext.sqlalchemy import apaginate
 from loguru import logger
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.v1.decorators import (
@@ -26,7 +27,7 @@ from backend.core.database import get_db
 from backend.exceptions import AvailabilityError, NotFoundError
 from backend.exceptions.state_exceptions import StateError
 from backend.exceptions.validation_exceptions import ValidationError
-from backend.models import BookingStatus, PaymentStatus
+from backend.models import BookingStatus, Equipment, PaymentStatus
 from backend.schemas import BookingCreate, BookingResponse, BookingUpdate
 from backend.services import BookingService, ClientService
 
@@ -378,6 +379,17 @@ async def update_booking(
         current = await booking_service.get_booking(booking_id)
         if booking_update.booking_status == BookingStatus.ACTIVE:
             booking_service.validate_activation(current)
+
+        # Lock the equipment row before the first booking write. Project
+        # acceptance locks equipment rows first and writes bookings second;
+        # taking the locks in the same order keeps a concurrent acceptance
+        # and this update from deadlocking on the equipment and booking rows.
+        # The lock is held until the single commit at the end of the request.
+        await db.execute(
+            select(Equipment.id)
+            .where(Equipment.id == current.equipment_id)
+            .with_for_update()
+        )
 
         # Update booking. Dates, quantity, status, equipment status and
         # payment status form one transaction: nothing is committed until
