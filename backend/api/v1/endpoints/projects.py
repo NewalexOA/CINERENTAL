@@ -534,7 +534,7 @@ async def apply_project_acceptance(
             acceptance_date=payload.acceptance_date,
             accepted_booking_ids=payload.accepted_booking_ids,
             reverted_booking_ids=payload.reverted_booking_ids,
-                accepted_booking_dates=payload.accepted_booking_dates,
+            accepted_booking_dates=payload.accepted_booking_dates,
         )
         return ProjectWithBookings.model_validate(project)
     except NotFoundError as e:

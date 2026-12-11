@@ -623,12 +623,16 @@ class EquipmentService:
         self,
         equipment_id: int,
         new_status: EquipmentStatus,
+        exclude_booking_id: Optional[int] = None,
     ) -> EquipmentResponse:
         """Change equipment status.
 
         Args:
             equipment_id: Equipment ID
             new_status: New status
+            exclude_booking_id: Booking whose status is changing in this
+                transaction. It is ignored when checking whether other active
+                or overdue bookings still hold the equipment.
 
         Returns:
             Updated equipment
@@ -683,6 +687,25 @@ class EquipmentService:
                         'active_bookings': len(active_bookings),
                     },
                 )
+
+        # A finished or cancelled booking must not free equipment that another
+        # active or overdue booking still holds. The production session runs
+        # with autoflush=False, so the changing booking is excluded by ID
+        # instead of relying on its in-memory status being flushed.
+        if new_status == EquipmentStatus.AVAILABLE:
+            occupied_query = select(Booking.id).where(
+                Booking.equipment_id == equipment_id,
+                Booking.deleted_at.is_(None),
+                Booking.booking_status.in_(
+                    [BookingStatus.ACTIVE, BookingStatus.OVERDUE]
+                ),
+            )
+            if exclude_booking_id is not None:
+                occupied_query = occupied_query.where(Booking.id != exclude_booking_id)
+            occupied = await self.session.scalar(occupied_query.limit(1))
+            if occupied is not None:
+                loaded = await self._load_equipment_with_category(equipment)
+                return EquipmentResponse.model_validate(loaded)
 
         # Update equipment status
         equipment.status = new_status

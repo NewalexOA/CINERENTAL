@@ -89,8 +89,9 @@ class Booking(TimestampMixin, SoftDeleteMixin, Base):
     __tablename__ = 'bookings'
     __table_args__ = (
         CheckConstraint(
-            "EXTRACT(YEAR FROM actual_return_date AT TIME ZONE 'Europe/Moscow') BETWEEN 2020 AND 2100",
-            name="bookings_actual_return_date_year_chk",
+            "EXTRACT(YEAR FROM actual_return_date AT TIME ZONE 'Europe/Moscow') "
+            'BETWEEN 2020 AND 2100',
+            name='bookings_actual_return_date_year_chk',
         ),
     )
 

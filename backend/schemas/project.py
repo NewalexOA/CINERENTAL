@@ -385,7 +385,9 @@ class ProjectAcceptanceApply(BaseModel):
     def _validate_date_keys(cls, dates: object) -> object:
         # Reject aliases such as "01" before Pydantic converts them to integers.
         if isinstance(dates, dict) and any(
-            not str(key).isascii() or not str(key).isdecimal() or str(key).startswith('0')
+            not str(key).isascii()
+            or not str(key).isdecimal()
+            or str(key).startswith('0')
             for key in dates
         ):
             raise ValueError('Booking date keys must be canonical positive IDs')
@@ -399,7 +401,9 @@ class ProjectAcceptanceApply(BaseModel):
         if dates is not None:
             ids = info.data.get('accepted_booking_ids', [])
             if len(ids) != len(dates) or set(ids) != set(dates):
-                raise ValueError('accepted_booking_dates must match accepted_booking_ids')
+                raise ValueError(
+                    'accepted_booking_dates must match accepted_booking_ids'
+                )
             for date in dates.values():
                 _validate_year(ensure_timezone_aware(date).astimezone(MOSCOW_TZ))
         return dates

@@ -537,7 +537,7 @@ async def update_booking_status(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f'Booking with ID {booking_id} not found',
         )
-    except StatusTransitionError as e:
+    except StateError as e:
         logger.error(
             'Invalid status transition. Booking ID: {}, Error: {}', booking_id, str(e)
         )

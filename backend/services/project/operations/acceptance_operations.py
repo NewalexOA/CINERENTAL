@@ -25,10 +25,7 @@ from backend.models import (
     Project,
     ProjectStatus,
 )
-from backend.repositories import (
-    EquipmentRepository,
-    ProjectRepository,
-)
+from backend.repositories import EquipmentRepository, ProjectRepository
 from backend.services.project.operations.crud_operations import CrudOperations
 
 
@@ -230,11 +227,14 @@ class AcceptanceOperations:
             Booking.id.in_(booking_ids), Booking.project_id == project_id
         )
         await self.db_session.execute(
-            select(Equipment.id).where(Equipment.id.in_(equipment_ids))
-            .order_by(Equipment.id).with_for_update()
+            select(Equipment.id)
+            .where(Equipment.id.in_(equipment_ids))
+            .order_by(Equipment.id)
+            .with_for_update()
         )
         rows = await self.db_session.scalars(
-            select(Booking).where(Booking.id.in_(booking_ids))
+            select(Booking)
+            .where(Booking.id.in_(booking_ids))
             .execution_options(populate_existing=True)
         )
         bookings = {booking.id: booking for booking in rows}
@@ -281,11 +281,15 @@ class AcceptanceOperations:
                 return
             await self.db_session.flush()
             occupied = await self.db_session.scalar(
-                select(Booking.id).where(
+                select(Booking.id)
+                .where(
                     Booking.equipment_id == equipment_id,
                     Booking.deleted_at.is_(None),
-                    Booking.booking_status.in_([BookingStatus.ACTIVE, BookingStatus.OVERDUE]),
-                ).limit(1)
+                    Booking.booking_status.in_(
+                        [BookingStatus.ACTIVE, BookingStatus.OVERDUE]
+                    ),
+                )
+                .limit(1)
             )
             if occupied is not None:
                 return

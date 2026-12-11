@@ -21,7 +21,13 @@ from backend.exceptions import (
     StatusTransitionError,
     ValidationError,
 )
-from backend.models import Booking, BookingStatus, Equipment, EquipmentStatus, PaymentStatus
+from backend.models import (
+    Booking,
+    BookingStatus,
+    Equipment,
+    EquipmentStatus,
+    PaymentStatus,
+)
 from backend.repositories import BookingRepository, EquipmentRepository
 from backend.schemas import BookingWithDetails
 from backend.services.equipment import EquipmentService
@@ -504,13 +510,19 @@ class BookingService:
             await self.equipment_service.change_status(
                 booking.equipment_id,
                 EquipmentStatus.AVAILABLE,
+                exclude_booking_id=booking.id,
             )
 
     @staticmethod
     def validate_activation(booking: Booking) -> None:
+        """Reject activating a booking that still carries a return date."""
         if booking.actual_return_date is not None:
+            message = (
+                'Для активирования принятой позиции откатите возврат '
+                'в приёмке проекта.'
+            )
             raise StatusTransitionError(
-                'Для активирования принятой позиции откатите возврат в приёмке проекта.',
+                message,
                 current_status=booking.booking_status.value,
                 new_status=BookingStatus.ACTIVE.value,
             )
@@ -541,7 +553,9 @@ class BookingService:
         if new_status == BookingStatus.ACTIVE:
             session = self.repository.session
             await session.execute(
-                select(Equipment.id).where(Equipment.id == booking.equipment_id).with_for_update()
+                select(Equipment.id)
+                .where(Equipment.id == booking.equipment_id)
+                .with_for_update()
             )
             await session.refresh(booking)
             self.validate_activation(booking)
@@ -559,6 +573,7 @@ class BookingService:
                 booking.start_date,
                 booking.end_date,
                 exclude_booking_id=booking.id,
+                include_overdue=True,
             )
             if not is_available:
                 raise StateError('Equipment is already booked for this period')
@@ -575,6 +590,7 @@ class BookingService:
             await self.equipment_service.change_status(
                 booking.equipment_id,
                 EquipmentStatus.AVAILABLE,
+                exclude_booking_id=booking.id,
             )
 
         updated_booking = await self.repository.update(booking)
