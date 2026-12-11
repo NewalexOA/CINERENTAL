@@ -94,6 +94,14 @@ export function moscowCalendarDay(value: string | null | undefined): Date | null
 }
 
 /**
+ * Today's acceptance day in the Moscow business calendar, as a local noon
+ * `Date` for the Calendar widget.
+ */
+export function moscowToday(): Date {
+  return moscowCalendarDay(new Date().toISOString()) ?? new Date();
+}
+
+/**
  * Acceptance status of a position in the project equipment list.
  *
  * The priority is deliberate and ordered:

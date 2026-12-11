@@ -88,6 +88,7 @@ import {
   formatReturnDate,
   getPositionStatus,
   moscowCalendarDay,
+  moscowToday,
 } from '../utils/positionStatus';
 
 interface EquipmentAcceptancePanelProps {
@@ -263,7 +264,7 @@ interface InitialAcceptanceState {
 /**
  * Session state the panel opens with.
  *
- * The session date is the project end date in the Moscow business calendar. A
+ * The session date is today in the Moscow business calendar. A
  * fresh draft overrides it silently, a stale one is only offered by the banner,
  * and an empty, unreadable or corrupted draft is dropped. Nothing is touched for
  * a project that cannot be accepted at all.
@@ -272,7 +273,7 @@ interface InitialAcceptanceState {
  * decides on is returned and executed once by the mount effect.
  */
 function resolveInitialState(project: Project): InitialAcceptanceState {
-  const defaultDate = moscowCalendarDay(project.end_date);
+  const defaultDate = moscowToday();
   const emptyAccepted = new Map<number, string>();
   const emptyReverted = new Set<number>();
   const base: InitialAcceptanceState = {
@@ -723,39 +724,26 @@ function AcceptanceScanResult({
 
 function AcceptanceDatePanel({
   value,
-  confirmLabel,
   onConfirm,
 }: {
   value?: Date;
-  confirmLabel: string;
   onConfirm: (date: Date) => void;
 }) {
-  const [draft, setDraft] = useState<Date | undefined>(value);
-
   return (
     <div>
       <Calendar
         mode="single"
+        required
         initialFocus
-        selected={draft}
-        defaultMonth={draft}
+        selected={value}
+        defaultMonth={value}
         locale={ru}
         weekStartsOn={1}
         disabled={{ before: new Date(2020, 0, 1), after: new Date(2100, 11, 31) }}
-        onSelect={setDraft}
+        onSelect={(date) => {
+          if (date) onConfirm(startOfDay(date));
+        }}
       />
-      <div className="flex justify-end border-t p-2">
-        <Button
-          size="sm"
-          className="h-7 text-xs"
-          disabled={!draft}
-          onClick={() => {
-            if (draft) onConfirm(startOfDay(draft));
-          }}
-        >
-          {confirmLabel}
-        </Button>
-      </div>
     </div>
   );
 }
@@ -815,11 +803,7 @@ function AcceptanceDateChip({
         className="pointer-events-auto z-[60] w-auto p-0"
         data-testid="acceptance-date-chip-popover"
       >
-        <AcceptanceDatePanel
-          value={sessionDate ?? defaultDate}
-          confirmLabel="Готово"
-          onConfirm={onConfirm}
-        />
+        <AcceptanceDatePanel value={sessionDate ?? defaultDate} onConfirm={onConfirm} />
       </PopoverContent>
     </Popover>
   );
@@ -1384,10 +1368,7 @@ export function EquipmentAcceptancePanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const defaultDate = useMemo(
-    () => moscowCalendarDay(project.end_date) ?? undefined,
-    [project.end_date],
-  );
+  const defaultDate = useMemo(() => moscowToday(), []);
   const canApplyAcceptance =
     project.status === ProjectStatus.ACTIVE || project.status === ProjectStatus.COMPLETED;
   const isRevertSession = project.status === ProjectStatus.COMPLETED;

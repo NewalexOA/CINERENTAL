@@ -11,6 +11,12 @@ import { projectsService } from '../../../../services/projects';
 import { Project, ProjectStatus } from '../../../../types/project';
 import { draftKey, type AcceptanceDraft } from '../../utils/acceptanceDraft';
 
+const todayMock = vi.hoisted(() => ({ value: new Date(2026, 4, 17, 12, 0, 0) }));
+vi.mock('../../utils/positionStatus', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../utils/positionStatus')>();
+  return { ...actual, moscowToday: () => todayMock.value };
+});
+
 vi.mock('sonner', () => ({
   toast: {
     success: vi.fn(),
@@ -272,6 +278,7 @@ beforeAll(() => {
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
+  todayMock.value = new Date(2026, 4, 17, 12, 0, 0);
   scannerMock.state.onScan = null;
   scannerMock.state.isActive = true;
   layoutMock.wide = true;
@@ -382,16 +389,18 @@ describe('EquipmentAcceptancePanel', () => {
     expect(acceptButton(1)).toHaveTextContent('Принять');
   });
 
-  it('disables the row buttons when the session date cannot be read', async () => {
+  it('starts on today even when the project end date cannot be read', async () => {
     renderPanel(makeProject({
       end_date: 'not-a-date',
       bookings: [makeBooking({ id: 1 })],
     }));
     await openPanel();
 
-    // No date means no submit: the actions must look unavailable, not swallow clicks.
-    expect(screen.getByTestId('acceptance-date-chip')).toHaveTextContent('Выберите дату');
-    expect(acceptButton(1)).toBeDisabled();
+    // The session date no longer depends on the project end date: today is
+    // always a valid acceptance day, so the rows stay actionable.
+    expect(screen.getByTestId('acceptance-date-chip')).toHaveTextContent('17.05.2026');
+    expect(acceptButton(1)).toBeEnabled();
+    // With no marks there is still nothing to submit.
     expect(submitButton()).toBeDisabled();
   });
 
@@ -785,11 +794,14 @@ describe('EquipmentAcceptancePanel', () => {
     fireEvent.click(screen.getByTestId('acceptance-date-chip'));
 
     const popover = await screen.findByTestId('acceptance-date-chip-popover');
+    expect(within(popover).queryByRole('button', { name: 'Готово' })).not.toBeInTheDocument();
     fireEvent.click(within(popover).getByText('20'));
-    fireEvent.click(within(popover).getByRole('button', { name: 'Готово' }));
 
     expect(screen.getByTestId('acceptance-list')).toBeInTheDocument();
     expect(screen.getByTestId('acceptance-date-chip')).toHaveTextContent('20.05.2026');
+    // The click applies the date and closes the picker at once.
+    expect(screen.queryByTestId('acceptance-date-chip-popover')).not.toBeInTheDocument();
+    expect(within(popover).queryByRole('button', { name: 'Готово' })).not.toBeInTheDocument();
     // The already accepted position keeps its own date.
     expect(within(row(2)).getByText('Возвращено, 15.05.2026')).toBeInTheDocument();
 
@@ -803,6 +815,19 @@ describe('EquipmentAcceptancePanel', () => {
         reverted_booking_ids: [],
       }),
     );
+  });
+
+  it('opens on today rather than the project end date', async () => {
+    todayMock.value = new Date(2026, 5, 2, 12, 0, 0);
+    renderPanel(
+      makeProject({
+        bookings: [makeBooking({ id: 1 })],
+      }),
+    );
+    await openPanel();
+
+    // The project ends 17.05.2026; the session still opens on the Moscow today.
+    expect(screen.getByTestId('acceptance-date-chip')).toHaveTextContent('02.06.2026');
   });
 
   describe('scanning', () => {
@@ -823,7 +848,6 @@ describe('EquipmentAcceptancePanel', () => {
       fireEvent.click(screen.getByTestId('acceptance-date-chip'));
       const picker = await screen.findByTestId('acceptance-date-chip-popover');
       fireEvent.click(within(picker).getByText('20'));
-      fireEvent.click(within(picker).getByRole('button', { name: 'Готово' }));
       scan('BC-2');
       const message = 'У каждой позиции сохранится дата её отметки.';
       expect(screen.getByTestId('acceptance-outcome')).toHaveTextContent(message);
@@ -1465,7 +1489,6 @@ describe('EquipmentAcceptancePanel', () => {
       fireEvent.click(screen.getByTestId('acceptance-date-chip'));
       const popover = await screen.findByTestId('acceptance-date-chip-popover');
       fireEvent.click(within(popover).getByText('20'));
-      fireEvent.click(within(popover).getByRole('button', { name: 'Готово' }));
 
       expect(storedDraft()).toMatchObject({
         acceptance_date: '2026-05-20',
