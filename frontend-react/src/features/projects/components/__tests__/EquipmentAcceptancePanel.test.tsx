@@ -820,6 +820,11 @@ describe('EquipmentAcceptancePanel', () => {
 
       renderPanel(project);
       await openPanel();
+      for (const wide of [true, false]) {
+        setWideLayout(wide);
+        expect(row(1)).toHaveTextContent('Дата отметки: 17.05.2026');
+        expect(row(2)).toHaveTextContent('Дата отметки: 20.05.2026');
+      }
       fireEvent.click(submitButton());
       await waitFor(() => expect(apply).toHaveBeenCalledTimes(1));
       expect(apply).toHaveBeenCalledWith(project.id, {
@@ -828,6 +833,24 @@ describe('EquipmentAcceptancePanel', () => {
         accepted_booking_dates: { 1: '2026-05-17', 2: '2026-05-20' },
         reverted_booking_ids: [],
       });
+    });
+
+    it('scans only the fresh keyboard burst after an existing search', async () => {
+      renderPanel(twoRows());
+      await openPanel();
+      const input = searchInput();
+      input.focus();
+      fireEvent.change(input, { target: { value: 'manual' } });
+      let text = 'manual';
+      for (const key of 'BC-2') {
+        fireEvent.keyDown(input, { key });
+        text += key;
+        fireEvent.change(input, { target: { value: text } });
+        fireEvent.keyUp(input, { key });
+      }
+      fireEvent.keyDown(input, { key: 'Enter' });
+      expect(row(2)).toHaveTextContent('Будет принято');
+      expect(input).toHaveValue('');
     });
 
     it('marks a project position on a scanned barcode, clears the search and fills the preview', async () => {
@@ -1417,7 +1440,26 @@ describe('EquipmentAcceptancePanel', () => {
 
       expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*1$/);
       expect(screen.queryByTestId('acceptance-row-999')).not.toBeInTheDocument();
+      expect(storedDraft()?.accepted_ids).toEqual([1]);
       expect(storedDraft()?.updated_at).toBe(seeded.updated_at);
+    });
+
+    it('reconciles both sides after refetch and keeps other marks removable', async () => {
+      const day = '2026-05-17';
+      const project = makeProject({ bookings: [
+        makeBooking({ id: 1 }), makeBooking({ id: 2, actual_return_date: day }),
+        makeBooking({ id: 3 }), makeBooking({ id: 4 }),
+      ] });
+      seedDraft(10, { accepted_ids: [1, 3, 4], reverted_ids: [2] });
+      const { rerenderWith } = renderPanel(project);
+      await openPanel();
+      rerenderWith({ ...project, bookings: [
+        makeBooking({ id: 1, actual_return_date: day }), makeBooking({ id: 2 }),
+        makeBooking({ id: 3, booking_status: BookingStatus.CANCELLED }), makeBooking({ id: 4 }),
+      ] });
+      expect(storedDraft()).toMatchObject({ accepted_ids: [4], reverted_ids: [] });
+      fireEvent.click(clearMarkButton(4));
+      expect(storedDraft()).toBeNull();
     });
 
     it('drops restored marks whose booking has no toggle', async () => {

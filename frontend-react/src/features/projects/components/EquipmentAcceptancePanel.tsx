@@ -157,6 +157,7 @@ interface RestoredMarks {
  * session that can never be submitted.
  */
 function buildRestoreState(
+  projectId: number,
   draft: AcceptanceDraft,
   bookings: Booking[],
 ): RestoredMarks | null {
@@ -180,6 +181,18 @@ function buildRestoreState(
     ),
   );
 
+  if (accepted.size !== draft.accepted_ids.length || reverted.size !== draft.reverted_ids.length) {
+    if (accepted.size || reverted.size) {
+      saveDraft(projectId, {
+        acceptance_date: draft.acceptance_date,
+        accepted_ids: [...accepted.keys()],
+        accepted_booking_dates: Object.fromEntries(accepted),
+        reverted_ids: [...reverted],
+      }, draft.updated_at);
+    } else {
+      clearDraft(projectId);
+    }
+  }
   return { date, acceptedIds: accepted, revertedIds: reverted };
 }
 
@@ -233,7 +246,7 @@ function resolveInitialState(project: Project): InitialAcceptanceState {
   }
 
   if (isFreshDraft(draft)) {
-    const restored = buildRestoreState(draft, project.bookings ?? []);
+    const restored = buildRestoreState(project.id, draft, project.bookings ?? []);
     if (!restored) {
       clearDraft(project.id);
       return base;
@@ -1057,7 +1070,7 @@ function AcceptanceActionBar({
 interface AcceptanceRowProps {
   booking: Booking;
   projectStatus: ProjectStatus;
-  accepted: boolean;
+  acceptedDate?: string;
   reverted: boolean;
   disabled: boolean;
   onToggle: (bookingId: number) => void;
@@ -1066,7 +1079,7 @@ interface AcceptanceRowProps {
 function AcceptanceRow({
   booking,
   projectStatus,
-  accepted,
+  acceptedDate,
   reverted,
   disabled,
   onToggle,
@@ -1093,7 +1106,7 @@ function AcceptanceRow({
     ? reverted
       ? 'revert'
       : null
-    : accepted
+    : acceptedDate
       ? 'accept'
       : null;
 
@@ -1188,6 +1201,9 @@ function AcceptanceRow({
         <Badge variant={status.variant} className="whitespace-nowrap text-[10px]">
           {status.label}
         </Badge>
+        {mark === 'accept' && acceptedDate && (
+          <div className="text-xs">Дата отметки: {format(parseISO(acceptedDate), DATE_FORMAT)}</div>
+        )}
       </TableCell>
       <TableCell className="py-1 text-right">
         {action && (
@@ -1279,6 +1295,7 @@ export function EquipmentAcceptancePanel({
   const scanInputRef = useRef<HTMLInputElement>(null);
   // The scrolling content zone; a new scan result must be brought into view.
   const contentScrollRef = useRef<HTMLDivElement>(null);
+  const keyBurst = useRef({ text: '', at: 0 });
   const lastSearchInputAtRef = useRef(0);
   // Last UI state written to the draft; an identical state is not re-written.
   const draftSnapshotRef = useRef<string | null>(initial.snapshot);
@@ -1513,9 +1530,25 @@ export function EquipmentAcceptancePanel({
   };
 
   const handleSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (event.key !== 'Enter') return;
-
-    const value = search.trim();
+    const now = Date.now();
+    if (event.key !== 'Enter') {
+      if (event.key === 'Shift') return;
+      if (event.key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        const prefix = now - keyBurst.current.at <= SCANNER_CONSTANTS.SCANNER_THRESHOLD_MS
+          ? keyBurst.current.text : '';
+        keyBurst.current = { text: prefix + event.key, at: now };
+      } else {
+        keyBurst.current = { text: '', at: 0 };
+      }
+      return;
+    }
+    const burst = keyBurst.current;
+    keyBurst.current = { text: '', at: 0 };
+    const recentBurst = now - burst.at <= SCANNER_CONSTANTS.SCANNER_THRESHOLD_MS &&
+      burst.text.length >= SCANNER_CONSTANTS.MIN_BARCODE_LENGTH;
+    const fullValue = search.trim();
+    const fullMatch = findProjectBookingMatches(bookings, fullValue).length > 0;
+    const value = recentBurst && !fullMatch ? burst.text : fullValue;
     if (!value) return;
 
     // Enter is a scan only when it completes an HID burst, or when the value is
@@ -1535,16 +1568,18 @@ export function EquipmentAcceptancePanel({
 
   // Marks must never point at a booking that disappeared from the project.
   useEffect(() => {
-    const currentIds = new Set((project.bookings ?? []).map((booking) => booking.id));
-    const prune = (current: Set<number>) => {
-      const next = new Set(Array.from(current).filter((id) => currentIds.has(id)));
-      return next.size === current.size ? current : next;
-    };
+    const eligible = (project.bookings ?? []).filter((booking) =>
+      ACCEPTABLE_SCAN_STATUSES.includes(booking.booking_status));
+    const pending = new Set(eligible.filter((b) => !b.actual_return_date).map((b) => b.id));
+    const returned = new Set(eligible.filter((b) => b.actual_return_date).map((b) => b.id));
     setAcceptedIds((current) => {
-      const next = new Map([...current].filter(([id]) => currentIds.has(id)));
+      const next = new Map([...current].filter(([id]) => pending.has(id)));
       return next.size === current.size ? current : next;
     });
-    setRevertedIds(prune);
+    setRevertedIds((current) => {
+      const next = new Set([...current].filter((id) => returned.has(id)));
+      return next.size === current.size ? current : next;
+    });
   }, [project.bookings]);
 
   // Every edit of the open session is written to the draft: the chip date,
@@ -1658,7 +1693,7 @@ export function EquipmentAcceptancePanel({
    * stays as it was.
    */
   const restoreDraft = (draft: AcceptanceDraft): boolean => {
-    const restored = buildRestoreState(draft, project.bookings ?? []);
+    const restored = buildRestoreState(project.id, draft, project.bookings ?? []);
     if (!restored) {
       // An unreadable date would open a session that can never be submitted.
       clearDraft(project.id);
@@ -1936,7 +1971,7 @@ export function EquipmentAcceptancePanel({
                       key={booking.id}
                       booking={booking}
                       projectStatus={project.status}
-                      accepted={acceptedIds.has(booking.id)}
+                      acceptedDate={acceptedIds.get(booking.id)}
                       reverted={revertedIds.has(booking.id)}
                       disabled={isSubmitting}
                       onToggle={(bookingId) => {

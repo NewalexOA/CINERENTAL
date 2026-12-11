@@ -119,12 +119,13 @@ export function loadDraft(projectId: number | string): AcceptanceDraft | null {
 export function saveDraft(
   projectId: number | string,
   input: AcceptanceDraftInput,
+  updatedAt = new Date().toISOString(),
 ): boolean {
   const draft: AcceptanceDraft = {
     ...input,
     accepted_ids: [...input.accepted_ids].sort((a, b) => a - b),
     reverted_ids: [...input.reverted_ids].sort((a, b) => a - b),
-    updated_at: new Date().toISOString(),
+    updated_at: updatedAt,
   };
 
   try {
