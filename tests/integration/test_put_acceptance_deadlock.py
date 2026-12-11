@@ -210,6 +210,72 @@ async def test_put_locks_equipment_before_booking_row(
 
 
 @pytest.mark.asyncio
+async def test_parallel_put_does_not_lose_requested_value(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    engine: AsyncEngine,
+) -> None:
+    """A PUT waiting on the equipment lock must not lose its requested value.
+
+    The booking starts with ``quantity = 1``. A PUT asks for ``quantity = 1``
+    again and blocks on the equipment lock. While it waits, another session
+    commits ``quantity = 2``. If the PUT loaded the booking before taking the
+    lock, the stale ``1`` stays in the identity map, SQLAlchemy sees no
+    change and writes nothing, so the response and the database show the
+    other writer's ``2``. With the lock taken first, the PUT loads the booking
+    after the wait and its own write of ``1`` wins.
+    """
+    _, equipment, booking = await create_accepted_project(db_session, test_client)
+    assert booking.quantity == 1
+
+    sessions = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
+    locker = sessions()
+    await locker.execute(
+        select(Equipment.id).where(Equipment.id == equipment.id).with_for_update()
+    )
+    locker_xid = await locker.scalar(text('SELECT txid_current()'))
+
+    app.dependency_overrides[get_db] = requests_override(sessions)
+    put_task = asyncio.create_task(
+        async_client.put(
+            f'/api/v1/bookings/{booking.id}',
+            json={'quantity': 1},
+        )
+    )
+
+    try:
+        await wait_for_equipment_lock_waiter(db_session, locker_xid)
+
+        # The parallel writer wins the row while the PUT waits for the
+        # equipment lock; its value must not survive the PUT.
+        writer = sessions()
+        try:
+            await writer.execute(
+                text('UPDATE bookings SET quantity = 2 WHERE id = :id'),
+                {'id': booking.id},
+            )
+            await writer.commit()
+        finally:
+            await writer.close()
+    finally:
+        await locker.rollback()
+        await locker.close()
+
+    response = await asyncio.wait_for(put_task, timeout=15)
+    assert response.status_code == 200, response.text
+    assert response.json()['quantity'] == 1, response.text
+
+    stored_quantity = await db_session.scalar(
+        text('SELECT quantity FROM bookings WHERE id = :id'), {'id': booking.id}
+    )
+    assert stored_quantity == 1, (
+        'the parallel PUT lost its requested quantity: the database kept the '
+        "other writer's value"
+    )
+
+
+@pytest.mark.asyncio
 async def test_parallel_acceptance_and_mixed_put_both_succeed(
     async_client: AsyncClient,
     db_session: AsyncSession,
