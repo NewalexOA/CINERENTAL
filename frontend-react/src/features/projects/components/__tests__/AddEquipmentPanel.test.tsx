@@ -6,7 +6,7 @@ import { toast } from 'sonner';
 import { AddEquipmentPanel } from '../AddEquipmentPanel';
 import { categoriesService } from '../../../../services/categories';
 import { equipmentService } from '../../../../services/equipment';
-import { bookingsService } from '../../../../services/bookings';
+import { Booking, BookingStatus, bookingsService } from '../../../../services/bookings';
 import { Equipment, EquipmentStatus } from '../../../../types/equipment';
 import { Project, ProjectStatus } from '../../../../types/project';
 
@@ -53,7 +53,7 @@ function makeProject(): Project {
   };
 }
 
-function renderPanel() {
+function renderPanel(project = makeProject()) {
   const onDone = vi.fn();
   vi.spyOn(categoriesService, 'getAll').mockResolvedValue([]);
   vi.spyOn(equipmentService, 'getPaginated').mockResolvedValue({
@@ -70,7 +70,7 @@ function renderPanel() {
 
   const utils = render(
     <QueryClientProvider client={queryClient}>
-      <AddEquipmentPanel project={makeProject()} onDone={onDone} />
+      <AddEquipmentPanel project={project} onDone={onDone} />
     </QueryClientProvider>,
   );
 
@@ -88,6 +88,28 @@ afterEach(() => {
 });
 
 describe('AddEquipmentPanel — partial success', () => {
+  it('issues another cable from the cart after its previous issue was returned', async () => {
+    const project = makeProject();
+    const create = vi.spyOn(bookingsService, 'create').mockResolvedValue({} as Booking);
+    const first = renderPanel(project);
+    const issue = async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Добавить в корзину: Кабель BNC' }));
+      fireEvent.click(screen.getByTestId('add-to-project'));
+    };
+    await issue();
+    await waitFor(() => expect(first.onDone).toHaveBeenCalled());
+    first.unmount();
+    const [issued] = create.mock.calls[0];
+    project.bookings = [{
+      ...issued, id: 501, booking_status: BookingStatus.COMPLETED,
+      actual_return_date: project.end_date,
+    } as Booking];
+    renderPanel(project);
+    await issue();
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+    expect(create.mock.calls[1][0]).toEqual(issued);
+  });
+
   it('keeps only the failed positions, attaches the reason, and retries just those', async () => {
     const create = vi
       .spyOn(bookingsService, 'create')

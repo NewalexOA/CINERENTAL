@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { Booking } from '../../../../services/bookings';
+import { Booking, BookingStatus } from '../../../../services/bookings';
 import { CartEntry } from '../equipmentCart';
 import { BatchDeps, addEquipmentBatchToProject } from '../addEquipmentBatch';
 
@@ -80,6 +80,16 @@ describe('addEquipmentBatchToProject', () => {
     expect(result.successCount).toBe(1);
     expect(deps.updateBooking).toHaveBeenCalledWith(500, { quantity: 5 });
     expect(deps.createBooking).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { booking_status: BookingStatus.COMPLETED },
+    { actual_return_date: PROJECT_END },
+  ])('creates a new issue after return (%o)', async (returned) => {
+    const deps = makeDeps();
+    await run([makeEntry()], [makeBooking(returned)], deps);
+    expect(deps.updateBooking).not.toHaveBeenCalled();
+    expect(deps.createBooking).toHaveBeenCalledWith(expect.objectContaining({ quantity: 1 }));
   });
 
   it('does not merge into a booking with a different period', async () => {

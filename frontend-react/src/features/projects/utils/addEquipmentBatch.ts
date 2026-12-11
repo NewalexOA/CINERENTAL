@@ -127,7 +127,10 @@ export async function addEquipmentBatchToProject({
 
       const mergeTarget = existingBookings.find(
         (booking) =>
-          booking.equipment_id === entry.equipment_id && samePeriod(booking, start, end)
+          booking.equipment_id === entry.equipment_id &&
+          !booking.actual_return_date &&
+          !['COMPLETED', 'CANCELLED'].includes(booking.booking_status) &&
+          samePeriod(booking, start, end)
       );
 
       if (mergeTarget) {
