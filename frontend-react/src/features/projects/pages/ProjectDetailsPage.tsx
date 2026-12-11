@@ -57,6 +57,7 @@ export default function ProjectDetailsPage() {
 
   const [isEditProjectOpen, setIsEditProjectOpen] = useState(false);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
+  const noteDraftKey = ['project-note-draft', projectId];
   const [notes, setNotes] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -84,7 +85,7 @@ export default function ProjectDetailsPage() {
   // Sync state when project loads
   useEffect(() => {
     if (project) {
-      setNotes(project.notes || "");
+      setNotes(queryClient.getQueryData<string>(['project-note-draft', project.id]) ?? project.notes ?? '');
       setEditForm({
         name: project.name,
         client_id: String(project.client_id),
@@ -93,7 +94,7 @@ export default function ProjectDetailsPage() {
         description: project.description || ''
       });
     }
-  }, [project]);
+  }, [project, queryClient]);
 
   // Stable display order (backend returns bookings unordered), matching the
   // print form key for key: category ancestry, then serial number, then name.
@@ -183,6 +184,9 @@ export default function ProjectDetailsPage() {
     updateProjectMutation.mutate({ notes: notes }, {
       onSuccess: () => {
         queryClient.invalidateQueries({ queryKey: ['project', projectId] });
+        if (queryClient.getQueryData(noteDraftKey) === notes) {
+          queryClient.removeQueries({ queryKey: noteDraftKey, exact: true });
+        }
         toast.success('Заметки сохранены', { duration: 2000 });
       },
       onError: () => toast.error('Ошибка сохранения заметок'),
@@ -402,7 +406,11 @@ export default function ProjectDetailsPage() {
           <div className="flex flex-col gap-2 flex-1">
             <Textarea
               value={notes}
-              onChange={(e) => setNotes(e.target.value)}
+              onChange={(e) => {
+                setNotes(e.target.value);
+                queryClient.setQueryDefaults(noteDraftKey, { gcTime: Infinity });
+                queryClient.setQueryData(noteDraftKey, e.target.value);
+              }}
               placeholder="Добавьте заметки к проекту..."
               className="resize-none flex-1 min-h-[60px] text-xs"
             />
