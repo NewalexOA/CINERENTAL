@@ -14,11 +14,15 @@ fi
 
 # Clean previous builds
 echo "Очистка предыдущих сборок..."
-rm -rf build dist
+rm -rf src/build src/dist
 
 # Build the application
 echo "Сборка приложения..."
-cd src && python ../setup.py py2app
+cd src || exit 1
+if ! python ../setup.py py2app; then
+    echo "Ошибка сборки приложения!"
+    exit 1
+fi
 
 # Check the result
 if [ -d "dist/ACT-Rental Launcher.app" ]; then
@@ -36,8 +40,9 @@ if [ -d "dist/ACT-Rental Launcher.app" ]; then
             brew install create-dmg || { echo "Ошибка установки create-dmg. Установите вручную: brew install create-dmg"; exit 1; }
         fi
 
-        # Create DMG
-        create-dmg \
+        # Create DMG (--overwrite removes a stale image left by a previous run)
+        if ! create-dmg \
+            --overwrite \
             --volname "ACT-Rental Launcher" \
             --window-pos 200 120 \
             --window-size 800 400 \
@@ -46,11 +51,12 @@ if [ -d "dist/ACT-Rental Launcher.app" ]; then
             --hide-extension "ACT-Rental Launcher.app" \
             --app-drop-link 600 185 \
             "dist/ACT-Rental Launcher.dmg" \
-            "dist/ACT-Rental Launcher.app" || { echo "Ошибка создания DMG-образа"; }
-
-        if [ -f "dist/ACT-Rental Launcher.dmg" ]; then
-            echo "DMG-образ успешно создан: $(pwd)/dist/ACT-Rental Launcher.dmg"
+            "dist/ACT-Rental Launcher.app"; then
+            echo "Ошибка создания DMG-образа"
+            exit 1
         fi
+
+        echo "DMG-образ успешно создан: $(pwd)/dist/ACT-Rental Launcher.dmg"
     fi
 else
     echo "Ошибка сборки приложения!"
