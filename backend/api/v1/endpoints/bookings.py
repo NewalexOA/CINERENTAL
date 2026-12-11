@@ -375,7 +375,9 @@ async def update_booking(
     booking_service = BookingService(db)
     try:
         # Get current booking to check if it exists
-        await booking_service.get_booking(booking_id)
+        current = await booking_service.get_booking(booking_id)
+        if booking_update.booking_status == BookingStatus.ACTIVE:
+            booking_service.validate_activation(current)
 
         # Update booking
         booking_obj = await booking_service.update_booking(
@@ -409,6 +411,8 @@ async def update_booking(
         logger.debug('Booking {} updated successfully', booking_id)
 
         return response
+    except StatusTransitionError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except NotFoundError:
         logger.error('Booking not found. ID: {}', booking_id)
         raise HTTPException(

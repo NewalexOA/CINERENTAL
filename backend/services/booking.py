@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, List, Optional
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.core.timezone_utils import ensure_timezone_aware
@@ -20,7 +21,7 @@ from backend.exceptions import (
     StatusTransitionError,
     ValidationError,
 )
-from backend.models import Booking, BookingStatus, EquipmentStatus, PaymentStatus
+from backend.models import Booking, BookingStatus, Equipment, EquipmentStatus, PaymentStatus
 from backend.repositories import BookingRepository, EquipmentRepository
 from backend.schemas import BookingWithDetails
 from backend.services.equipment import EquipmentService
@@ -505,6 +506,15 @@ class BookingService:
                 EquipmentStatus.AVAILABLE,
             )
 
+    @staticmethod
+    def validate_activation(booking: Booking) -> None:
+        if booking.actual_return_date is not None:
+            raise StatusTransitionError(
+                'Для активирования принятой позиции откатите возврат в приёмке проекта.',
+                current_status=booking.booking_status.value,
+                new_status=BookingStatus.ACTIVE.value,
+            )
+
     async def change_status(
         self,
         booking_id: int,
@@ -529,6 +539,12 @@ class BookingService:
 
         # Only check equipment availability for ACTIVE status
         if new_status == BookingStatus.ACTIVE:
+            session = self.repository.session
+            await session.execute(
+                select(Equipment.id).where(Equipment.id == booking.equipment_id).with_for_update()
+            )
+            await session.refresh(booking)
+            self.validate_activation(booking)
             # Check equipment availability
             equipment = await self.equipment_repository.get(booking.equipment_id)
             if not equipment or equipment.status not in [

@@ -147,6 +147,25 @@ class TestProjectAcceptanceAPI:
     """Cover the acceptance behavior matrix."""
 
     @pytest.mark.asyncio
+    async def test_activation_requires_acceptance_revert(
+        self, async_client, db_session, test_client, acceptance_category
+    ):
+        project = await create_project_for_acceptance(db_session, test_client)
+        equipment = await create_equipment_for_acceptance(db_session, acceptance_category, EquipmentStatus.AVAILABLE)
+        booking = await create_booking_for_acceptance(
+            db_session, test_client, equipment, project, BookingStatus.COMPLETED,
+            actual_return_date=PREVIOUS_ACCEPTANCE_DATE,
+        )
+        path = f'/api/v1/bookings/{booking.id}'
+        for method, url in [('PUT', path), ('PATCH', path + '/status')]:
+            result = await async_client.request(method, url, json={'booking_status': 'ACTIVE'})
+            assert result.status_code == 400, result.text
+            assert 'откатите возврат' in result.text
+            await db_session.refresh(booking)
+            assert booking.actual_return_date == PREVIOUS_ACCEPTANCE_DATE
+            assert booking.booking_status == BookingStatus.COMPLETED
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize('overlap', [True, False])
     async def test_revert_batch_same_instance(
         self, async_client, db_session, test_client, acceptance_category, overlap
