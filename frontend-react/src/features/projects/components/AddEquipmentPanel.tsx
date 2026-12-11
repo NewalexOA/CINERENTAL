@@ -149,19 +149,13 @@ function feedbackForOutcome(
   }
 }
 
-function entryPeriod(entry: CartEntry, projectPeriod: string): string {
-  if (entry.use_project_dates) return `Даты проекта · ${projectPeriod}`;
-  if (entry.custom_start && entry.custom_end) {
-    return formatPeriod(entry.custom_start, entry.custom_end);
-  }
-  return 'Свои даты не выбраны';
-}
-
 interface CartItemCardProps {
   entry: CartEntry;
   projectPeriod: string;
   error?: string;
   highlighted: boolean;
+  /** The batch is being submitted: every date control is frozen. */
+  disabled: boolean;
   onQuantity: (equipmentId: number, quantity: number) => void;
   onRemove: (equipmentId: number) => void;
   onToggleProjectDates: (equipmentId: number, useProjectDates: boolean) => void;
@@ -174,6 +168,7 @@ function CartItemCard({
   projectPeriod,
   error,
   highlighted,
+  disabled,
   onQuantity,
   onRemove,
   onToggleProjectDates,
@@ -273,6 +268,7 @@ function CartItemCard({
           <>
             <DateTimeRangePicker
               className="w-full"
+              disabled={disabled}
               date={
                 entry.custom_start && entry.custom_end
                   ? {
@@ -419,6 +415,7 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
   // re-renders, without computing the next cart inside a state updater —
   // StrictMode invokes updaters twice, which would double every toast.
   const entriesRef = useRef<CartEntry[]>([]);
+  const submitLock = useRef(false);
   const cartRef = useRef<HTMLDivElement>(null);
 
   const commit = (next: CartEntry[]) => {
@@ -478,11 +475,19 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
   // project page gave, without a round trip through the search results.
   const lookupAndAdd = async (code: string) => {
     const trimmed = code.trim();
-    if (!trimmed || isLookingUp) return;
+    if (!trimmed || isLookingUp || submitLock.current) return;
 
     setIsLookingUp(true);
     try {
       const equipment = await equipmentService.getByBarcode(trimmed);
+      // The lookup may outlive the start of the submit: the batch was already
+      // sent without this position, so adding it now would book it silently
+      // after the fact. `submitLock` is set synchronously by `handleSubmit`
+      // before `isSubmitting` re-renders, so it covers the whole submission.
+      if (submitLock.current) {
+        setBarcode('');
+        return;
+      }
       const { outcome, entries: next } = push(equipment);
       setLastScan(feedbackForOutcome(outcome, equipment, next));
       setBarcode('');
@@ -502,6 +507,7 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
   // whether focus sits in the barcode field, in the catalogue search box, or
   // nowhere at all. The field below stays for typing a code by hand.
   useGlobalScanCapture({
+    enabled: !isSubmitting,
     onScan: (scanned) => {
       setBarcode('');
       void lookupAndAdd(scanned);
@@ -513,7 +519,8 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
   });
 
   const handleSubmit = async () => {
-    if (!entries.length) return;
+    if (!entries.length || isLookingUp || submitLock.current) return;
+    submitLock.current = true;
 
     const submitted = entries;
     setIsSubmitting(true);
@@ -578,6 +585,7 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
       toast.error('Ошибка при добавлении оборудования в проект');
       console.error(error);
     } finally {
+      submitLock.current = false;
       setIsSubmitting(false);
     }
   };
@@ -668,6 +676,7 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
           projectPeriod={projectPeriod}
           error={failedReasons[entry.equipment_id]}
           highlighted={highlightedId === entry.equipment_id}
+          disabled={isSubmitting}
           onQuantity={handleQuantity}
           onRemove={handleRemove}
           onToggleProjectDates={handleToggleProjectDates}
@@ -679,7 +688,12 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
   );
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3">
+    <fieldset disabled={isSubmitting} aria-busy={isSubmitting} className="flex h-full min-h-0 min-w-0 flex-col gap-3">
+      {/* The bar itself is disabled during the submit, so a visually hidden
+          status is the only thing a screen reader gets from the frozen form. */}
+      <span role="status" className="sr-only">
+        {isSubmitting ? 'Добавление оборудования в проект…' : ''}
+      </span>
       {/* The same scan bar as the acceptance page: one shared component. */}
       <ProjectScanBar
         value={barcode}
@@ -769,7 +783,7 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
               size="sm"
               variant="ghost"
               className="h-6 text-[10px]"
-              disabled={!entries.length || isSubmitting}
+              disabled={!entries.length || isSubmitting || isLookingUp}
               onClick={handleClear}
             >
               Очистить
@@ -871,7 +885,7 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
             <Button
               className="w-full"
               data-testid="add-to-project"
-              disabled={!entries.length || isSubmitting}
+              disabled={!entries.length || isSubmitting || isLookingUp}
               onClick={() => void handleSubmit()}
             >
               {isSubmitting ? (
@@ -929,11 +943,11 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
           <Button
             size="sm"
             className="h-8 shrink-0"
-            disabled={!entries.length || isSubmitting}
+            disabled={!entries.length || isSubmitting || isLookingUp}
             onClick={() => void handleSubmit()}
           >
             {isSubmitting ? (
-              <Loader2 className="h-3 w-3 animate-spin" />
+              <><Loader2 className="h-3 w-3 animate-spin" /> Добавление...</>
             ) : (
               `Добавить в проект${entries.length ? ` · ${entries.length}` : ''}`
             )}
@@ -947,90 +961,11 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
                 Корзина пуста. Отсканируйте штрихкод или добавьте позицию из каталога.
               </p>
             ) : (
-              entries.map((entry) => (
-                <div
-                  key={entry.equipment_id}
-                  data-cart-focus={entry.equipment_id}
-                  tabIndex={-1}
-                  className={cn(
-                    'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 rounded-lg border px-2.5 py-1.5',
-                    failedReasons[entry.equipment_id] && 'border-destructive/40 bg-red-50/40',
-                    highlightedId === entry.equipment_id && 'border-emerald-400 ring-2 ring-emerald-200'
-                  )}
-                >
-                  <div className="min-w-0">
-                    <div className="truncate text-[11.5px] font-semibold leading-tight">
-                      {entry.name}
-                    </div>
-                    <div className="truncate font-mono text-[9.5px] text-muted-foreground">
-                      {entry.barcode}
-                      {entry.serial_number ? ` · S/N ${entry.serial_number}` : ''}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    {isSerialized(entry) ? (
-                      <span className="whitespace-nowrap text-[10.5px] text-muted-foreground">
-                        1 шт.
-                      </span>
-                    ) : (
-                      <>
-                        <Button
-                          size="icon"
-                          variant="outline"
-                          className="h-6 w-6"
-                          aria-label={`Уменьшить количество: ${entry.name}`}
-                          onClick={() => handleQuantity(entry.equipment_id, entry.quantity - 1)}
-                        >
-                          <Minus className="h-2.5 w-2.5" />
-                        </Button>
-                        <span className="w-4 text-center text-[10.5px]">{entry.quantity}</span>
-                        <Button
-                          size="icon"
-                          variant="outline"
-                          className="h-6 w-6"
-                          aria-label={`Увеличить количество: ${entry.name}`}
-                          disabled={entry.quantity >= MAX_QUANTITY_PER_ITEM}
-                          onClick={() => handleQuantity(entry.equipment_id, entry.quantity + 1)}
-                        >
-                          <Plus className="h-2.5 w-2.5" />
-                        </Button>
-                      </>
-                    )}
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      className="h-6 w-6 text-destructive"
-                      aria-label={`Удалить позицию: ${entry.name}`}
-                      onClick={() => handleRemove(entry.equipment_id)}
-                    >
-                      <Trash2 className="h-2.5 w-2.5" />
-                    </Button>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-neutral-600">
-                    <label className="-my-1 flex min-h-6 items-center gap-1.5 py-1">
-                      <Checkbox
-                        checked={entry.use_project_dates}
-                        aria-label={`Даты проекта для ${entry.name}`}
-                        onCheckedChange={(checked) =>
-                          handleToggleProjectDates(entry.equipment_id, checked === true)
-                        }
-                      />
-                      <span>
-                        {entry.use_project_dates ? 'Даты проекта' : entryPeriod(entry, projectPeriod)}
-                      </span>
-                    </label>
-                  </div>
-                  {failedReasons[entry.equipment_id] && (
-                    <p className="col-span-2 border-t border-dashed border-red-200 pt-1 text-[10px] leading-snug text-destructive">
-                      {failedReasons[entry.equipment_id]}
-                    </p>
-                  )}
-                </div>
-              ))
+              cartBody
             )}
           </div>
         )}
       </div>
-    </div>
+    </fieldset>
   );
 }

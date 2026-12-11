@@ -820,19 +820,23 @@ class BookingRepository(BaseRepository[Booking]):
 
         return stmt
 
-    async def update(self, instance: Booking) -> Booking:
+    async def update(self, instance: Booking, commit: bool = True) -> Booking:
         """Update booking instance.
 
         Args:
             instance: Booking instance to update
+            commit: Commit the transaction. When False the change is only
+                flushed, so a caller can commit several updates atomically.
 
         Returns:
             Updated booking instance
         """
         try:
             self.session.add(instance)
-            await self.session.commit()
+            await self.session.flush()
             await self.session.refresh(instance)
+            if commit:
+                await self.session.commit()
             return instance
         except Exception as e:
             await self.session.rollback()

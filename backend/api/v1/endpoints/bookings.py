@@ -13,6 +13,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from fastapi_pagination import Page, Params
 from fastapi_pagination.ext.sqlalchemy import apaginate
 from loguru import logger
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.v1.decorators import (
@@ -23,10 +24,10 @@ from backend.api.v1.decorators import (
     typed_put,
 )
 from backend.core.database import get_db
-from backend.exceptions import AvailabilityError, NotFoundError, StatusTransitionError
+from backend.exceptions import AvailabilityError, NotFoundError
 from backend.exceptions.state_exceptions import StateError
 from backend.exceptions.validation_exceptions import ValidationError
-from backend.models import BookingStatus, PaymentStatus
+from backend.models import Booking, BookingStatus, Equipment, PaymentStatus
 from backend.schemas import BookingCreate, BookingResponse, BookingUpdate
 from backend.services import BookingService, ClientService
 
@@ -374,16 +375,51 @@ async def update_booking(
     )
     booking_service = BookingService(db)
     try:
-        # Get current booking to check if it exists
-        await booking_service.get_booking(booking_id)
+        # Resolve the booking's equipment with a column-only read, without
+        # loading the booking entity. The booking itself must be loaded only
+        # after the equipment lock is held: a booking preloaded before the
+        # wait keeps the stale value in the identity map, so a parallel
+        # committed update is neither seen nor written back (lost update).
+        # The read intentionally ignores deleted_at, matching get_booking.
+        if booking_id <= 0:
+            # Keep get_booking's precondition: a non-positive ID is a bad
+            # request, not a missing booking.
+            raise ValidationError('Booking ID must be positive')
+        equipment_id = await db.scalar(
+            select(Booking.equipment_id).where(Booking.id == booking_id)
+        )
+        if equipment_id is None:
+            raise NotFoundError(
+                f'Booking with ID {booking_id} not found',
+                details={'booking_id': booking_id},
+            )
 
-        # Update booking
+        # Lock the equipment row before the first booking write. Project
+        # acceptance locks equipment rows first and writes bookings second;
+        # taking the locks in the same order keeps a concurrent acceptance
+        # and this update from deadlocking on the equipment and booking rows.
+        # The lock is held until the single commit at the end of the request.
+        await db.execute(
+            select(Equipment.id).where(Equipment.id == equipment_id).with_for_update()
+        )
+
+        # Load the booking only once the lock is held, so the row read sees
+        # every write committed while this request was waiting for the lock.
+        current = await booking_service.get_booking(booking_id)
+        if booking_update.booking_status == BookingStatus.ACTIVE:
+            booking_service.validate_activation(current)
+
+        # Update booking. Dates, quantity, status, equipment status and
+        # payment status form one transaction: nothing is committed until
+        # every step has passed, so a rejected status change leaves the
+        # stored booking untouched.
         booking_obj = await booking_service.update_booking(
             booking_id=booking_id,
             start_date=booking_update.start_date,
             end_date=booking_update.end_date,
             quantity=booking_update.quantity,
             notes=None,
+            commit=False,
         )
 
         if booking_update.booking_status is not None:
@@ -391,12 +427,14 @@ async def update_booking(
             await booking_service.change_status(
                 booking_id=booking_id,
                 new_status=booking_update.booking_status,
+                commit=False,
             )
         if booking_update.payment_status is not None:
             logger.debug('Updating payment status to {}', booking_update.payment_status)
             await booking_service.change_payment_status(
                 booking_id=booking_id,
                 status=booking_update.payment_status,
+                commit=False,
             )
 
         # Commit transaction after booking update
@@ -409,13 +447,18 @@ async def update_booking(
         logger.debug('Booking {} updated successfully', booking_id)
 
         return response
+    except StateError as e:
+        await db.rollback()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except NotFoundError:
+        await db.rollback()
         logger.error('Booking not found. ID: {}', booking_id)
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f'Booking with ID {booking_id} not found',
         )
     except AvailabilityError as e:
+        await db.rollback()
         logger.error(
             'Availability error updating booking {}. Error: {}', booking_id, str(e)
         )
@@ -424,6 +467,7 @@ async def update_booking(
             detail=str(e),
         )
     except ValidationError as e:
+        await db.rollback()
         logger.error(
             'Validation error updating booking {}. Error: {}', booking_id, str(e)
         )
@@ -533,7 +577,7 @@ async def update_booking_status(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f'Booking with ID {booking_id} not found',
         )
-    except StatusTransitionError as e:
+    except StateError as e:
         logger.error(
             'Invalid status transition. Booking ID: {}, Error: {}', booking_id, str(e)
         )

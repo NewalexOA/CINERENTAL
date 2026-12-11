@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
-import { Booking } from '../../../../services/bookings';
+import { Booking, BookingStatus } from '../../../../services/bookings';
+import { cartBreakdown } from '../addEquipmentSummary';
 import { CartEntry } from '../equipmentCart';
 import { BatchDeps, addEquipmentBatchToProject } from '../addEquipmentBatch';
 
@@ -62,6 +63,14 @@ function run(entries: CartEntry[], existingBookings: Booking[], deps: BatchDeps)
 }
 
 describe('addEquipmentBatchToProject', () => {
+  it('counts equivalent offset timestamps as the project period', () => {
+    const entry = makeEntry({ use_project_dates: false,
+      custom_start: '2026-08-01T13:00:00+03:00', custom_end: '2026-08-10T21:00:00+03:00' });
+    expect(cartBreakdown([entry], PROJECT_START, PROJECT_END)).toMatchObject({
+      projectDatePositions: 1, customDatePositions: 0,
+    });
+  });
+
   it('creates a booking for a non-serialized item with no match', async () => {
     const deps = makeDeps();
     const result = await run([makeEntry({ quantity: 3 })], [], deps);
@@ -80,6 +89,30 @@ describe('addEquipmentBatchToProject', () => {
     expect(result.successCount).toBe(1);
     expect(deps.updateBooking).toHaveBeenCalledWith(500, { quantity: 5 });
     expect(deps.createBooking).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { booking_status: BookingStatus.COMPLETED },
+    { actual_return_date: PROJECT_END },
+  ])('creates a new issue after return (%o)', async (returned) => {
+    const deps = makeDeps();
+    await run([makeEntry()], [makeBooking(returned)], deps);
+    expect(deps.updateBooking).not.toHaveBeenCalled();
+    expect(deps.createBooking).toHaveBeenCalledWith(expect.objectContaining({ quantity: 1 }));
+  });
+
+  it('creates a new booking instead of merging into an overdue one', async () => {
+    const deps = makeDeps();
+    const overdue = makeBooking({ booking_status: BookingStatus.OVERDUE });
+
+    await run([makeEntry({ quantity: 3 })], [overdue], deps);
+
+    // The overdue return date no longer describes the new issue, so the merge
+    // must not move a fresh quantity onto it.
+    expect(deps.updateBooking).not.toHaveBeenCalled();
+    expect(deps.createBooking).toHaveBeenCalledWith(
+      expect.objectContaining({ equipment_id: 1, quantity: 3, start_date: PROJECT_START })
+    );
   });
 
   it('does not merge into a booking with a different period', async () => {

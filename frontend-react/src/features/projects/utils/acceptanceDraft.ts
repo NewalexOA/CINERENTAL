@@ -15,6 +15,7 @@ export interface AcceptanceDraft {
   /** Acceptance session date, `YYYY-MM-DD`. */
   acceptance_date: string;
   accepted_ids: number[];
+  accepted_booking_dates?: Record<number, string>;
   reverted_ids: number[];
   /** ISO instant of the last write; the TTL is counted from it. */
   updated_at: string;
@@ -25,6 +26,13 @@ export type AcceptanceDraftInput = Omit<AcceptanceDraft, 'updated_at'>;
 
 const ISO_DATETIME = /^\d{4}-\d{2}-\d{2}T/;
 
+/**
+ * The acceptance date range the server's CHECK constraint accepts. A draft
+ * outside it could never be submitted, so it is rejected on read.
+ */
+const MIN_ACCEPTANCE_YEAR = 2020;
+const MAX_ACCEPTANCE_YEAR = 2100;
+
 export function draftKey(projectId: number | string): string {
   return `project_acceptance_draft_${projectId}`;
 }
@@ -32,7 +40,7 @@ export function draftKey(projectId: number | string): string {
 function isNumberArray(value: unknown): value is number[] {
   return (
     Array.isArray(value) &&
-    value.every((item) => typeof item === 'number' && Number.isFinite(item))
+    value.every((item) => typeof item === 'number' && Number.isInteger(item))
   );
 }
 
@@ -42,14 +50,26 @@ function isCalendarDate(value: string): boolean {
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
+/** A calendar date inside the range the server accepts (2020–2100). */
+function isAcceptanceDate(value: string): boolean {
+  if (!DATE_ONLY_RE.test(value) || !isCalendarDate(value)) return false;
+  const year = Number(value.slice(0, 4));
+  return year >= MIN_ACCEPTANCE_YEAR && year <= MAX_ACCEPTANCE_YEAR;
+}
+
+/** A booking id as it appears in a `accepted_booking_dates` key. */
+function isBookingIdKey(id: string): boolean {
+  const bookingId = Number(id);
+  return Number.isInteger(bookingId) && bookingId > 0 && String(bookingId) === id;
+}
+
 function isValidDraft(value: unknown): value is AcceptanceDraft {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
 
   const draft = value as Record<string, unknown>;
   if (
     typeof draft.acceptance_date !== 'string' ||
-    !DATE_ONLY_RE.test(draft.acceptance_date) ||
-    !isCalendarDate(draft.acceptance_date) ||
+    !isAcceptanceDate(draft.acceptance_date) ||
     !isNumberArray(draft.accepted_ids) ||
     !isNumberArray(draft.reverted_ids) ||
     typeof draft.updated_at !== 'string' ||
@@ -62,6 +82,15 @@ function isValidDraft(value: unknown): value is AcceptanceDraft {
   // The two sets are disjoint by construction: one id cannot be both applied
   // as accepted and queued for revert in a single submit.
   const acceptedIds = draft.accepted_ids;
+  const dates = draft.accepted_booking_dates;
+  if (dates !== undefined) {
+    if (!dates || typeof dates !== 'object' || Array.isArray(dates)) return false;
+    const entries = Object.entries(dates);
+    if (entries.length !== acceptedIds.length || !entries.every(([id, day]) =>
+      isBookingIdKey(id) && acceptedIds.includes(Number(id)) &&
+      typeof day === 'string' && isAcceptanceDate(day)
+    )) return false;
+  }
   const revertedIds = draft.reverted_ids;
   return !acceptedIds.some((id) => revertedIds.includes(id));
 }
@@ -88,7 +117,7 @@ export function loadDraft(projectId: number | string): AcceptanceDraft | null {
     if (!isValidDraft(parsed)) throw new Error('Acceptance draft has an invalid shape');
 
     return {
-      acceptance_date: parsed.acceptance_date,
+      ...parsed,
       accepted_ids: [...parsed.accepted_ids],
       reverted_ids: [...parsed.reverted_ids],
       updated_at: parsed.updated_at,
@@ -102,19 +131,27 @@ export function loadDraft(projectId: number | string): AcceptanceDraft | null {
 /**
  * Write the draft of a project, stamping `updated_at` with the current moment.
  *
- * Marked ids are sorted so the stored value is stable and easy to assert.
- * Returns `false` on any storage error (`QuotaExceededError` included) instead
- * of throwing: the marks keep working in memory.
+ * Marked ids and date-map keys are sorted so the stored value is stable and
+ * easy to assert. Returns `false` on any storage error (`QuotaExceededError`
+ * included) instead of throwing: the marks keep working in memory.
  */
 export function saveDraft(
   projectId: number | string,
   input: AcceptanceDraftInput,
+  updatedAt = new Date().toISOString(),
 ): boolean {
+  const accepted_booking_dates = input.accepted_booking_dates
+    ? Object.fromEntries(
+        Object.entries(input.accepted_booking_dates).sort(([a], [b]) => Number(a) - Number(b)),
+      )
+    : undefined;
+
   const draft: AcceptanceDraft = {
-    acceptance_date: input.acceptance_date,
+    ...input,
     accepted_ids: [...input.accepted_ids].sort((a, b) => a - b),
     reverted_ids: [...input.reverted_ids].sort((a, b) => a - b),
-    updated_at: new Date().toISOString(),
+    ...(accepted_booking_dates ? { accepted_booking_dates } : {}),
+    updated_at: updatedAt,
   };
 
   try {

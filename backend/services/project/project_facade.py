@@ -313,6 +313,7 @@ class ProjectService:
         acceptance_date: datetime,
         accepted_booking_ids: List[int],
         reverted_booking_ids: List[int],
+        accepted_booking_dates: dict[int, datetime] | None = None,
     ) -> Project:
         """Apply equipment acceptance delta to project bookings atomically.
 
@@ -334,6 +335,7 @@ class ProjectService:
             acceptance_date=acceptance_date,
             accepted_booking_ids=accepted_booking_ids,
             reverted_booking_ids=reverted_booking_ids,
+            accepted_booking_dates=accepted_booking_dates,
         )
 
     async def get_project_bookings(self, project_id: int) -> List[dict]:

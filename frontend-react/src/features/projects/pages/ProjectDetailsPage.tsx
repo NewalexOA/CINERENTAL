@@ -36,6 +36,9 @@ import { format, isSameMinute, isValid, parseISO } from 'date-fns';
 import { DATE_TIME_FORMAT } from '../../../lib/date-formats';
 import { DateTimeRangePicker } from '../../../components/ui/date-range-picker';
 
+/** The unsaved notes of one project, kept in the query cache while the page lives. */
+const noteDraftKey = (projectId: number) => ['project-note-draft', projectId] as const;
+
 const statusMap: Record<string, { label: string, variant: "default" | "secondary" | "destructive" | "outline" | "success" | "warning" }> = {
   [ProjectStatus.DRAFT]: { label: 'Черновик', variant: 'secondary' },
   [ProjectStatus.ACTIVE]: { label: 'Активен', variant: 'default' },
@@ -59,6 +62,14 @@ export default function ProjectDetailsPage() {
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
   const [notes, setNotes] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // The note draft must survive leaving and returning to the page: without an
+  // infinite gc time the cache entry is dropped as soon as it has no observers.
+  // Set once per project instead of on every keystroke.
+  useEffect(() => {
+    if (!projectId) return;
+    queryClient.setQueryDefaults(noteDraftKey(projectId), { gcTime: Infinity });
+  }, [projectId, queryClient]);
 
   // Edit Form State
   const [editForm, setEditForm] = useState({
@@ -84,7 +95,7 @@ export default function ProjectDetailsPage() {
   // Sync state when project loads
   useEffect(() => {
     if (project) {
-      setNotes(project.notes || "");
+      setNotes(queryClient.getQueryData<string>(noteDraftKey(project.id)) ?? project.notes ?? '');
       setEditForm({
         name: project.name,
         client_id: String(project.client_id),
@@ -93,7 +104,7 @@ export default function ProjectDetailsPage() {
         description: project.description || ''
       });
     }
-  }, [project]);
+  }, [project, queryClient]);
 
   // Stable display order (backend returns bookings unordered), matching the
   // print form key for key: category ancestry, then serial number, then name.
@@ -183,6 +194,9 @@ export default function ProjectDetailsPage() {
     updateProjectMutation.mutate({ notes: notes }, {
       onSuccess: () => {
         queryClient.invalidateQueries({ queryKey: ['project', projectId] });
+        if (queryClient.getQueryData(noteDraftKey(projectId)) === notes) {
+          queryClient.removeQueries({ queryKey: noteDraftKey(projectId), exact: true });
+        }
         toast.success('Заметки сохранены', { duration: 2000 });
       },
       onError: () => toast.error('Ошибка сохранения заметок'),
@@ -402,7 +416,10 @@ export default function ProjectDetailsPage() {
           <div className="flex flex-col gap-2 flex-1">
             <Textarea
               value={notes}
-              onChange={(e) => setNotes(e.target.value)}
+              onChange={(e) => {
+                setNotes(e.target.value);
+                queryClient.setQueryData(noteDraftKey(projectId), e.target.value);
+              }}
               placeholder="Добавьте заметки к проекту..."
               className="resize-none flex-1 min-h-[60px] text-xs"
             />

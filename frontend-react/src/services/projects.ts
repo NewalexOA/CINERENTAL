@@ -24,6 +24,7 @@ export interface AcceptancePayload {
   /** Date-only string `YYYY-MM-DD`; the backend normalizes it to Moscow midnight. */
   acceptance_date: string;
   accepted_booking_ids: number[];
+  accepted_booking_dates?: Record<number, string>;
   reverted_booking_ids: number[];
 }
 

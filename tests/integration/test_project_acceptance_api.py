@@ -1,5 +1,6 @@
 """Integration tests for the project acceptance endpoint."""
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Optional
@@ -8,8 +9,12 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 from httpx import AsyncClient, Response
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from backend.core.database import get_db
+from backend.main import app
 from backend.models import (
     Booking,
     BookingStatus,
@@ -141,6 +146,273 @@ async def post_acceptance(
 
 class TestProjectAcceptanceAPI:
     """Cover the acceptance behavior matrix."""
+
+    @pytest.mark.asyncio
+    async def test_activation_requires_acceptance_revert(
+        self, async_client, db_session, test_client, acceptance_category
+    ):
+        """Accepted bookings cannot be activated without reverting the return."""
+        project = await create_project_for_acceptance(db_session, test_client)
+        equipment = await create_equipment_for_acceptance(
+            db_session, acceptance_category, EquipmentStatus.AVAILABLE
+        )
+        booking = await create_booking_for_acceptance(
+            db_session,
+            test_client,
+            equipment,
+            project,
+            BookingStatus.COMPLETED,
+            actual_return_date=PREVIOUS_ACCEPTANCE_DATE,
+        )
+        path = f'/api/v1/bookings/{booking.id}'
+        for method, url in [('PUT', path), ('PATCH', path + '/status')]:
+            result = await async_client.request(
+                method, url, json={'booking_status': 'ACTIVE'}
+            )
+            assert result.status_code == 400, result.text
+            assert 'откатите возврат' in result.text
+            await db_session.refresh(booking)
+            assert booking.actual_return_date == PREVIOUS_ACCEPTANCE_DATE
+            assert booking.booking_status == BookingStatus.COMPLETED
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'instant,code',
+        [
+            ('2019-12-31T20:59:59Z', 400),
+            ('2019-12-31T21:00:00Z', 200),
+            ('2100-12-31T20:59:59Z', 200),
+            ('2100-12-31T21:00:00Z', 400),
+        ],
+    )
+    async def test_moscow_year_boundary(
+        self, async_client, db_session, test_client, acceptance_category, instant, code
+    ):
+        """Reject acceptance instants outside the Moscow business year."""
+        project = await create_project_for_acceptance(db_session, test_client)
+        equipment = await create_equipment_for_acceptance(
+            db_session, acceptance_category, EquipmentStatus.RENTED
+        )
+        booking = await create_booking_for_acceptance(
+            db_session,
+            test_client,
+            equipment,
+            project,
+            BookingStatus.ACTIVE,
+        )
+        result = await post_acceptance(
+            async_client,
+            project.id,
+            accepted_booking_ids=[booking.id],
+            acceptance_date=datetime.fromisoformat(instant),
+        )
+        assert result.status_code == code, result.text
+        await db_session.refresh(booking)
+        assert booking.actual_return_date == (
+            datetime.fromisoformat(instant) if code == 200 else None
+        )
+
+    @pytest.mark.asyncio
+    async def test_database_checks_moscow_day_in_utc_session(
+        self, db_session, test_client, acceptance_category
+    ):
+        """The DB CHECK evaluates the Moscow day in a UTC session."""
+        project = await create_project_for_acceptance(db_session, test_client)
+        equipment = await create_equipment_for_acceptance(
+            db_session, acceptance_category, EquipmentStatus.AVAILABLE
+        )
+        booking = await create_booking_for_acceptance(
+            db_session, test_client, equipment, project, BookingStatus.COMPLETED
+        )
+        await db_session.execute(text("SET LOCAL TIME ZONE 'UTC'"))
+        update = text(
+            'UPDATE bookings SET actual_return_date = :instant WHERE id = :id'
+        )
+        for instant in ('2019-12-31T21:00:00Z', '2100-12-31T20:59:59Z'):
+            await db_session.execute(
+                update, {'instant': datetime.fromisoformat(instant), 'id': booking.id}
+            )
+        for instant in ('2019-12-31T20:59:59Z', '2100-12-31T21:00:00Z'):
+            with pytest.raises(
+                IntegrityError, match='bookings_actual_return_date_year_chk'
+            ):
+                async with db_session.begin_nested():
+                    await db_session.execute(
+                        update,
+                        {'instant': datetime.fromisoformat(instant), 'id': booking.id},
+                    )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('overlap', [True, False])
+    async def test_revert_batch_same_instance(
+        self, async_client, db_session, test_client, acceptance_category, overlap
+    ):
+        """Reverting a batch succeeds only when the periods stay free."""
+        project = await create_project_for_acceptance(db_session, test_client)
+        equipment = await create_equipment_for_acceptance(
+            db_session, acceptance_category, EquipmentStatus.AVAILABLE
+        )
+        rows = [
+            await create_booking_for_acceptance(
+                db_session,
+                test_client,
+                equipment,
+                project,
+                BookingStatus.COMPLETED,
+                actual_return_date=PREVIOUS_ACCEPTANCE_DATE,
+            )
+            for _ in range(2)
+        ]
+        if not overlap:
+            rows[1].start_date += timedelta(days=7)
+            rows[1].end_date += timedelta(days=7)
+            await db_session.commit()
+        result = await post_acceptance(
+            async_client, project.id, reverted_booking_ids=[row.id for row in rows]
+        )
+        assert result.status_code == (400 if overlap else 200), result.text
+        for row in rows:
+            await db_session.refresh(row)
+            assert row.booking_status == (
+                BookingStatus.COMPLETED if overlap else BookingStatus.ACTIVE
+            )
+            assert row.actual_return_date == (
+                PREVIOUS_ACCEPTANCE_DATE if overlap else None
+            )
+        await db_session.refresh(equipment)
+        assert equipment.status == (
+            EquipmentStatus.AVAILABLE if overlap else EquipmentStatus.RENTED
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'status', [EquipmentStatus.MAINTENANCE, EquipmentStatus.RENTED]
+    )
+    async def test_historical_accept_preserves_equipment(
+        self, async_client, db_session, test_client, acceptance_category, status
+    ):
+        """Accepting does not downgrade equipment that is not AVAILABLE."""
+        project = await create_project_for_acceptance(db_session, test_client)
+        equipment = await create_equipment_for_acceptance(
+            db_session, acceptance_category, status
+        )
+        historical = await create_booking_for_acceptance(
+            db_session, test_client, equipment, project, BookingStatus.COMPLETED
+        )
+        if status == EquipmentStatus.RENTED:
+            await create_booking_for_acceptance(
+                db_session, test_client, equipment, project, BookingStatus.ACTIVE
+            )
+        result = await post_acceptance(
+            async_client, project.id, accepted_booking_ids=[historical.id]
+        )
+        assert result.status_code == 200, result.text
+        await db_session.refresh(historical)
+        await db_session.refresh(equipment)
+        assert historical.actual_return_date == ACCEPTANCE_DATE
+        assert equipment.status == status
+
+    @pytest.mark.asyncio
+    async def test_concurrent_confirmations_return_same_saved_date(
+        self, async_client, db_session, test_client, acceptance_category, engine
+    ):
+        """Concurrent acceptances return the date that was actually saved."""
+        project = await create_project_for_acceptance(db_session, test_client)
+        equipment = await create_equipment_for_acceptance(
+            db_session, acceptance_category, EquipmentStatus.RENTED
+        )
+        booking = await create_booking_for_acceptance(
+            db_session, test_client, equipment, project, BookingStatus.ACTIVE
+        )
+        sessions = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
+        ready = asyncio.Barrier(2)
+
+        async def independent_session():
+            async with sessions() as session:
+                await ready.wait()
+                yield session
+
+        app.dependency_overrides[get_db] = independent_session
+        responses = await asyncio.wait_for(
+            asyncio.gather(
+                *[
+                    post_acceptance(
+                        async_client,
+                        project.id,
+                        accepted_booking_ids=[booking.id],
+                        acceptance_date=date,
+                    )
+                    for date in (ACCEPTANCE_DATE, PREVIOUS_ACCEPTANCE_DATE)
+                ]
+            ),
+            timeout=10,
+        )
+        await db_session.refresh(booking)
+        assert booking.actual_return_date in (ACCEPTANCE_DATE, PREVIOUS_ACCEPTANCE_DATE)
+        for response in responses:
+            assert response.status_code == 200, response.text
+            returned = next(
+                row for row in response.json()['bookings'] if row['id'] == booking.id
+            )
+            assert (
+                datetime.fromisoformat(returned['actual_return_date'])
+                == booking.actual_return_date
+            )
+
+    @pytest.mark.asyncio
+    async def test_accept_with_individual_dates(
+        self,
+        async_client: AsyncClient,
+        db_session: AsyncSession,
+        test_client: Client,
+        acceptance_category: Category,
+    ) -> None:
+        """Accepting with per-booking dates validates keys and saves each."""
+        project = await create_project_for_acceptance(db_session, test_client)
+        bookings = []
+        for _ in range(2):
+            equipment = await create_equipment_for_acceptance(
+                db_session, acceptance_category, EquipmentStatus.RENTED
+            )
+            booking = await create_booking_for_acceptance(
+                db_session, test_client, equipment, project, BookingStatus.ACTIVE
+            )
+            bookings.append(booking)
+        first, second = bookings
+        path = f'/api/v1/projects/{project.id}/acceptance'
+        payload = {
+            'acceptance_date': ACCEPTANCE_DATE.isoformat(),
+            'accepted_booking_ids': [first.id, second.id],
+        }
+        days = {
+            str(first.id): PREVIOUS_ACCEPTANCE_DATE.isoformat(),
+            str(second.id): ACCEPTANCE_DATE.isoformat(),
+        }
+        for invalid in [
+            {str(first.id): days[str(first.id)]},
+            {**days, '999999': days[str(second.id)]},
+            {**days, str(first.id): '2019-01-01'},
+            {**days, f'0{first.id}': days[str(first.id)]},
+        ]:
+            response = await async_client.post(
+                path, json={**payload, 'accepted_booking_dates': invalid}
+            )
+            assert response.status_code == 400, response.text
+            for booking in bookings:
+                await db_session.refresh(booking)
+                assert booking.actual_return_date is None
+                assert booking.booking_status == BookingStatus.ACTIVE
+
+        response = await async_client.post(
+            path, json={**payload, 'accepted_booking_dates': days}
+        )
+        assert response.status_code == 200, response.text
+        for booking, expected in zip(
+            bookings, [PREVIOUS_ACCEPTANCE_DATE, ACCEPTANCE_DATE]
+        ):
+            await db_session.refresh(booking)
+            assert booking.actual_return_date == expected
+            assert booking.booking_status == BookingStatus.COMPLETED
 
     @pytest.mark.asyncio
     async def test_accept_active_booking(
@@ -524,8 +796,12 @@ class TestProjectAcceptanceAPI:
         assert equipment.status == EquipmentStatus.RENTED
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'conflict_status', [BookingStatus.ACTIVE, BookingStatus.OVERDUE]
+    )
     async def test_overlapping_booking_blocks_revert(
         self,
+        conflict_status: BookingStatus,
         async_client: AsyncClient,
         db_session: AsyncSession,
         test_client: Client,
@@ -544,12 +820,12 @@ class TestProjectAcceptanceAPI:
             BookingStatus.COMPLETED,
             actual_return_date=PREVIOUS_ACCEPTANCE_DATE,
         )
-        await create_booking_for_acceptance(
+        conflict = await create_booking_for_acceptance(
             db_session,
             test_client,
             equipment,
             project,
-            BookingStatus.ACTIVE,
+            conflict_status,
         )
 
         response = await post_acceptance(
@@ -557,6 +833,8 @@ class TestProjectAcceptanceAPI:
         )
 
         assert response.status_code == 400
+        await db_session.refresh(conflict)
+        assert conflict.booking_status == conflict_status
         await db_session.refresh(booking)
         await db_session.refresh(equipment)
         assert booking.booking_status == BookingStatus.COMPLETED
@@ -619,7 +897,18 @@ class TestProjectAcceptanceAPI:
         await db_session.refresh(equipment)
         assert booking.booking_status == BookingStatus.ACTIVE
         assert booking.actual_return_date is None
-        assert booking.deleted_at is not None
+        assert booking.deleted_at is None
+        new_issue = await async_client.post(
+            '/api/v1/bookings/',
+            json={
+                'equipment_id': equipment.id,
+                'client_id': test_client.id,
+                'start_date': booking.start_date.isoformat(),
+                'end_date': booking.end_date.isoformat(),
+                'total_amount': 300,
+            },
+        )
+        assert new_issue.status_code in (400, 409), new_issue.text
         assert equipment.status == EquipmentStatus.RENTED
 
     @pytest.mark.asyncio
@@ -744,3 +1033,140 @@ class TestProjectAcceptanceAPI:
         assert booking.booking_status == BookingStatus.ACTIVE
         assert booking.actual_return_date is None
         assert equipment.status == EquipmentStatus.RENTED
+
+    @pytest.mark.asyncio
+    async def test_activation_sees_overdue_booking(
+        self,
+        async_client: AsyncClient,
+        db_session: AsyncSession,
+        test_client: Client,
+        acceptance_category: Category,
+    ) -> None:
+        """Activation is blocked by an overlapping overdue booking."""
+        project = await create_project_for_acceptance(db_session, test_client)
+        equipment = await create_equipment_for_acceptance(
+            db_session, acceptance_category, EquipmentStatus.RENTED
+        )
+        overdue = await create_booking_for_acceptance(
+            db_session,
+            test_client,
+            equipment,
+            project,
+            BookingStatus.ACTIVE,
+        )
+        pending = await create_booking_for_acceptance(
+            db_session,
+            test_client,
+            equipment,
+            project,
+            BookingStatus.PENDING,
+        )
+
+        overdue_response = await async_client.patch(
+            f'/api/v1/bookings/{overdue.id}/status',
+            json={'booking_status': 'OVERDUE'},
+        )
+        assert overdue_response.status_code == 200, overdue_response.text
+
+        response = await async_client.patch(
+            f'/api/v1/bookings/{pending.id}/status',
+            json={'booking_status': 'ACTIVE'},
+        )
+
+        assert response.status_code == 400, response.text
+        await db_session.refresh(pending)
+        assert pending.booking_status == BookingStatus.PENDING
+
+    @pytest.mark.asyncio
+    async def test_failed_revert_rolls_back_accepted_marks(
+        self,
+        async_client: AsyncClient,
+        db_session: AsyncSession,
+        test_client: Client,
+        acceptance_category: Category,
+    ) -> None:
+        """A rejected revert rolls back the acceptance marks of the request."""
+        project = await create_project_for_acceptance(db_session, test_client)
+        accepted_equipment = await create_equipment_for_acceptance(
+            db_session, acceptance_category, EquipmentStatus.RENTED
+        )
+        accepted = await create_booking_for_acceptance(
+            db_session,
+            test_client,
+            accepted_equipment,
+            project,
+            BookingStatus.ACTIVE,
+        )
+        reverted_equipment = await create_equipment_for_acceptance(
+            db_session, acceptance_category, EquipmentStatus.AVAILABLE
+        )
+        reverted = await create_booking_for_acceptance(
+            db_session,
+            test_client,
+            reverted_equipment,
+            project,
+            BookingStatus.COMPLETED,
+            actual_return_date=PREVIOUS_ACCEPTANCE_DATE,
+        )
+        # An active booking overlapping the reverted period makes the revert
+        # impossible, so the whole request must fail.
+        await create_booking_for_acceptance(
+            db_session,
+            test_client,
+            reverted_equipment,
+            project,
+            BookingStatus.ACTIVE,
+        )
+
+        response = await post_acceptance(
+            async_client,
+            project.id,
+            accepted_booking_ids=[accepted.id],
+            reverted_booking_ids=[reverted.id],
+        )
+
+        assert response.status_code == 400, response.text
+        await db_session.refresh(accepted)
+        await db_session.refresh(accepted_equipment)
+        assert accepted.booking_status == BookingStatus.ACTIVE
+        assert accepted.actual_return_date is None
+        assert accepted_equipment.status == EquipmentStatus.RENTED
+        await db_session.refresh(reverted)
+        assert reverted.booking_status == BookingStatus.COMPLETED
+        assert reverted.actual_return_date == PREVIOUS_ACCEPTANCE_DATE
+
+    @pytest.mark.asyncio
+    async def test_completing_overlapping_booking_keeps_equipment_rented(
+        self,
+        async_client: AsyncClient,
+        db_session: AsyncSession,
+        test_client: Client,
+        acceptance_category: Category,
+    ) -> None:
+        """Equipment is freed only when the last active booking ends."""
+        project = await create_project_for_acceptance(db_session, test_client)
+        equipment = await create_equipment_for_acceptance(
+            db_session, acceptance_category, EquipmentStatus.RENTED
+        )
+        first = await create_booking_for_acceptance(
+            db_session, test_client, equipment, project, BookingStatus.ACTIVE
+        )
+        second = await create_booking_for_acceptance(
+            db_session, test_client, equipment, project, BookingStatus.ACTIVE
+        )
+
+        first_response = await async_client.patch(
+            f'/api/v1/bookings/{first.id}/status',
+            json={'booking_status': 'COMPLETED'},
+        )
+        assert first_response.status_code == 200, first_response.text
+        await db_session.refresh(equipment)
+        assert equipment.status == EquipmentStatus.RENTED
+
+        second_response = await async_client.patch(
+            f'/api/v1/bookings/{second.id}/status',
+            json={'booking_status': 'COMPLETED'},
+        )
+        assert second_response.status_code == 200, second_response.text
+        await db_session.refresh(equipment)
+        assert equipment.status == EquipmentStatus.AVAILABLE
