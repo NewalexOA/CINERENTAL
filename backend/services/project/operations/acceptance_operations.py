@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Dict, List
 
 from loguru import logger
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.constants.log_messages import ProjectLogMessages
@@ -19,12 +20,12 @@ from backend.exceptions.messages import ProjectErrorMessages, ResourceErrorMessa
 from backend.models import (
     Booking,
     BookingStatus,
+    Equipment,
     EquipmentStatus,
     Project,
     ProjectStatus,
 )
 from backend.repositories import (
-    BookingRepository,
     EquipmentRepository,
     ProjectRepository,
 )
@@ -42,7 +43,6 @@ class AcceptanceOperations:
         """
         self.db_session = db_session
         self.repository = ProjectRepository(db_session)
-        self.booking_repository = BookingRepository(db_session)
         self.equipment_repository = EquipmentRepository(db_session)
         self.crud_operations = CrudOperations(db_session)
 
@@ -142,6 +142,22 @@ class AcceptanceOperations:
                         },
                     )
 
+            for booking_id in accepted_booking_ids:
+                booking = bookings[booking_id]
+                if booking.actual_return_date is not None:
+                    continue
+                booking.booking_status = BookingStatus.COMPLETED
+                booking.actual_return_date = (
+                    ensure_timezone_aware(accepted_booking_dates[booking_id])
+                    if accepted_booking_dates is not None
+                    else acceptance_date
+                )
+                await self._set_equipment_status(
+                    booking.equipment_id, EquipmentStatus.AVAILABLE
+                )
+
+            await self.db_session.flush()
+
             # Reverting makes the equipment rented again, so its period must
             # still be free of other active bookings.
             for booking_id in reverted_booking_ids:
@@ -166,29 +182,13 @@ class AcceptanceOperations:
                         },
                     )
 
-            for booking_id in accepted_booking_ids:
-                booking = bookings[booking_id]
-                if booking.actual_return_date is not None:
-                    continue
-                booking.booking_status = BookingStatus.COMPLETED
-                booking.actual_return_date = (
-                    ensure_timezone_aware(accepted_booking_dates[booking_id])
-                    if accepted_booking_dates is not None
-                    else acceptance_date
-                )
-                await self._set_equipment_status(
-                    booking.equipment_id, EquipmentStatus.AVAILABLE
-                )
-
-            for booking_id in reverted_booking_ids:
-                booking = bookings[booking_id]
-                if booking.actual_return_date is None:
-                    continue
+                booking.deleted_at = None
                 booking.booking_status = BookingStatus.ACTIVE
                 booking.actual_return_date = None
                 await self._set_equipment_status(
                     booking.equipment_id, EquipmentStatus.RENTED
                 )
+                await self.db_session.flush()
 
             await self.db_session.flush()
             project = await self.crud_operations.get_project(
@@ -225,11 +225,21 @@ class AcceptanceOperations:
             ValidationError: If a booking is missing or belongs to another
                 project
         """
-        bookings: Dict[int, Booking] = {}
+        # Serialize batches sharing an instance, including across projects.
+        equipment_ids = select(Booking.equipment_id).where(
+            Booking.id.in_(booking_ids), Booking.project_id == project_id
+        )
+        await self.db_session.execute(
+            select(Equipment.id).where(Equipment.id.in_(equipment_ids))
+            .order_by(Equipment.id).with_for_update()
+        )
+        rows = await self.db_session.scalars(
+            select(Booking).where(Booking.id.in_(booking_ids))
+            .execution_options(populate_existing=True)
+        )
+        bookings = {booking.id: booking for booking in rows}
         for booking_id in booking_ids:
-            booking = await self.booking_repository.get(
-                booking_id, include_deleted=True
-            )
+            booking = bookings.get(booking_id)
             if booking is None:
                 raise ValidationError(
                     ProjectErrorMessages.BOOKING_NOT_FOUND.format(booking_id),
@@ -246,7 +256,6 @@ class AcceptanceOperations:
                         'actual_project_id': booking.project_id,
                     },
                 )
-            bookings[booking_id] = booking
         return bookings
 
     async def _set_equipment_status(
@@ -267,4 +276,17 @@ class AcceptanceOperations:
                 ResourceErrorMessages.EQUIPMENT_NOT_FOUND.format(equipment_id),
                 details={'equipment_id': equipment_id},
             )
+        if new_status == EquipmentStatus.AVAILABLE:
+            if equipment.status != EquipmentStatus.RENTED:
+                return
+            await self.db_session.flush()
+            occupied = await self.db_session.scalar(
+                select(Booking.id).where(
+                    Booking.equipment_id == equipment_id,
+                    Booking.deleted_at.is_(None),
+                    Booking.booking_status.in_([BookingStatus.ACTIVE, BookingStatus.OVERDUE]),
+                ).limit(1)
+            )
+            if occupied is not None:
+                return
         equipment.status = new_status

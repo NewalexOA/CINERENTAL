@@ -295,24 +295,8 @@ class EquipmentRepository(BaseRepository[Equipment]):
         if exclude_booking_id:
             query = query.where(Booking.id != exclude_booking_id)
 
-        result = await self.session.execute(query)
-        overlapping_booking = result.scalar_one_or_none()
-
-        # Equipment is available if:
-        # 1. It's in AVAILABLE status and has no overlapping bookings
-        # 2. It's in RENTED status but the overlapping booking is
-        # the one we're excluding
-
-        if equipment.status == EquipmentStatus.AVAILABLE:
-            return overlapping_booking is None
-
-        # For RENTED status
-        has_valid_booking = (
-            exclude_booking_id
-            and overlapping_booking
-            and overlapping_booking.id == exclude_booking_id
-        )
-        return overlapping_booking is None or bool(has_valid_booking)
+        result = await self.session.execute(query.limit(1))
+        return result.scalar_one_or_none() is None
 
     async def get_by_status(self, status: EquipmentStatus) -> List[Equipment]:
         """Get equipment by status.

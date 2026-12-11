@@ -1,5 +1,6 @@
 """Integration tests for the project acceptance endpoint."""
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Optional
@@ -8,7 +9,10 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 from httpx import AsyncClient, Response
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from backend.core.database import get_db
+from backend.main import app
 
 from backend.models import (
     Booking,
@@ -141,6 +145,87 @@ async def post_acceptance(
 
 class TestProjectAcceptanceAPI:
     """Cover the acceptance behavior matrix."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('overlap', [True, False])
+    async def test_revert_batch_same_instance(
+        self, async_client, db_session, test_client, acceptance_category, overlap
+    ):
+        project = await create_project_for_acceptance(db_session, test_client)
+        equipment = await create_equipment_for_acceptance(
+            db_session, acceptance_category, EquipmentStatus.AVAILABLE
+        )
+        rows = [await create_booking_for_acceptance(
+            db_session, test_client, equipment, project, BookingStatus.COMPLETED,
+            actual_return_date=PREVIOUS_ACCEPTANCE_DATE,
+        ) for _ in range(2)]
+        if not overlap:
+            rows[1].start_date += timedelta(days=7)
+            rows[1].end_date += timedelta(days=7)
+            await db_session.commit()
+        result = await post_acceptance(
+            async_client, project.id, reverted_booking_ids=[row.id for row in rows]
+        )
+        assert result.status_code == (400 if overlap else 200), result.text
+        for row in rows:
+            await db_session.refresh(row)
+            assert row.booking_status == (BookingStatus.COMPLETED if overlap else BookingStatus.ACTIVE)
+            assert row.actual_return_date == (PREVIOUS_ACCEPTANCE_DATE if overlap else None)
+        await db_session.refresh(equipment)
+        assert equipment.status == (EquipmentStatus.AVAILABLE if overlap else EquipmentStatus.RENTED)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('status', [EquipmentStatus.MAINTENANCE, EquipmentStatus.RENTED])
+    async def test_historical_accept_preserves_equipment(
+        self, async_client, db_session, test_client, acceptance_category, status
+    ):
+        project = await create_project_for_acceptance(db_session, test_client)
+        equipment = await create_equipment_for_acceptance(db_session, acceptance_category, status)
+        historical = await create_booking_for_acceptance(
+            db_session, test_client, equipment, project, BookingStatus.COMPLETED
+        )
+        if status == EquipmentStatus.RENTED:
+            await create_booking_for_acceptance(
+                db_session, test_client, equipment, project, BookingStatus.ACTIVE
+            )
+        result = await post_acceptance(async_client, project.id, accepted_booking_ids=[historical.id])
+        assert result.status_code == 200, result.text
+        await db_session.refresh(historical)
+        await db_session.refresh(equipment)
+        assert historical.actual_return_date == ACCEPTANCE_DATE
+        assert equipment.status == status
+
+    @pytest.mark.asyncio
+    async def test_concurrent_confirmations_return_same_saved_date(
+        self, async_client, db_session, test_client, acceptance_category, engine
+    ):
+        project = await create_project_for_acceptance(db_session, test_client)
+        equipment = await create_equipment_for_acceptance(
+            db_session, acceptance_category, EquipmentStatus.RENTED
+        )
+        booking = await create_booking_for_acceptance(
+            db_session, test_client, equipment, project, BookingStatus.ACTIVE
+        )
+        sessions = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
+        ready = asyncio.Barrier(2)
+
+        async def independent_session():
+            async with sessions() as session:
+                await ready.wait()
+                yield session
+
+        app.dependency_overrides[get_db] = independent_session
+        responses = await asyncio.wait_for(asyncio.gather(*[
+            post_acceptance(async_client, project.id, accepted_booking_ids=[booking.id],
+                            acceptance_date=date)
+            for date in (ACCEPTANCE_DATE, PREVIOUS_ACCEPTANCE_DATE)
+        ]), timeout=10)
+        await db_session.refresh(booking)
+        assert booking.actual_return_date in (ACCEPTANCE_DATE, PREVIOUS_ACCEPTANCE_DATE)
+        for response in responses:
+            assert response.status_code == 200, response.text
+            returned = next(row for row in response.json()['bookings'] if row['id'] == booking.id)
+            assert datetime.fromisoformat(returned['actual_return_date']) == booking.actual_return_date
 
     @pytest.mark.asyncio
     async def test_accept_with_individual_dates(
@@ -603,6 +688,10 @@ class TestProjectAcceptanceAPI:
             conflict_status,
         )
 
+        await create_booking_for_acceptance(
+            db_session, test_client, equipment, project, BookingStatus.ACTIVE
+        )
+
         response = await post_acceptance(
             async_client, project.id, reverted_booking_ids=[booking.id]
         )
@@ -672,7 +761,13 @@ class TestProjectAcceptanceAPI:
         await db_session.refresh(equipment)
         assert booking.booking_status == BookingStatus.ACTIVE
         assert booking.actual_return_date is None
-        assert booking.deleted_at is not None
+        assert booking.deleted_at is None
+        new_issue = await async_client.post('/api/v1/bookings/', json={
+            'equipment_id': equipment.id, 'client_id': test_client.id,
+            'start_date': booking.start_date.isoformat(),
+            'end_date': booking.end_date.isoformat(), 'total_amount': 300,
+        })
+        assert new_issue.status_code in (400, 409), new_issue.text
         assert equipment.status == EquipmentStatus.RENTED
 
     @pytest.mark.asyncio
