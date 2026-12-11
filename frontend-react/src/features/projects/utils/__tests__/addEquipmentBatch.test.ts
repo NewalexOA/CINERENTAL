@@ -101,6 +101,20 @@ describe('addEquipmentBatchToProject', () => {
     expect(deps.createBooking).toHaveBeenCalledWith(expect.objectContaining({ quantity: 1 }));
   });
 
+  it('creates a new booking instead of merging into an overdue one', async () => {
+    const deps = makeDeps();
+    const overdue = makeBooking({ booking_status: BookingStatus.OVERDUE });
+
+    await run([makeEntry({ quantity: 3 })], [overdue], deps);
+
+    // The overdue return date no longer describes the new issue, so the merge
+    // must not move a fresh quantity onto it.
+    expect(deps.updateBooking).not.toHaveBeenCalled();
+    expect(deps.createBooking).toHaveBeenCalledWith(
+      expect.objectContaining({ equipment_id: 1, quantity: 3, start_date: PROJECT_START })
+    );
+  });
+
   it('does not merge into a booking with a different period', async () => {
     const deps = makeDeps();
     const shifted = makeBooking({ start_date: '2026-09-01T10:00:00.000Z' });

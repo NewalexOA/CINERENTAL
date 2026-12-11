@@ -1,5 +1,10 @@
 import { isSameMinute, parseISO } from 'date-fns';
-import { Booking, BookingCreate, BookingUpdate } from '../../../services/bookings';
+import {
+  Booking,
+  BookingCreate,
+  BookingStatus,
+  BookingUpdate
+} from '../../../services/bookings';
 import { CartEntry, isSerialized, resolveEntryDates } from './equipmentCart';
 import { formatReturnDate } from './positionStatus';
 
@@ -82,6 +87,18 @@ function describeConflicts(conflicts?: AvailabilityConflict[]): string {
     .join('; ');
 }
 
+/**
+ * Statuses a new issue must never merge into. COMPLETED and CANCELLED bookings
+ * are history; an OVERDUE booking's return date is already in the past and no
+ * longer describes a new issue, so a quantity bump would silently attach the
+ * new units to a stale date — a separate booking is created instead.
+ */
+const NON_MERGEABLE_STATUSES: string[] = [
+  BookingStatus.COMPLETED,
+  BookingStatus.CANCELLED,
+  BookingStatus.OVERDUE
+];
+
 export async function addEquipmentBatchToProject({
   entries,
   projectId,
@@ -129,7 +146,7 @@ export async function addEquipmentBatchToProject({
         (booking) =>
           booking.equipment_id === entry.equipment_id &&
           !booking.actual_return_date &&
-          !['COMPLETED', 'CANCELLED'].includes(booking.booking_status) &&
+          !NON_MERGEABLE_STATUSES.includes(booking.booking_status) &&
           samePeriod(booking, start, end)
       );
 

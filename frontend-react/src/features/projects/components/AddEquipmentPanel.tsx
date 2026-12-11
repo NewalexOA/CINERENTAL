@@ -154,6 +154,8 @@ interface CartItemCardProps {
   projectPeriod: string;
   error?: string;
   highlighted: boolean;
+  /** The batch is being submitted: every date control is frozen. */
+  disabled: boolean;
   onQuantity: (equipmentId: number, quantity: number) => void;
   onRemove: (equipmentId: number) => void;
   onToggleProjectDates: (equipmentId: number, useProjectDates: boolean) => void;
@@ -166,6 +168,7 @@ function CartItemCard({
   projectPeriod,
   error,
   highlighted,
+  disabled,
   onQuantity,
   onRemove,
   onToggleProjectDates,
@@ -265,6 +268,7 @@ function CartItemCard({
           <>
             <DateTimeRangePicker
               className="w-full"
+              disabled={disabled}
               date={
                 entry.custom_start && entry.custom_end
                   ? {
@@ -476,6 +480,14 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
     setIsLookingUp(true);
     try {
       const equipment = await equipmentService.getByBarcode(trimmed);
+      // The lookup may outlive the start of the submit: the batch was already
+      // sent without this position, so adding it now would book it silently
+      // after the fact. `submitLock` is set synchronously by `handleSubmit`
+      // before `isSubmitting` re-renders, so it covers the whole submission.
+      if (submitLock.current) {
+        setBarcode('');
+        return;
+      }
       const { outcome, entries: next } = push(equipment);
       setLastScan(feedbackForOutcome(outcome, equipment, next));
       setBarcode('');
@@ -664,6 +676,7 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
           projectPeriod={projectPeriod}
           error={failedReasons[entry.equipment_id]}
           highlighted={highlightedId === entry.equipment_id}
+          disabled={isSubmitting}
           onQuantity={handleQuantity}
           onRemove={handleRemove}
           onToggleProjectDates={handleToggleProjectDates}
@@ -676,6 +689,11 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
 
   return (
     <fieldset disabled={isSubmitting} aria-busy={isSubmitting} className="flex h-full min-h-0 min-w-0 flex-col gap-3">
+      {/* The bar itself is disabled during the submit, so a visually hidden
+          status is the only thing a screen reader gets from the frozen form. */}
+      <span role="status" className="sr-only">
+        {isSubmitting ? 'Добавление оборудования в проект…' : ''}
+      </span>
       {/* The same scan bar as the acceptance page: one shared component. */}
       <ProjectScanBar
         value={barcode}

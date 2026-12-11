@@ -79,7 +79,9 @@ import {
   loadDraft,
   saveDraft,
   type AcceptanceDraft,
+  type AcceptanceDraftInput,
 } from '../utils/acceptanceDraft';
+import { looksLikeScan, shouldResetBuffer } from '../utils/scanCapture';
 import { ProjectScanBar } from './ProjectScanBar';
 import { comparePrintOrder } from '../utils/bookingOrder';
 import {
@@ -142,6 +144,31 @@ interface RestoredMarks {
   date: Date;
   acceptedIds: Map<number, string>;
   revertedIds: Set<number>;
+  /** What must be written to storage so the stored draft matches the marks. */
+  reconciliation: DraftReconciliation | null;
+}
+
+/**
+ * A draft that no longer matches its marks: `rewrite` replaces it with the
+ * surviving marks, `clear` removes it because nothing survived. A rewrite keeps
+ * the draft's own `updated_at` — pruning is not an edit, so the TTL of the last
+ * real change is not restarted.
+ */
+type DraftReconciliation =
+  | { kind: 'rewrite'; input: AcceptanceDraftInput; updatedAt: string }
+  | { kind: 'clear' };
+
+/** Run a reconciliation. Storage errors stay silent: a draft never blocks work. */
+function applyDraftReconciliation(
+  projectId: number,
+  reconciliation: DraftReconciliation | null,
+): void {
+  if (!reconciliation) return;
+  if (reconciliation.kind === 'clear') {
+    clearDraft(projectId);
+    return;
+  }
+  saveDraft(projectId, reconciliation.input, reconciliation.updatedAt);
 }
 
 /**
@@ -153,13 +180,21 @@ interface RestoredMarks {
  * disappeared or has no toggle. A mark is never flipped to the opposite side —
  * that would apply an action the manager never chose.
  *
+ * The function is pure: it only computes the marks and the write that would make
+ * the stored draft agree with them, so the caller decides when storage is
+ * touched (see the mount effect).
+ *
+ * `upgradeAcceptedDates` makes a draft written before per-mark dates existed
+ * restore with an explicit map for every mark; the mount path uses it, while an
+ * explicit banner restore leaves an otherwise intact draft as it is.
+ *
  * Returns null when the draft date cannot be read: such a draft could open a
  * session that can never be submitted.
  */
 function buildRestoreState(
-  projectId: number,
   draft: AcceptanceDraft,
   bookings: Booking[],
+  { upgradeAcceptedDates = false }: { upgradeAcceptedDates?: boolean } = {},
 ): RestoredMarks | null {
   const date = moscowCalendarDay(draft.acceptance_date);
   if (!date) return null;
@@ -181,19 +216,32 @@ function buildRestoreState(
     ),
   );
 
-  if (accepted.size !== draft.accepted_ids.length || reverted.size !== draft.reverted_ids.length) {
-    if (accepted.size || reverted.size) {
-      saveDraft(projectId, {
-        acceptance_date: draft.acceptance_date,
-        accepted_ids: [...accepted.keys()],
-        accepted_booking_dates: Object.fromEntries(accepted),
-        reverted_ids: [...reverted],
-      }, draft.updated_at);
-    } else {
-      clearDraft(projectId);
-    }
+  const pruned =
+    accepted.size !== draft.accepted_ids.length ||
+    reverted.size !== draft.reverted_ids.length;
+  // A draft written before per-mark dates existed carries no map: the marks are
+  // restored on the draft date and the mount path rewrites the draft with
+  // explicit dates, so the next load is already in the current format.
+  const datesMissing =
+    upgradeAcceptedDates && accepted.size > 0 && draft.accepted_booking_dates === undefined;
+
+  let reconciliation: DraftReconciliation | null = null;
+  if (pruned || datesMissing) {
+    reconciliation = accepted.size || reverted.size
+      ? {
+          kind: 'rewrite',
+          input: {
+            acceptance_date: draft.acceptance_date,
+            accepted_ids: [...accepted.keys()],
+            accepted_booking_dates: Object.fromEntries(accepted),
+            reverted_ids: [...reverted],
+          },
+          updatedAt: draft.updated_at,
+        }
+      : { kind: 'clear' };
   }
-  return { date, acceptedIds: accepted, revertedIds: reverted };
+
+  return { date, acceptedIds: accepted, revertedIds: reverted, reconciliation };
 }
 
 interface InitialAcceptanceState {
@@ -208,6 +256,8 @@ interface InitialAcceptanceState {
   restoredFresh: boolean;
   /** UI state the draft already holds; an identical state is never re-written. */
   snapshot: string;
+  /** Storage write the restore decided on; performed once by the mount effect. */
+  draftReconciliation: DraftReconciliation | null;
 }
 
 /**
@@ -217,6 +267,9 @@ interface InitialAcceptanceState {
  * fresh draft overrides it silently, a stale one is only offered by the banner,
  * and an empty, unreadable or corrupted draft is dropped. Nothing is touched for
  * a project that cannot be accepted at all.
+ *
+ * No storage is written here: the function runs during render, so the write it
+ * decides on is returned and executed once by the mount effect.
  */
 function resolveInitialState(project: Project): InitialAcceptanceState {
   const defaultDate = moscowCalendarDay(project.end_date);
@@ -230,6 +283,7 @@ function resolveInitialState(project: Project): InitialAcceptanceState {
     restoredDraftUpdatedAt: null,
     restoredFresh: false,
     snapshot: draftSnapshot(defaultDate, emptyAccepted, emptyReverted),
+    draftReconciliation: null,
   };
 
   const canApply =
@@ -241,15 +295,15 @@ function resolveInitialState(project: Project): InitialAcceptanceState {
 
   // An empty draft is no draft: there is nothing to restore.
   if (draft.accepted_ids.length === 0 && draft.reverted_ids.length === 0) {
-    clearDraft(project.id);
-    return base;
+    return { ...base, draftReconciliation: { kind: 'clear' } };
   }
 
   if (isFreshDraft(draft)) {
-    const restored = buildRestoreState(project.id, draft, project.bookings ?? []);
+    const restored = buildRestoreState(draft, project.bookings ?? [], {
+      upgradeAcceptedDates: true,
+    });
     if (!restored) {
-      clearDraft(project.id);
-      return base;
+      return { ...base, draftReconciliation: { kind: 'clear' } };
     }
     return {
       sessionDate: restored.date,
@@ -259,6 +313,7 @@ function resolveInitialState(project: Project): InitialAcceptanceState {
       restoredDraftUpdatedAt: draft.updated_at,
       restoredFresh: true,
       snapshot: draftSnapshot(restored.date, restored.acceptedIds, restored.revertedIds),
+      draftReconciliation: restored.reconciliation,
     };
   }
 
@@ -711,6 +766,8 @@ interface AcceptanceDateChipProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onConfirm: (date: Date) => void;
+  /** The submit is in flight: the chip neither opens nor changes the date. */
+  disabled?: boolean;
   className?: string;
 }
 
@@ -721,17 +778,30 @@ function AcceptanceDateChip({
   open,
   onOpenChange,
   onConfirm,
+  disabled = false,
   className,
 }: AcceptanceDateChipProps) {
   const label = sessionDate ? format(sessionDate, DATE_FORMAT) : 'Выберите дату';
 
+  // Disabled mid-edit: a popover left open would still let a date be picked.
+  useEffect(() => {
+    if (disabled && open) onOpenChange(false);
+  }, [disabled, open, onOpenChange]);
+
   return (
-    <Popover open={open} onOpenChange={onOpenChange}>
+    <Popover
+      open={open && !disabled}
+      onOpenChange={(next) => {
+        if (disabled && next) return;
+        onOpenChange(next);
+      }}
+    >
       <PopoverTrigger asChild>
         <Button
           variant="outline"
           size="sm"
           data-testid="acceptance-date-chip"
+          disabled={disabled}
           aria-label={`Дата приёмки: ${label}`}
           className={cn('h-[34px] justify-start px-2.5 text-xs font-medium', className)}
         >
@@ -1036,6 +1106,7 @@ function AcceptanceActionBar({
         open={isDateChipOpen}
         onOpenChange={onDateChipOpenChange}
         onConfirm={onDateConfirm}
+        disabled={isSubmitting}
         className="w-auto"
       />
 
@@ -1304,6 +1375,15 @@ export function EquipmentAcceptancePanel({
     toast.info('Черновик приёмки восстановлен');
   }, []);
 
+  // The write a restore decided on — a pruned or pre-date-map draft rewritten,
+  // or an empty/unreadable one removed — happens once, after the first render,
+  // never during render. `updated_at` is preserved by the reconciliation itself.
+  useEffect(() => {
+    applyDraftReconciliation(project.id, initial.draftReconciliation);
+    // Mount only: later restores write from their own handler.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const defaultDate = useMemo(
     () => moscowCalendarDay(project.end_date) ?? undefined,
     [project.end_date],
@@ -1527,8 +1607,10 @@ export function EquipmentAcceptancePanel({
     if (event.key !== 'Enter') {
       if (event.key === 'Shift') return;
       if (event.key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey) {
-        const prefix = now - keyBurst.current.at <= SCANNER_CONSTANTS.SCANNER_THRESHOLD_MS
-          ? keyBurst.current.text : '';
+        // The buffer rule of the global capture: a pause longer than the idle
+        // gap starts a new code, anything shorter continues the current one.
+        const prefix = shouldResetBuffer(now - keyBurst.current.at)
+          ? '' : keyBurst.current.text;
         keyBurst.current = { text: prefix + event.key, at: now };
       } else {
         keyBurst.current = { text: '', at: 0 };
@@ -1537,11 +1619,15 @@ export function EquipmentAcceptancePanel({
     }
     const burst = keyBurst.current;
     keyBurst.current = { text: '', at: 0 };
-    const recentBurst = now - burst.at <= SCANNER_CONSTANTS.SCANNER_THRESHOLD_MS &&
-      burst.text.length >= SCANNER_CONSTANTS.MIN_BARCODE_LENGTH;
+    // The same scan rule as the global capture (`looksLikeScan`): scanner-speed
+    // keystrokes or a buffer long enough that it cannot be human typing.
+    const burstIsScan = looksLikeScan(burst.text, now - burst.at);
     const fullValue = search.trim();
     const fullMatch = findProjectBookingMatches(bookings, fullValue).length > 0;
-    const value = recentBurst && !fullMatch ? burst.text : fullValue;
+    const value = burstIsScan &&
+      burst.text.length >= SCANNER_CONSTANTS.MIN_BARCODE_LENGTH && !fullMatch
+      ? burst.text
+      : fullValue;
     if (!value) return;
 
     // Enter is a scan only when it completes an HID burst, or when the value is
@@ -1559,21 +1645,25 @@ export function EquipmentAcceptancePanel({
 
   const wasApplicableRef = useRef(canApplyAcceptance);
 
-  // Marks must never point at a booking that disappeared from the project.
+  // Marks must never point at a booking that disappeared from the project or
+  // changed sides in the database. The sets are computed from the current state
+  // — filtering only ever shrinks them — and a prune is reported once per
+  // refetch that caused it, so the marks never vanish silently.
   useEffect(() => {
     const eligible = (project.bookings ?? []).filter((booking) =>
       ACCEPTABLE_SCAN_STATUSES.includes(booking.booking_status));
     const pending = new Set(eligible.filter((b) => !b.actual_return_date).map((b) => b.id));
     const returned = new Set(eligible.filter((b) => b.actual_return_date).map((b) => b.id));
-    setAcceptedIds((current) => {
-      const next = new Map([...current].filter(([id]) => pending.has(id)));
-      return next.size === current.size ? current : next;
-    });
-    setRevertedIds((current) => {
-      const next = new Set([...current].filter((id) => returned.has(id)));
-      return next.size === current.size ? current : next;
-    });
-  }, [project.bookings]);
+
+    const nextAccepted = new Map([...acceptedIds].filter(([id]) => pending.has(id)));
+    const nextReverted = new Set([...revertedIds].filter((id) => returned.has(id)));
+
+    if (nextAccepted.size === acceptedIds.size && nextReverted.size === revertedIds.size) return;
+
+    setAcceptedIds(nextAccepted);
+    setRevertedIds(nextReverted);
+    toast.info('Часть отметок снята: статусы позиций изменились');
+  }, [project.bookings, acceptedIds, revertedIds]);
 
   // Every edit of the open session is written to the draft: the chip date,
   // toggles, scans and prunes all end in a state change here. Restores and
@@ -1686,13 +1776,17 @@ export function EquipmentAcceptancePanel({
    * stays as it was.
    */
   const restoreDraft = (draft: AcceptanceDraft): boolean => {
-    const restored = buildRestoreState(project.id, draft, project.bookings ?? []);
+    const restored = buildRestoreState(draft, project.bookings ?? []);
     if (!restored) {
       // An unreadable date would open a session that can never be submitted.
       clearDraft(project.id);
       setStaleDraft(null);
       return false;
     }
+
+    // An explicit resume is a user action, so the reconciled draft is written
+    // right away; `updated_at` still stays as it was.
+    applyDraftReconciliation(project.id, restored.reconciliation);
 
     draftSnapshotRef.current = draftSnapshot(
       restored.date,
@@ -1966,7 +2060,7 @@ export function EquipmentAcceptancePanel({
                       projectStatus={project.status}
                       acceptedDate={acceptedIds.get(booking.id)}
                       reverted={revertedIds.has(booking.id)}
-                      disabled={isSubmitting}
+                      disabled={isSubmitting || !sessionDate}
                       onToggle={(bookingId) => {
                         toggleMark(bookingId, Boolean(booking.actual_return_date));
                       }}
@@ -2001,6 +2095,7 @@ export function EquipmentAcceptancePanel({
                 open={isDateChipOpen}
                 onOpenChange={setIsDateChipOpen}
                 onConfirm={handleSessionDateChange}
+                disabled={isSubmitting}
               />
               <p className="mt-2 text-[10.5px] leading-snug text-muted-foreground">
                 Смена даты применяется к следующим отметкам.

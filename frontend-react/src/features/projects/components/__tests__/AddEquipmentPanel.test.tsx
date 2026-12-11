@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { toast } from 'sonner';
@@ -133,6 +133,61 @@ describe('AddEquipmentPanel — partial success', () => {
     expect(screen.getByTestId('scan-input')).toBeDisabled();
     finish();
     await waitFor(() => expect(screen.getByTestId('scan-input')).toBeEnabled());
+  });
+
+  it('freezes the custom period row and its calendar while the batch is submitting', async () => {
+    vi.spyOn(bookingsService, 'create').mockReturnValue(new Promise<Booking>(() => {}));
+    renderPanel();
+    fireEvent.click(await screen.findByRole('button', { name: 'Добавить в корзину: Кабель BNC' }));
+    fireEvent.click(screen.getByTestId('cart-dock-toggle'));
+    const dock = within(screen.getByTestId('cart-dock'));
+    fireEvent.click(dock.getByRole('checkbox'));
+
+    const range = dock.getByRole('textbox');
+    const calendar = dock.getByRole('button', { name: 'Открыть календарь' });
+    expect(range).toBeEnabled();
+    expect(calendar).toBeEnabled();
+
+    fireEvent.click(dock.getByRole('button', { name: /Добавить в проект/ }));
+    await waitFor(() => expect(range).toBeDisabled());
+
+    // The trigger looks like a live button unless it carries the state itself.
+    expect(calendar).toBeDisabled();
+    fireEvent.click(calendar);
+    expect(dock.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('drops a barcode lookup that lands after the submission has started', async () => {
+    let resolveLookup!: (equipment: Equipment) => void;
+    const lookup = new Promise<Equipment>((resolve) => { resolveLookup = resolve; });
+    vi.spyOn(equipmentService, 'getByBarcode').mockReturnValue(lookup);
+    // The submission stays in flight for the whole test.
+    vi.spyOn(bookingsService, 'create').mockReturnValue(new Promise<Booking>(() => {}));
+
+    renderPanel();
+    fireEvent.click(await screen.findByRole('button', { name: 'Добавить в корзину: Кабель BNC' }));
+
+    const input = screen.getByTestId('scan-input');
+    fireEvent.change(input, { target: { value: '00000000001' } });
+    // The scan and the submit overlap within one render: the submit sees the
+    // cart before the lookup's position exists.
+    await act(async () => {
+      fireEvent.submit(input.closest('form') as HTMLFormElement);
+      fireEvent.click(screen.getByTestId('add-to-project'));
+    });
+    await waitFor(() => expect(bookingsService.create).toHaveBeenCalledTimes(1));
+
+    resolveLookup(makeEquipment(1, 'Камера Sony'));
+    await waitFor(() => expect(input).toHaveValue(''));
+
+    // The batch was sent without this position: adding it now would book it
+    // silently after the fact, so the late answer is thrown away.
+    const cart = within(screen.getByTestId('add-equipment-cart'));
+    expect(cart.queryByTestId('cart-item-1')).not.toBeInTheDocument();
+    expect(cart.getByTestId('cart-item-2')).toBeInTheDocument();
+    expect(toast.success).not.toHaveBeenCalledWith('Добавлено в корзину: Камера Sony', {
+      duration: 2000,
+    });
   });
 
   it('keeps only the failed positions, attaches the reason, and retries just those', async () => {

@@ -69,6 +69,84 @@ describe('acceptanceDraft', () => {
     }
   });
 
+  it('sorts the accepted_booking_dates keys by booking id in the stored draft', () => {
+    saveDraft(PROJECT_ID, {
+      acceptance_date: '2026-05-16',
+      accepted_ids: [10, 2, 5],
+      accepted_booking_dates: { 10: '2026-05-16', 2: '2026-05-14', 5: '2026-05-15' },
+      reverted_ids: [],
+    });
+
+    const raw = localStorage.getItem(KEY) ?? '';
+    expect(JSON.parse(raw).accepted_booking_dates).toEqual({
+      2: '2026-05-14',
+      5: '2026-05-15',
+      10: '2026-05-16',
+    });
+    // One canonical representation for one set of marks.
+    expect(Object.keys(JSON.parse(raw).accepted_booking_dates)).toEqual(['2', '5', '10']);
+    expect(raw.indexOf('"2"')).toBeLessThan(raw.indexOf('"5"'));
+    expect(raw.indexOf('"5"')).toBeLessThan(raw.indexOf('"10"'));
+  });
+
+  it('rejects fractional ids and fractional date-map keys', () => {
+    const drafts = [
+      // a fractional accepted id
+      JSON.stringify({ ...baseDraft, accepted_ids: [1.5] }),
+      // a fractional reverted id
+      JSON.stringify({ ...baseDraft, reverted_ids: [2.5] }),
+      // a fractional key of the date map
+      JSON.stringify({
+        ...baseDraft,
+        accepted_ids: [1],
+        accepted_booking_dates: { '1.5': '2026-05-14' },
+      }),
+      // zero and negative date-map keys
+      JSON.stringify({ ...baseDraft, accepted_ids: [0], accepted_booking_dates: { 0: '2026-05-14' } }),
+      JSON.stringify({
+        ...baseDraft,
+        accepted_ids: [-1],
+        accepted_booking_dates: { '-1': '2026-05-14' },
+      }),
+    ];
+
+    for (const raw of drafts) {
+      localStorage.setItem(KEY, raw);
+
+      expect(loadDraft(PROJECT_ID)).toBeNull();
+      expect(localStorage.getItem(KEY)).toBeNull();
+    }
+  });
+
+  it('accepts dates from 2020 to 2100 and rejects anything outside', () => {
+    const withDate = (date: string, dates?: Record<number, string>) =>
+      JSON.stringify({
+        ...baseDraft,
+        acceptance_date: date,
+        accepted_ids: dates ? Object.keys(dates).map(Number) : [],
+        ...(dates ? { accepted_booking_dates: dates } : {}),
+      });
+
+    for (const date of ['2020-01-01', '2026-12-31', '2100-12-31']) {
+      localStorage.setItem(KEY, withDate(date));
+      expect(loadDraft(PROJECT_ID)).not.toBeNull();
+    }
+
+    for (const raw of [
+      withDate('2019-12-31'),
+      withDate('0000-01-01'),
+      withDate('2101-01-01'),
+      // the date map obeys the same range
+      withDate('2026-05-16', { 1: '2101-01-01' }),
+      withDate('2026-05-16', { 1: '0000-01-01' }),
+    ]) {
+      localStorage.setItem(KEY, raw);
+
+      expect(loadDraft(PROJECT_ID)).toBeNull();
+      expect(localStorage.getItem(KEY)).toBeNull();
+    }
+  });
+
   it('reads a missing draft as null without creating anything', () => {
     expect(loadDraft(PROJECT_ID)).toBeNull();
     expect(localStorage.getItem(KEY)).toBeNull();

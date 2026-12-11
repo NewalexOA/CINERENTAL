@@ -382,6 +382,19 @@ describe('EquipmentAcceptancePanel', () => {
     expect(acceptButton(1)).toHaveTextContent('Принять');
   });
 
+  it('disables the row buttons when the session date cannot be read', async () => {
+    renderPanel(makeProject({
+      end_date: 'not-a-date',
+      bookings: [makeBooking({ id: 1 })],
+    }));
+    await openPanel();
+
+    // No date means no submit: the actions must look unavailable, not swallow clicks.
+    expect(screen.getByTestId('acceptance-date-chip')).toHaveTextContent('Выберите дату');
+    expect(acceptButton(1)).toBeDisabled();
+    expect(submitButton()).toBeDisabled();
+  });
+
   it('marks an active row as accepted and submits accepted_booking_ids', async () => {
     const project = makeProject({
       bookings: [makeBooking({ id: 1, equipment_name: 'Камера Sony' })],
@@ -1295,11 +1308,52 @@ describe('EquipmentAcceptancePanel', () => {
       fireEvent.click(submitButton());
       await screen.findByText('Сохранение...');
 
+      // The chip looks like a control but must not open during the submit.
+      const chip = screen.getByTestId('acceptance-date-chip');
+      expect(chip).toBeDisabled();
+      fireEvent.click(chip);
+      expect(screen.queryByTestId('acceptance-date-chip-popover')).not.toBeInTheDocument();
+
       await globalScan('BC-2');
 
       expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*1$/);
       expect(toast.error).not.toHaveBeenCalled();
       expect(screen.queryByTestId('acceptance-preview')).not.toBeInTheDocument();
+    });
+
+    it('treats a long slow keyboard burst as a scan, not as manual typing', async () => {
+      const now = vi.spyOn(Date, 'now');
+      const barcode = 'BC-2-LONG';
+      renderPanel(makeProject({ bookings: [
+        makeBooking({ id: 1, barcode: 'BC-1' }),
+        makeBooking({ id: 2, barcode }),
+      ] }));
+      await openPanel();
+      const input = searchInput();
+      input.focus();
+
+      // The manager already searched for something else.
+      now.mockReturnValue(1_000_000);
+      fireEvent.change(input, { target: { value: 'manual' } });
+
+      // A long burst typed well below scanner speed: the 20 ms rule never
+      // applies, only the trusted length of the buffer does.
+      let time = 1_000_000;
+      let text = 'manual';
+      for (const key of barcode) {
+        time += 50;
+        now.mockReturnValue(time);
+        fireEvent.keyDown(input, { key });
+        text += key;
+        fireEvent.change(input, { target: { value: text } });
+      }
+      time += 50;
+      now.mockReturnValue(time);
+      fireEvent.keyDown(input, { key: 'Enter' });
+
+      expect(row(2)).toHaveTextContent('Будет принято');
+      expect(input).toHaveValue('');
+      expect(equipmentApiMock.getByBarcode).not.toHaveBeenCalled();
     });
 
     it('does not treat Enter on a manual search term as a scan', async () => {
@@ -1443,6 +1497,50 @@ describe('EquipmentAcceptancePanel', () => {
       expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*1$/);
       expect(screen.queryByTestId('acceptance-row-999')).not.toBeInTheDocument();
       expect(storedDraft()?.accepted_ids).toEqual([1]);
+      expect(storedDraft()?.updated_at).toBe(seeded.updated_at);
+    });
+
+    it('reports marks removed by a background refetch', async () => {
+      const project = makeProject({
+        bookings: [makeBooking({ id: 1 }), makeBooking({ id: 2 })],
+      });
+      const { rerenderWith } = renderPanel(project);
+      await openPanel();
+      fireEvent.click(acceptButton(1));
+      expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*1$/);
+
+      rerenderWith({ ...project, bookings: [
+        makeBooking({ id: 1, actual_return_date: '2026-05-17' }),
+        makeBooking({ id: 2 }),
+      ] });
+
+      // The mark is gone and the manager is told why, instead of watching it vanish.
+      expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*0$/);
+      expect(storedDraft()).toBeNull();
+      expect(toast.info).toHaveBeenCalledTimes(1);
+      expect(toast.info).toHaveBeenCalledWith(
+        'Часть отметок снята: статусы позиций изменились',
+      );
+    });
+
+    it('restores a draft without per-mark dates on its own date and stores the dates', async () => {
+      const project = makeProject({
+        bookings: [makeBooking({ id: 1 }), makeBooking({ id: 2 })],
+      });
+      const seeded = seedDraft(10, { acceptance_date: '2026-05-16', accepted_ids: [1, 2] });
+      expect(seeded.accepted_booking_dates).toBeUndefined();
+
+      renderPanel(project);
+      await openPanel();
+
+      // The legacy draft restores with the draft date for every mark.
+      expect(row(1)).toHaveTextContent('Дата отметки: 16.05.2026');
+      expect(row(2)).toHaveTextContent('Дата отметки: 16.05.2026');
+      // The compatibility path upgrades the stored draft to the current format.
+      expect(storedDraft()).toEqual({
+        ...seeded,
+        accepted_booking_dates: { 1: '2026-05-16', 2: '2026-05-16' },
+      });
       expect(storedDraft()?.updated_at).toBe(seeded.updated_at);
     });
 

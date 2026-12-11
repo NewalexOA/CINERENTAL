@@ -36,6 +36,9 @@ import { format, isSameMinute, isValid, parseISO } from 'date-fns';
 import { DATE_TIME_FORMAT } from '../../../lib/date-formats';
 import { DateTimeRangePicker } from '../../../components/ui/date-range-picker';
 
+/** The unsaved notes of one project, kept in the query cache while the page lives. */
+const noteDraftKey = (projectId: number) => ['project-note-draft', projectId] as const;
+
 const statusMap: Record<string, { label: string, variant: "default" | "secondary" | "destructive" | "outline" | "success" | "warning" }> = {
   [ProjectStatus.DRAFT]: { label: 'Черновик', variant: 'secondary' },
   [ProjectStatus.ACTIVE]: { label: 'Активен', variant: 'default' },
@@ -57,9 +60,16 @@ export default function ProjectDetailsPage() {
 
   const [isEditProjectOpen, setIsEditProjectOpen] = useState(false);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
-  const noteDraftKey = ['project-note-draft', projectId];
   const [notes, setNotes] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // The note draft must survive leaving and returning to the page: without an
+  // infinite gc time the cache entry is dropped as soon as it has no observers.
+  // Set once per project instead of on every keystroke.
+  useEffect(() => {
+    if (!projectId) return;
+    queryClient.setQueryDefaults(noteDraftKey(projectId), { gcTime: Infinity });
+  }, [projectId, queryClient]);
 
   // Edit Form State
   const [editForm, setEditForm] = useState({
@@ -85,7 +95,7 @@ export default function ProjectDetailsPage() {
   // Sync state when project loads
   useEffect(() => {
     if (project) {
-      setNotes(queryClient.getQueryData<string>(['project-note-draft', project.id]) ?? project.notes ?? '');
+      setNotes(queryClient.getQueryData<string>(noteDraftKey(project.id)) ?? project.notes ?? '');
       setEditForm({
         name: project.name,
         client_id: String(project.client_id),
@@ -184,8 +194,8 @@ export default function ProjectDetailsPage() {
     updateProjectMutation.mutate({ notes: notes }, {
       onSuccess: () => {
         queryClient.invalidateQueries({ queryKey: ['project', projectId] });
-        if (queryClient.getQueryData(noteDraftKey) === notes) {
-          queryClient.removeQueries({ queryKey: noteDraftKey, exact: true });
+        if (queryClient.getQueryData(noteDraftKey(projectId)) === notes) {
+          queryClient.removeQueries({ queryKey: noteDraftKey(projectId), exact: true });
         }
         toast.success('Заметки сохранены', { duration: 2000 });
       },
@@ -408,8 +418,7 @@ export default function ProjectDetailsPage() {
               value={notes}
               onChange={(e) => {
                 setNotes(e.target.value);
-                queryClient.setQueryDefaults(noteDraftKey, { gcTime: Infinity });
-                queryClient.setQueryData(noteDraftKey, e.target.value);
+                queryClient.setQueryData(noteDraftKey(projectId), e.target.value);
               }}
               placeholder="Добавьте заметки к проекту..."
               className="resize-none flex-1 min-h-[60px] text-xs"
