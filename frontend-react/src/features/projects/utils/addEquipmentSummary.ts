@@ -93,7 +93,7 @@ export function cartBreakdown(
     }
 
     const { start, end } = resolveEntryDates(entry, projectStart, projectEnd);
-    if (start === projectStart && end === projectEnd) {
+    if (Date.parse(start) === Date.parse(projectStart) && Date.parse(end) === Date.parse(projectEnd)) {
       summary.projectDatePositions += 1;
     } else {
       summary.customDatePositions += 1;

@@ -110,6 +110,31 @@ describe('AddEquipmentPanel — partial success', () => {
     expect(create.mock.calls[1][0]).toEqual(issued);
   });
 
+  it('edits the custom period in the bottom dock and freezes inputs during submission', async () => {
+    let finish!: () => void;
+    const create = vi.spyOn(bookingsService, 'create').mockImplementation(async () => {
+      await new Promise<void>((resolve) => { finish = resolve; });
+      throw new Error('Конфликт');
+    });
+    renderPanel();
+    const add = await screen.findByRole('button', { name: 'Добавить в корзину: Кабель BNC' });
+    fireEvent.click(add);
+    fireEvent.click(screen.getByTestId('cart-dock-toggle'));
+    const dock = within(screen.getByTestId('cart-dock'));
+    fireEvent.click(dock.getByRole('checkbox'));
+    const range = dock.getByRole('textbox');
+    fireEvent.change(range, { target: { value: '15.02.2026 10:00 - 17.02.2026 12:00' } });
+    fireEvent.blur(range);
+    fireEvent.click(dock.getByRole('button', { name: /Добавить в проект/ }));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    expect(create.mock.calls[0][0].start_date).toBe(new Date(2026, 1, 15, 10).toISOString());
+    expect(create.mock.calls[0][0].end_date).toBe(new Date(2026, 1, 17, 12).toISOString());
+    expect(add).toBeDisabled();
+    expect(screen.getByTestId('scan-input')).toBeDisabled();
+    finish();
+    await waitFor(() => expect(screen.getByTestId('scan-input')).toBeEnabled());
+  });
+
   it('keeps only the failed positions, attaches the reason, and retries just those', async () => {
     const create = vi
       .spyOn(bookingsService, 'create')

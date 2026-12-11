@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { Booking, BookingStatus } from '../../../../services/bookings';
+import { cartBreakdown } from '../addEquipmentSummary';
 import { CartEntry } from '../equipmentCart';
 import { BatchDeps, addEquipmentBatchToProject } from '../addEquipmentBatch';
 
@@ -62,6 +63,14 @@ function run(entries: CartEntry[], existingBookings: Booking[], deps: BatchDeps)
 }
 
 describe('addEquipmentBatchToProject', () => {
+  it('counts equivalent offset timestamps as the project period', () => {
+    const entry = makeEntry({ use_project_dates: false,
+      custom_start: '2026-08-01T13:00:00+03:00', custom_end: '2026-08-10T21:00:00+03:00' });
+    expect(cartBreakdown([entry], PROJECT_START, PROJECT_END)).toMatchObject({
+      projectDatePositions: 1, customDatePositions: 0,
+    });
+  });
+
   it('creates a booking for a non-serialized item with no match', async () => {
     const deps = makeDeps();
     const result = await run([makeEntry({ quantity: 3 })], [], deps);
