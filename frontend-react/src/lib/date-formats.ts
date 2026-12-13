@@ -1,4 +1,5 @@
 export const DATE_FORMAT = "dd.MM.yyyy"
+export const TIME_FORMAT = "HH:mm"
 // Date-only wire format: the backend normalizes it to Moscow midnight.
 export const API_DATE_FORMAT = "yyyy-MM-dd"
 export const DATE_TIME_FORMAT = "dd.MM.yyyy HH:mm"

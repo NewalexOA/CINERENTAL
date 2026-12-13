@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useRef, useEffect, useCallback, useId } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { projectsService } from '../../../services/projects';
 import { ProjectPaymentStatus } from '../../../types/project';
@@ -11,11 +11,10 @@ import {
   SelectValue
 } from '../../../components/ui/select';
 import { Label } from '../../../components/ui/label';
-import { Edit, X, Loader2 } from 'lucide-react';
+import { X, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '../../../lib/utils';
 import { AxiosError } from 'axios';
-import { ProjectPaymentStatusBadge } from './ProjectStatusBadge';
 import { projectPaymentStatusPresentation } from '../utils/statusPresentation';
 
 const CAPTCHA_LENGTH = 4;
@@ -26,18 +25,35 @@ interface PaymentStatusChangerProps {
   onStatusChanged?: (newStatus: ProjectPaymentStatus) => void;
 }
 
+/**
+ * Inline payment status control: the select is always visible, and the code
+ * field appears beside it only while a different status waits for confirmation.
+ */
 export function PaymentStatusChanger({ projectId, currentStatus, onStatusChanged }: PaymentStatusChangerProps) {
   const queryClient = useQueryClient();
-  const [isEditing, setIsEditing] = useState(false);
   const [selectedStatus, setSelectedStatus] = useState<ProjectPaymentStatus>(currentStatus);
+  // The last status the server confirmed. It differs from `currentStatus`
+  // between a successful save and the parent's refetch, so the code field can
+  // close immediately instead of flashing a pending value.
+  const [savedStatus, setSavedStatus] = useState<ProjectPaymentStatus>(currentStatus);
   const [captchaCode, setCaptchaCode] = useState('');
   const [isShaking, setIsShaking] = useState(false);
-  const [isFocused, setIsFocused] = useState(false);
+  const [captchaError, setCaptchaError] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const shakeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const focusTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fieldId = useId();
+  const selectId = `${fieldId}-select`;
+  const codeId = `${fieldId}-code`;
+  const hintId = `${fieldId}-hint`;
+  const errorId = `${fieldId}-error`;
+  const labelId = `${fieldId}-label`;
+  const valueId = `${fieldId}-value`;
 
-  // Cleanup timeouts on unmount
+  const needsCode = selectedStatus !== savedStatus;
+  const selectedLabel = projectPaymentStatusPresentation[selectedStatus]?.label ?? selectedStatus;
+
   useEffect(() => {
     return () => {
       if (shakeTimeoutRef.current) clearTimeout(shakeTimeoutRef.current);
@@ -45,9 +61,12 @@ export function PaymentStatusChanger({ projectId, currentStatus, onStatusChanged
     };
   }, []);
 
-  // Reset state when currentStatus changes
+  // The server value wins whenever it changes; an unfinished code is dropped.
   useEffect(() => {
+    setSavedStatus(currentStatus);
     setSelectedStatus(currentStatus);
+    setCaptchaCode('');
+    setCaptchaError(false);
   }, [currentStatus]);
 
   const updateMutation = useMutation({
@@ -56,17 +75,21 @@ export function PaymentStatusChanger({ projectId, currentStatus, onStatusChanged
       queryClient.invalidateQueries({ queryKey: ['project', projectId] });
       queryClient.invalidateQueries({ queryKey: ['projects'] });
       toast.success('Статус оплаты обновлен');
-      setIsEditing(false);
-      setCaptchaCode('');
-      if (onStatusChanged && updatedProject.payment_status) {
-        onStatusChanged(updatedProject.payment_status);
+      if (updatedProject.payment_status) {
+        // Do not wait for the refetch: the select must stop claiming a pending
+        // value as soon as the server has accepted it.
+        setSavedStatus(updatedProject.payment_status);
+        setSelectedStatus(updatedProject.payment_status);
+        if (onStatusChanged) onStatusChanged(updatedProject.payment_status);
       }
+      setCaptchaCode('');
+      setCaptchaError(false);
     },
     onError: (error: AxiosError<{ detail?: string }>) => {
       const errorType = error.response?.headers?.['x-error-type'];
       if (errorType === 'CAPTCHA_ERROR') {
-        // Shake animation and reset
         setIsShaking(true);
+        setCaptchaError(true);
         setCaptchaCode('');
         shakeTimeoutRef.current = setTimeout(() => {
           setIsShaking(false);
@@ -79,152 +102,184 @@ export function PaymentStatusChanger({ projectId, currentStatus, onStatusChanged
     }
   });
 
-  const handleCancel = () => {
-    setIsEditing(false);
-    setSelectedStatus(currentStatus);
+  const resetSelection = useCallback(() => {
+    setSelectedStatus(savedStatus);
     setCaptchaCode('');
+    setCaptchaError(false);
+    triggerRef.current?.focus();
+  }, [savedStatus]);
+
+  const handleStatusChange = (value: string) => {
+    const next = value as ProjectPaymentStatus;
+    setSelectedStatus(next);
+    setCaptchaCode('');
+    setCaptchaError(false);
+    if (next !== savedStatus) {
+      // The listbox closes asynchronously; focus the code after it is gone.
+      focusTimeoutRef.current = setTimeout(() => inputRef.current?.focus(), 100);
+    }
   };
 
   const handleCaptchaChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    // Only allow digits, max 4
+    // One input, digits only: a code is an identifier string, not a number.
     const value = e.target.value.replace(/[^0-9]/g, '').slice(0, CAPTCHA_LENGTH);
     setCaptchaCode(value);
+    setCaptchaError(false);
 
-    // Auto-submit when 4 digits entered (with pending check to prevent double submission)
+    // The fourth digit is the explicit confirmation of the chosen status.
     if (value.length === CAPTCHA_LENGTH && !updateMutation.isPending) {
       updateMutation.mutate(value);
     }
   }, [updateMutation]);
 
-  const handleKeyPress = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      handleCancel();
-    }
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key !== 'Escape' || !needsCode) return;
+    // While the listbox is open, Escape belongs to Radix.
+    if (e.target === triggerRef.current) return;
+    e.preventDefault();
+    resetSelection();
   };
 
-  if (!isEditing) {
-    // Display mode
-    return (
-      <div className="bg-card border rounded-md p-3 shadow-sm">
-        <h3 className="font-semibold mb-2 text-sm">Статус оплаты</h3>
-        <div className="flex items-center justify-between">
-          <ProjectPaymentStatusBadge status={currentStatus} className="text-xs" />
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-6 w-6"
-            onClick={() => setIsEditing(true)}
-            aria-label="Изменить статус оплаты"
-          >
-            <Edit className="h-3 w-3" />
-          </Button>
-        </div>
-      </div>
-    );
-  }
+  const isPending = updateMutation.isPending;
+  const message = captchaError
+    ? 'Неверный код. Попробуйте снова.'
+    : isPending
+      ? 'Проверка кода...'
+      : needsCode
+        ? `Выбран статус «${selectedLabel}», введите 4 цифры кода.`
+        : '';
 
-  // Edit mode
   return (
-    <div className="bg-card border rounded-md p-3 shadow-sm">
-      <div className="flex items-center justify-between mb-3">
-        <h3 className="font-semibold text-sm">Статус оплаты</h3>
-        <Button
-          variant="ghost"
-          size="icon"
-          className="h-6 w-6"
-          onClick={handleCancel}
-          disabled={updateMutation.isPending}
-          aria-label="Отменить изменение"
+    <div
+      className="flex flex-wrap items-center gap-x-2 gap-y-1"
+      onKeyDown={handleKeyDown}
+    >
+      <span className="flex items-center gap-x-1.5 whitespace-nowrap">
+        <Label htmlFor={selectId} id={labelId} className="text-xs font-normal text-muted-foreground">
+          Оплата:
+        </Label>
+        <Select
+          value={selectedStatus}
+          onValueChange={handleStatusChange}
+          disabled={isPending}
         >
-          <X className="h-3 w-3" />
-        </Button>
-      </div>
-
-      <div className="space-y-3">
-        <div className="space-y-1.5">
-          <Label htmlFor="payment-status-select" className="text-xs">Новый статус</Label>
-          <Select
-            value={selectedStatus}
-            onValueChange={(val) => {
-              setSelectedStatus(val as ProjectPaymentStatus);
-              setCaptchaCode('');
-              // Focus captcha input after dropdown closes
-              focusTimeoutRef.current = setTimeout(() => inputRef.current?.focus(), 100);
-            }}
-            disabled={updateMutation.isPending}
+          <SelectTrigger
+            ref={triggerRef}
+            id={selectId}
+            aria-labelledby={`${labelId} ${valueId}`}
+            className="h-8 w-[164px] text-xs text-foreground"
           >
-            <SelectTrigger id="payment-status-select" className="h-8 text-xs">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {Object.entries(projectPaymentStatusPresentation).map(([key, val]) => (
-                <SelectItem key={key} value={key}>{val.label}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
+            <SelectValue id={valueId} />
+          </SelectTrigger>
+          <SelectContent>
+            {Object.entries(projectPaymentStatusPresentation).map(([key, val]) => (
+              <SelectItem key={key} value={key}>
+                <span className="flex items-center gap-2">
+                  <span aria-hidden="true" className={cn('h-2.5 w-2.5 rounded-full', val.dotClassName)} />
+                  {val.label}
+                </span>
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {needsCode && (
+          <span className="text-[0.625rem] font-medium text-warning-subtle-foreground">
+            не сохранён
+          </span>
+        )}
+      </span>
 
-        <div className="space-y-1.5">
-          <Label className="text-xs">Код подтверждения</Label>
-
-          {/* Clickable dots area with hidden input */}
-          <div
-            className={cn(
-              "relative flex justify-center items-center gap-3 h-10 border rounded-md cursor-text bg-background transition-all",
-              isShaking && "animate-shake border-destructive",
-              isFocused && !isShaking && "ring-2 ring-primary ring-offset-1 border-primary",
-              updateMutation.isPending && "opacity-50 pointer-events-none"
-            )}
-            onClick={() => inputRef.current?.focus()}
-          >
-            {/* Hidden input - positioned over dots, fully transparent */}
-            <input
-              ref={inputRef}
-              type="text"
-              inputMode="numeric"
-              pattern="[0-9]*"
-              maxLength={4}
-              value={captchaCode}
-              onChange={handleCaptchaChange}
-              onKeyDown={handleKeyPress}
-              onFocus={() => setIsFocused(true)}
-              onBlur={() => setIsFocused(false)}
-              disabled={updateMutation.isPending}
-              autoComplete="one-time-code"
-              className="absolute inset-0 w-full h-full opacity-0 cursor-text"
-              aria-label="Код подтверждения"
-            />
-
-            {/* Visual dots (decorative) */}
-            <div className="flex gap-3" aria-hidden="true">
-              {[0, 1, 2, 3].map((i) => (
-                <div
-                  key={i}
-                  className={cn(
-                    "w-3 h-3 rounded-full transition-all duration-150",
-                    updateMutation.isPending
-                      ? "bg-primary animate-pulse"
-                      : i < captchaCode.length
-                        ? isShaking ? "bg-destructive scale-110" : "bg-primary"
-                        : "bg-muted-foreground/30"
-                  )}
-                />
-              ))}
-            </div>
-          </div>
-
-          {updateMutation.isPending && (
-            <div
-              className="flex items-center justify-center gap-1 text-[0.625rem] text-muted-foreground"
-              role="status"
-              aria-live="polite"
+      {needsCode && (
+        <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+          <span className="flex items-center gap-x-1.5 whitespace-nowrap">
+            <Label htmlFor={codeId} className="text-xs font-normal text-muted-foreground">
+              Код:
+            </Label>
+            <span
+              className={cn(
+                'relative flex h-8 items-center justify-center gap-2 rounded-md border bg-background px-2 transition-colors',
+                'focus-within:border-primary has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring has-[:focus-visible]:ring-offset-1',
+                (captchaError || isShaking) && 'border-destructive',
+                isShaking && 'animate-shake',
+                isPending && 'pointer-events-none opacity-50'
+              )}
+              onClick={() => inputRef.current?.focus()}
             >
-              <Loader2 className="h-3 w-3 animate-spin" />
-              <span>Проверка...</span>
-            </div>
-          )}
-        </div>
-      </div>
+              <input
+                ref={inputRef}
+                id={codeId}
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                maxLength={CAPTCHA_LENGTH}
+                value={captchaCode}
+                onChange={handleCaptchaChange}
+                disabled={isPending}
+                autoComplete="one-time-code"
+                enterKeyHint="done"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                aria-invalid={captchaError}
+                aria-describedby={
+                  captchaError ? `${hintId} ${errorId}` : hintId
+                }
+                className="absolute inset-0 h-full w-full cursor-text opacity-0"
+              />
+
+              {isPending ? (
+                <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" aria-hidden="true" />
+              ) : (
+                <span className="flex gap-2" aria-hidden="true">
+                  {[0, 1, 2, 3].map((i) => (
+                    <span
+                      key={i}
+                      className={cn(
+                        'h-2.5 w-2.5 rounded-full transition-all duration-150',
+                        captchaError
+                          ? 'bg-destructive'
+                          : i < captchaCode.length
+                            ? 'bg-primary'
+                            : 'border border-muted-foreground/60 bg-transparent'
+                      )}
+                    />
+                  ))}
+                </span>
+              )}
+            </span>
+
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8 text-muted-foreground"
+              aria-label="Отменить изменение статуса оплаты"
+              onClick={resetSelection}
+              disabled={isPending}
+            >
+              <X className="h-3 w-3" />
+            </Button>
+          </span>
+
+          <span id={hintId} className="sr-only">
+            Код подтверждения, 4 цифры
+          </span>
+          <span
+            id={errorId}
+            role="status"
+            aria-live="polite"
+            className={cn(
+              'basis-full text-xs leading-snug',
+              captchaError ? 'text-destructive-subtle-foreground' : 'sr-only'
+            )}
+          >
+            {message}
+          </span>
+        </span>
+      )}
+
+      {!needsCode && message ? (
+        <span role="status" aria-live="polite" className="sr-only">{message}</span>
+      ) : null}
     </div>
   );
 }
