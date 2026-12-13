@@ -17,6 +17,7 @@ import {
   Check,
   ChevronDown,
   CircleAlert,
+  QrCode,
   Undo2,
   X,
 } from 'lucide-react';
@@ -738,7 +739,10 @@ function AcceptanceScanResult({
           </div>
           {metaParts.length > 0 && (
             <div className="mt-0.5 text-[0.6875rem] text-muted-foreground">
-              <span className="font-mono text-muted-foreground">{metaParts[0]}</span>
+              <span className="inline-flex items-center gap-1 align-middle font-mono text-muted-foreground">
+                <QrCode className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span>{metaParts[0]}</span>
+              </span>
               {metaParts.slice(1).map((part) => (
                 <span key={part}>{` · ${part}`}</span>
               ))}
@@ -1333,7 +1337,10 @@ function AcceptanceRow({
         </div>
         <div className="mt-0.5 flex min-w-0 items-center gap-2 text-[0.65625rem] leading-snug text-muted-foreground">
           <span className="min-w-0 truncate">
-            <span className="font-mono">{booking.barcode}</span>
+            <span className="inline-flex items-center gap-1 align-middle">
+              <QrCode className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span className="font-mono">{booking.barcode}</span>
+            </span>
             {booking.serial_number && (
               <>
                 <span aria-hidden="true"> · </span>
