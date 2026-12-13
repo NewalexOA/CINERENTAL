@@ -216,7 +216,8 @@ describe('AddEquipmentPanel — partial success', () => {
     const failed = within(cart).getByTestId('cart-item-2');
     expect(failed).toHaveTextContent('Конфликт с проектом «Триггер»');
     expect(screen.getByTestId('add-to-project')).toHaveTextContent('Повторить для 1 позиции');
-    expect(toast.warning).toHaveBeenCalled();
+    expect(screen.getByTestId('add-equipment-result-banner')).toHaveTextContent('Добавлено 1 из 2');
+    expect(toast.warning).not.toHaveBeenCalled();
 
     // Retrying sends only the remaining position — the added one cannot double.
     fireEvent.click(screen.getByTestId('add-to-project'));

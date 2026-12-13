@@ -3,7 +3,6 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { projectsService } from '../../../services/projects';
 import { ProjectPaymentStatus } from '../../../types/project';
 import { Button } from '../../../components/ui/button';
-import { Badge } from '../../../components/ui/badge';
 import {
   Select,
   SelectContent,
@@ -16,14 +15,10 @@ import { Edit, X, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '../../../lib/utils';
 import { AxiosError } from 'axios';
+import { ProjectPaymentStatusBadge } from './ProjectStatusBadge';
+import { projectPaymentStatusPresentation } from '../utils/statusPresentation';
 
 const CAPTCHA_LENGTH = 4;
-
-const paymentStatusMap: Record<ProjectPaymentStatus, { label: string; variant: "default" | "secondary" | "destructive" | "outline" | "success" | "warning" }> = {
-  [ProjectPaymentStatus.UNPAID]: { label: 'Не оплачен', variant: 'destructive' },
-  [ProjectPaymentStatus.PARTIALLY_PAID]: { label: 'Частично оплачен', variant: 'warning' },
-  [ProjectPaymentStatus.PAID]: { label: 'Оплачен', variant: 'success' },
-};
 
 interface PaymentStatusChangerProps {
   projectId: number;
@@ -113,12 +108,7 @@ export function PaymentStatusChanger({ projectId, currentStatus, onStatusChanged
       <div className="bg-card border rounded-md p-3 shadow-sm">
         <h3 className="font-semibold mb-2 text-sm">Статус оплаты</h3>
         <div className="flex items-center justify-between">
-          <Badge
-            variant={paymentStatusMap[currentStatus]?.variant || 'outline'}
-            className="text-xs"
-          >
-            {paymentStatusMap[currentStatus]?.label || currentStatus}
-          </Badge>
+          <ProjectPaymentStatusBadge status={currentStatus} className="text-xs" />
           <Button
             variant="ghost"
             size="icon"
@@ -141,7 +131,7 @@ export function PaymentStatusChanger({ projectId, currentStatus, onStatusChanged
         <Button
           variant="ghost"
           size="icon"
-          className="h-5 w-5"
+          className="h-6 w-6"
           onClick={handleCancel}
           disabled={updateMutation.isPending}
           aria-label="Отменить изменение"
@@ -167,7 +157,7 @@ export function PaymentStatusChanger({ projectId, currentStatus, onStatusChanged
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {Object.entries(paymentStatusMap).map(([key, val]) => (
+              {Object.entries(projectPaymentStatusPresentation).map(([key, val]) => (
                 <SelectItem key={key} value={key}>{val.label}</SelectItem>
               ))}
             </SelectContent>
@@ -225,7 +215,7 @@ export function PaymentStatusChanger({ projectId, currentStatus, onStatusChanged
 
           {updateMutation.isPending && (
             <div
-              className="flex items-center justify-center gap-1 text-[10px] text-muted-foreground"
+              className="flex items-center justify-center gap-1 text-[0.625rem] text-muted-foreground"
               role="status"
               aria-live="polite"
             >

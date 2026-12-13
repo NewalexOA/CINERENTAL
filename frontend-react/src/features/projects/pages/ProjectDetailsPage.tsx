@@ -3,7 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { projectsService } from '../../../services/projects';
 import { clientsService } from '../../../services/clients';
 import { bookingsService, BookingUpdate } from '../../../services/bookings';
-import { ProjectStatus, ProjectCreate, ProjectPaymentStatus } from '../../../types/project';
+import { ProjectStatus, ProjectCreate } from '../../../types/project';
 import { PaymentStatusChanger } from '../components/PaymentStatusChanger';
 import { Button } from '../../../components/ui/button';
 import {
@@ -27,7 +27,9 @@ import { Input } from '../../../components/ui/input';
 import { Label } from '../../../components/ui/label';
 import { comparePrintOrder } from '../utils/bookingOrder';
 import { getPositionStatus } from '../utils/positionStatus';
-import { Badge } from '../../../components/ui/badge';
+import { projectStatusPresentation } from '../utils/statusPresentation';
+import { ProjectPaymentStatusBadge } from '../components/ProjectStatusBadge';
+import { StatusBadge } from '../../../design-system/components/StatusBadge';
 import { ArrowLeft, Trash2, Plus, Calendar as CalendarIcon, User, Printer, Minus, Save, Edit, AlertTriangle, Check } from 'lucide-react';
 import { useState, useEffect, useMemo } from 'react';
 import { toast } from 'sonner';
@@ -38,19 +40,6 @@ import { DateTimeRangePicker } from '../../../components/ui/date-range-picker';
 
 /** The unsaved notes of one project, kept in the query cache while the page lives. */
 const noteDraftKey = (projectId: number) => ['project-note-draft', projectId] as const;
-
-const statusMap: Record<string, { label: string, variant: "default" | "secondary" | "destructive" | "outline" | "success" | "warning" }> = {
-  [ProjectStatus.DRAFT]: { label: 'Черновик', variant: 'secondary' },
-  [ProjectStatus.ACTIVE]: { label: 'Активен', variant: 'default' },
-  [ProjectStatus.COMPLETED]: { label: 'Завершен', variant: 'success' },
-  [ProjectStatus.CANCELLED]: { label: 'Отменен', variant: 'destructive' },
-};
-
-const paymentStatusMap: Record<string, { label: string, variant: "default" | "secondary" | "destructive" | "outline" | "success" | "warning" }> = {
-  [ProjectPaymentStatus.UNPAID]: { label: 'Не оплачен', variant: 'destructive' },
-  [ProjectPaymentStatus.PARTIALLY_PAID]: { label: 'Частично', variant: 'warning' },
-  [ProjectPaymentStatus.PAID]: { label: 'Оплачен', variant: 'success' },
-};
 
 export default function ProjectDetailsPage() {
   const { id } = useParams<{ id: string }>();
@@ -330,12 +319,10 @@ export default function ProjectDetailsPage() {
             <div className="flex items-center gap-2">
               <h1 className="text-2xl font-bold tracking-tight">{project.name}</h1>
               {project.payment_status && (
-                <Badge
-                  variant={paymentStatusMap[project.payment_status]?.variant || 'outline'}
+                <ProjectPaymentStatusBadge
+                  status={project.payment_status}
                   className="text-xs"
-                >
-                  {paymentStatusMap[project.payment_status]?.label || project.payment_status}
-                </Badge>
+                />
               )}
             </div>
             <div className="flex items-center gap-2 mt-1 text-muted-foreground text-sm">
@@ -373,7 +360,7 @@ export default function ProjectDetailsPage() {
                  <SelectValue />
                </SelectTrigger>
                <SelectContent>
-                 {Object.entries(statusMap).map(([key, val]) => (
+                 {Object.entries(projectStatusPresentation).map(([key, val]) => (
                    <SelectItem key={key} value={key}>{val.label}</SelectItem>
                  ))}
                </SelectContent>
@@ -396,7 +383,7 @@ export default function ProjectDetailsPage() {
           </p>
           {project.description && (
             <div className="mt-2">
-              <h4 className="text-[10px] uppercase text-muted-foreground font-semibold mb-1">Описание</h4>
+              <h4 className="text-[0.625rem] uppercase text-muted-foreground font-semibold mb-1">Описание</h4>
               <p className="text-xs">{project.description}</p>
             </div>
           )}
@@ -436,7 +423,7 @@ export default function ProjectDetailsPage() {
         <div className="p-2 border-b flex justify-between items-center shrink-0 bg-muted/20">
           <h2 className="text-sm font-semibold flex items-center gap-2">
             Оборудование
-            <span className="bg-secondary text-secondary-foreground px-1.5 py-0.5 rounded-full text-[10px]">
+            <span className="bg-secondary text-secondary-foreground px-1.5 py-0.5 rounded-full text-[0.625rem]">
               {project.bookings?.length || 0}
             </span>
           </h2>
@@ -495,10 +482,10 @@ export default function ProjectDetailsPage() {
                         <Link to={`/equipment/${booking.equipment_id}`} className="hover:underline text-foreground hover:text-primary transition-colors">
                           {booking.equipment_name || `Item #${booking.equipment_id}`}
                         </Link>
-                        <span className="text-[10px] text-muted-foreground font-mono">{booking.barcode}</span>
+                        <span className="text-[0.625rem] text-muted-foreground font-mono">{booking.barcode}</span>
                       </div>
                     </TableCell>
-                    <TableCell className="py-1 text-muted-foreground text-[10px]">
+                    <TableCell className="py-1 text-muted-foreground text-[0.625rem]">
                       {booking.category_name || '-'}
                     </TableCell>
                     <TableCell className="py-1">
@@ -508,27 +495,27 @@ export default function ProjectDetailsPage() {
                           to: parseISO(booking.end_date)
                         }}
                         setDate={(range) => handleDateUpdate(booking.id, range)}
-                        className={`h-7 ${isDifferentDates ? 'text-amber-600 font-medium' : ''}`}
+                        className={`h-7 ${isDifferentDates ? 'text-warning font-medium' : ''}`}
                       />
                     </TableCell>
                     <TableCell className="py-1">
-                      <Badge variant={positionStatus.variant} className="whitespace-nowrap">
+                      <StatusBadge tone={positionStatus.tone}>
                         {positionStatus.label}
-                      </Badge>
+                      </StatusBadge>
                     </TableCell>
                     <TableCell className="py-1 text-center">
                       {!booking.serial_number ? (
                         <div className="flex items-center justify-center gap-1 border rounded-md p-0.5 w-fit mx-auto">
-                          <Button variant="ghost" size="icon" className="h-5 w-5" onClick={() => handleQuantityChange(booking.id, booking.quantity, -1)}>
+                          <Button variant="ghost" size="icon" className="h-6 w-6" onClick={() => handleQuantityChange(booking.id, booking.quantity, -1)}>
                             <Minus className="h-3 w-3" />
                           </Button>
-                          <span className="w-5 text-center text-[10px]">{booking.quantity}</span>
-                          <Button variant="ghost" size="icon" className="h-5 w-5" onClick={() => handleQuantityChange(booking.id, booking.quantity, 1)}>
+                          <span className="w-5 text-center text-[0.625rem]">{booking.quantity}</span>
+                          <Button variant="ghost" size="icon" className="h-6 w-6" onClick={() => handleQuantityChange(booking.id, booking.quantity, 1)}>
                             <Plus className="h-3 w-3" />
                           </Button>
                         </div>
                       ) : (
-                        <span className="font-mono text-[10px]">{booking.quantity}</span>
+                        <span className="font-mono text-[0.625rem]">{booking.quantity}</span>
                       )}
                     </TableCell>
                     <TableCell className="py-1">

@@ -167,17 +167,17 @@ export function EquipmentPicker({ onAdd, inCartIds }: EquipmentPickerProps) {
             ) : data?.items.map((item) => {
               const inCart = inCartIds?.has(item.id) ?? false;
               return (
-              <TableRow key={item.id} className={cn('h-8', inCart && 'bg-emerald-50/60 hover:bg-emerald-50/80')}>
+              <TableRow key={item.id} className={cn('h-8', inCart && 'bg-success-subtle/50 hover:bg-success-subtle/70')}>
                 <TableCell className="py-1 font-medium">
                   <div className="flex min-w-0 flex-col">
                     <span className="truncate" title={item.name}>{item.name}</span>
-                    <span className="truncate text-[10px] text-muted-foreground" title={item.category_name ?? undefined}>
+                    <span className="truncate text-[0.625rem] text-muted-foreground" title={item.category_name ?? undefined}>
                       {item.category_name}
                     </span>
                   </div>
                 </TableCell>
                 <TableCell className="py-1">
-                   <div className="flex min-w-0 items-center gap-1 text-[10px]">
+                   <div className="flex min-w-0 items-center gap-1 text-[0.625rem]">
                       <QrCode aria-hidden="true" className="h-3 w-3 shrink-0 text-muted-foreground" />
                       <span
                         className={cn('font-mono', fullCodeColumn ? 'break-all' : 'truncate')}
@@ -192,7 +192,7 @@ export function EquipmentPicker({ onAdd, inCartIds }: EquipmentPickerProps) {
                     <Button
                       size="icon"
                       variant="ghost"
-                      className="h-6 w-6 text-emerald-600 disabled:opacity-100"
+                      className="h-6 w-6 text-success disabled:opacity-100"
                       disabled
                       aria-label="Уже в корзине"
                       title="Уже в корзине"

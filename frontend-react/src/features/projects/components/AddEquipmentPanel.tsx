@@ -23,12 +23,13 @@ import { DateTimeRangePicker } from '../../../components/ui/date-range-picker';
 import { cn } from '../../../lib/utils';
 
 import { Equipment } from '../../../types/equipment';
-import { Project, ProjectStatus } from '../../../types/project';
+import { Project } from '../../../types/project';
 import { equipmentService } from '../../../services/equipment';
 import { bookingsService } from '../../../services/bookings';
 import { EquipmentPicker } from '../../equipment/components/EquipmentPicker';
 import { useGlobalScanCapture } from '../hooks/useGlobalScanCapture';
 import { ProjectScanBar } from './ProjectScanBar';
+import { ProjectStatusBadge } from './ProjectStatusBadge';
 
 import {
   AddToCartOutcome,
@@ -55,13 +56,6 @@ interface AddEquipmentPanelProps {
   /** Called after the whole cart has been added and the page should close. */
   onDone: () => void;
 }
-
-const statusMap: Record<string, { label: string; variant: 'default' | 'secondary' | 'destructive' | 'success' }> = {
-  [ProjectStatus.DRAFT]: { label: 'Черновик', variant: 'secondary' },
-  [ProjectStatus.ACTIVE]: { label: 'Активен', variant: 'default' },
-  [ProjectStatus.COMPLETED]: { label: 'Завершен', variant: 'success' },
-  [ProjectStatus.CANCELLED]: { label: 'Отменен', variant: 'destructive' }
-};
 
 /** The last scan, kept on screen until the next scan or «×». */
 interface ScanFeedback {
@@ -184,14 +178,14 @@ function CartItemCard({
       tabIndex={-1}
       className={cn(
         'rounded-[9px] border bg-card p-2 text-xs',
-        error && 'border-destructive/40 bg-red-50/40 shadow-[inset_3px_0_0_#ef4444]',
-        highlighted && 'border-emerald-400 ring-2 ring-emerald-200'
+        error && 'border-destructive/40 bg-destructive-subtle/40 shadow-[inset_3px_0_0_hsl(var(--destructive))]',
+        highlighted && 'border-success ring-2 ring-success-border'
       )}
     >
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
           <div className="text-xs font-semibold leading-snug">{entry.name}</div>
-          <div className="mt-0.5 font-mono text-[10px] leading-snug text-muted-foreground">
+          <div className="mt-0.5 font-mono text-[0.625rem] leading-snug text-muted-foreground">
             <div className="break-all">{entry.barcode}</div>
             {(entry.serial_number || entry.category_name) && (
               <div
@@ -213,7 +207,7 @@ function CartItemCard({
 
         <div className="flex shrink-0 items-center gap-1">
           {serialized ? (
-            <span className="text-[10px] text-muted-foreground">1 шт.</span>
+            <span className="text-[0.625rem] text-muted-foreground">1 шт.</span>
           ) : (
             <>
               <Button
@@ -251,7 +245,7 @@ function CartItemCard({
       </div>
 
       <div className="mt-1.5 space-y-1">
-        <label className="-my-1 flex min-h-6 items-center gap-2 py-1 text-[10.5px] text-muted-foreground">
+        <label className="-my-1 flex min-h-6 items-center gap-2 py-1 text-[0.65625rem] text-muted-foreground">
           <Checkbox
             checked={entry.use_project_dates}
             aria-label={`Даты проекта для ${entry.name}`}
@@ -279,7 +273,7 @@ function CartItemCard({
               }
               setDate={(range) => onSetRange(entry.equipment_id, range)}
             />
-            <p className="ml-5 text-[10px] leading-snug text-muted-foreground">
+            <p className="ml-5 text-[0.625rem] leading-snug text-muted-foreground">
               Позиция будет забронирована только на этот период, а не на весь проект.
             </p>
           </>
@@ -287,7 +281,7 @@ function CartItemCard({
       </div>
 
       {error && (
-        <div className="mt-1.5 border-t border-dashed border-red-200 pt-1.5 text-[10.5px] leading-snug text-destructive">
+        <div className="mt-1.5 border-t border-dashed border-destructive-border pt-1.5 text-[0.65625rem] leading-snug text-destructive-subtle-foreground">
           <div className="flex items-start gap-1.5">
             <AlertTriangle aria-hidden="true" className="mt-px h-3 w-3 shrink-0" />
             <span>{error}</span>
@@ -296,7 +290,7 @@ function CartItemCard({
             <Button
               size="sm"
               variant="outline"
-              className="h-6 text-[10px]"
+              className="h-6 text-[0.625rem]"
               onClick={() => onUseCustomDates(entry.equipment_id)}
             >
               Изменить даты
@@ -304,7 +298,7 @@ function CartItemCard({
             <Button
               size="sm"
               variant="ghost"
-              className="h-6 text-[10px]"
+              className="h-6 text-[0.625rem]"
               onClick={() => onRemove(entry.equipment_id)}
             >
               Удалить
@@ -342,13 +336,13 @@ function ScanResultStrip({
         'flex shrink-0 items-start gap-3 rounded-[10px] border bg-card px-3.5 py-3',
         isError
           ? 'border-destructive/40 shadow-[0_0_0_3px_rgba(239,68,68,.10)]'
-          : 'border-emerald-200 shadow-[0_0_0_3px_rgba(34,197,94,.10)]'
+          : 'border-success-border shadow-[0_0_0_3px_hsl(var(--success)/0.10)]'
       )}
     >
       <div
         className={cn(
           'flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-lg',
-          isError ? 'bg-red-100 text-destructive' : 'bg-emerald-100 text-emerald-700'
+          isError ? 'bg-destructive-subtle text-destructive-subtle-foreground' : 'bg-success-subtle text-success-subtle-foreground'
         )}
       >
         <Icon aria-hidden="true" className="h-4 w-4" />
@@ -358,12 +352,12 @@ function ScanResultStrip({
         <div className="flex flex-wrap items-center gap-2 text-sm font-semibold leading-tight">
           {feedback.title}
           {feedback.quantity ? (
-            <Badge variant="secondary" className="text-[10px]">
+            <Badge variant="secondary" className="text-[0.625rem]">
               {feedback.quantity} шт.
             </Badge>
           ) : null}
         </div>
-        <div className="mt-1 break-all text-[11px] leading-snug text-muted-foreground">
+        <div className="mt-1 break-all text-[0.6875rem] leading-snug text-muted-foreground">
           <code className="font-mono">{feedback.code}</code>
           {feedback.equipment?.serial_number
             ? ` · S/N ${feedback.equipment.serial_number}`
@@ -373,7 +367,7 @@ function ScanResultStrip({
             : ''}
         </div>
         {!isError && (
-          <p className="mt-1.5 text-xs leading-snug text-neutral-700">
+          <p className="mt-1.5 text-xs leading-snug text-foreground/80">
             Даты проекта: <b>{projectPeriod}</b>. Следующий скан заменит это сообщение.
           </p>
         )}
@@ -447,10 +441,6 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
   }, [highlightedId, dockOpen, entries]);
 
   const projectPeriod = formatPeriod(project.start_date, project.end_date);
-  const projectStatus = statusMap[project.status] ?? {
-    label: project.status,
-    variant: 'secondary' as const
-  };
   const clientName = project.client_name ?? project.client?.name;
   const projectPositions = project.bookings?.length ?? 0;
   const inCartIds = new Set(entries.map((entry) => entry.equipment_id));
@@ -568,16 +558,6 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
         successCount: result.successCount,
         addedNames: addedEntries.map((entry) => entry.name)
       });
-
-      if (result.successCount > 0) {
-        toast.warning(
-          `Добавлено ${result.successCount} из ${submitted.length}. Не удалось: ${result.errorCount}`
-        );
-      } else {
-        toast.error(
-          `Не удалось добавить ни одной позиции: ${result.errors[0]?.message ?? ''}`
-        );
-      }
     } catch (error) {
       // Per-position failures are collected inside the batch, so reaching here
       // means the batch itself broke — surface it instead of leaving the page
@@ -661,7 +641,7 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
   const cartBody = (
     <>
       {lastResult && lastResult.addedNames.length > 0 && (
-        <div className="flex items-start gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[10.5px] leading-snug text-emerald-700">
+        <div className="flex items-start gap-1.5 rounded-lg border border-success-border bg-success-subtle px-2.5 py-1.5 text-[0.65625rem] leading-snug text-success-subtle-foreground">
           <Check aria-hidden="true" className="mt-px h-3 w-3 shrink-0" />
           <span>
             <b className="font-semibold">Добавлено:</b> {lastResult.addedNames.join(' · ')}
@@ -688,7 +668,7 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
   );
 
   return (
-    <fieldset disabled={isSubmitting} aria-busy={isSubmitting} className="flex h-full min-h-0 min-w-0 flex-col gap-3">
+    <fieldset disabled={isSubmitting} aria-busy={isSubmitting} className="flex min-h-0 min-w-0 flex-col gap-3 xl:h-full">
       {/* The bar itself is disabled during the submit, so a visually hidden
           status is the only thing a screen reader gets from the frozen form. */}
       <span role="status" className="sr-only">
@@ -725,13 +705,13 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
           data-testid="add-equipment-result-banner"
           role="status"
           aria-live="polite"
-          className="flex shrink-0 items-center gap-3 rounded-[10px] border border-amber-500/60 bg-amber-500/10 px-3.5 py-2.5"
+          className="flex shrink-0 items-center gap-3 rounded-[10px] border border-warning-border bg-warning-subtle px-3.5 py-2.5"
         >
-          <div className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-lg bg-amber-100 text-amber-700">
+          <div className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-lg bg-warning/15 text-warning-subtle-foreground">
             <AlertTriangle aria-hidden="true" className="h-4 w-4" />
           </div>
-          <p className="flex-1 text-xs leading-snug text-neutral-700">
-            <b className="font-semibold text-neutral-900">
+          <p className="flex-1 text-xs leading-snug text-warning-subtle-foreground">
+            <b className="font-semibold">
               {lastResult.successCount > 0
                 ? `Добавлено ${lastResult.successCount} из ${lastResult.total} ${positionsGenitive(lastResult.total)}.`
                 : 'Не добавлено ни одной позиции.'}
@@ -746,18 +726,18 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
 
       <div
         data-testid="add-equipment-columns"
-        className="grid min-h-0 flex-1 gap-4 xl:grid-cols-[minmax(0,56fr)_minmax(0,44fr)] xl:gap-6"
+        className="grid min-h-0 gap-4 xl:flex-1 xl:grid-cols-[minmax(0,56fr)_minmax(0,44fr)] xl:gap-6"
       >
         {/* Catalogue */}
         <div className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[10px] border bg-card">
           <div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2">
             <div className="flex items-center gap-2 text-xs font-semibold">
               Каталог
-              <Badge variant="secondary" className="text-[10px]">
+              <Badge variant="secondary" className="text-[0.625rem]">
                 Свободное
               </Badge>
             </div>
-            <span className="truncate text-[11px] text-muted-foreground">
+            <span className="truncate text-[0.6875rem] text-muted-foreground">
               поиск по названию и коду
             </span>
           </div>
@@ -775,14 +755,14 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
           <div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2">
             <div className="flex items-center gap-2 text-xs font-semibold">
               Корзина
-              <Badge variant="secondary" className="text-[10px]">
+              <Badge variant="secondary" className="text-[0.625rem]">
                 {entries.length}
               </Badge>
             </div>
             <Button
               size="sm"
               variant="ghost"
-              className="h-6 text-[10px]"
+              className="h-6 text-[0.625rem]"
               disabled={!entries.length || isSubmitting || isLookingUp}
               onClick={handleClear}
             >
@@ -793,11 +773,9 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
           <div className="shrink-0 border-b bg-muted/20 px-3 py-2 text-xs leading-snug">
             <div className="flex flex-wrap items-center gap-1.5">
               В проект <b>«{project.name}»</b>
-              <Badge variant={projectStatus.variant} className="text-[10px]">
-                {projectStatus.label}
-              </Badge>
+              <ProjectStatusBadge status={project.status} className="text-[0.625rem]" />
             </div>
-            <div className="mt-0.5 text-[10.5px] text-muted-foreground">
+            <div className="mt-0.5 text-[0.65625rem] text-muted-foreground">
               {projectPeriod} · уже {projectPositions} {positionsWord(projectPositions)}
               {clientName ? ` · ${clientName}` : ''}
             </div>
@@ -809,16 +787,16 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
                 <div className="flex h-10 w-10 items-center justify-center rounded-[10px] bg-muted text-muted-foreground">
                   <PackageOpen aria-hidden="true" className="h-5 w-5" />
                 </div>
-                <div className="text-[13px] font-semibold">Корзина пуста</div>
-                <p className="max-w-[280px] text-[11.5px] leading-snug text-muted-foreground">
+                <div className="text-[0.8125rem] font-semibold">Корзина пуста</div>
+                <p className="max-w-[280px] text-[0.71875rem] leading-snug text-muted-foreground">
                   Отсканируйте штрихкод или добавьте позицию из каталога — она появится здесь.
                 </p>
-                <ol className="mt-2 flex w-full flex-col gap-1.5 text-left text-[11px] text-neutral-600">
-                  <li><b className="mr-1.5 inline-flex h-4 w-4 items-center justify-center rounded-full bg-muted text-[9.5px]">1</b>Скан или «+» в каталоге</li>
-                  <li><b className="mr-1.5 inline-flex h-4 w-4 items-center justify-center rounded-full bg-muted text-[9.5px]">2</b>Проверьте даты позиции</li>
-                  <li><b className="mr-1.5 inline-flex h-4 w-4 items-center justify-center rounded-full bg-muted text-[9.5px]">3</b>Добавьте в проект одной операцией</li>
+                <ol className="mt-2 flex w-full flex-col gap-1.5 text-left text-[0.6875rem] text-muted-foreground">
+                  <li><b className="mr-1.5 inline-flex h-4 w-4 items-center justify-center rounded-full bg-muted text-[0.59375rem]">1</b>Скан или «+» в каталоге</li>
+                  <li><b className="mr-1.5 inline-flex h-4 w-4 items-center justify-center rounded-full bg-muted text-[0.59375rem]">2</b>Проверьте даты позиции</li>
+                  <li><b className="mr-1.5 inline-flex h-4 w-4 items-center justify-center rounded-full bg-muted text-[0.59375rem]">3</b>Добавьте в проект одной операцией</li>
                 </ol>
-                <div className="mt-1 text-[10px] leading-snug text-muted-foreground">
+                <div className="mt-1 text-[0.625rem] leading-snug text-muted-foreground">
                   Даты берутся из проекта: {projectPeriod}.
                   <br />
                   Лимиты: {MAX_CART_ITEMS} позиций, {MAX_QUANTITY_PER_ITEM} шт. на несерийную.
@@ -831,19 +809,19 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
 
           {entries.length > 0 && (
           <div className="shrink-0 space-y-1.5 border-t bg-muted/20 px-3 py-2.5">
-            <div className="flex flex-wrap items-baseline gap-1 text-xs text-neutral-600">
+            <div className="flex flex-wrap items-baseline gap-1 text-xs text-muted-foreground">
               <b className="text-base font-bold leading-none text-foreground">
                 {breakdown.positions}
               </b>{' '}
               {positionsWord(breakdown.positions)}
-              <span className="text-neutral-300">·</span>
+              <span className="text-border">·</span>
               <b className="text-base font-bold leading-none text-foreground">
                 {totalUnits}
               </b>{' '}
               шт.
             </div>
             {breakdown.serializedPositions > 0 && (
-              <div className="text-[10.5px] leading-snug text-muted-foreground">
+              <div className="text-[0.65625rem] leading-snug text-muted-foreground">
                 Серийные: {breakdown.serializedPositions}{' '}
                 {positionsWord(breakdown.serializedPositions)} по 1 шт.
                 {breakdown.nonSerializedPositions > 0 && (
@@ -857,25 +835,25 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
               </div>
             )}
             {breakdown.serializedPositions === 0 && breakdown.nonSerializedPositions > 0 && (
-              <div className="text-[10.5px] leading-snug text-muted-foreground">
+              <div className="text-[0.65625rem] leading-snug text-muted-foreground">
                 Несерийные: {breakdown.nonSerializedPositions}{' '}
                 {positionsWord(breakdown.nonSerializedPositions)},{' '}
                 {breakdown.nonSerializedUnits} шт.
               </div>
             )}
-            <div className="text-[10.5px] leading-snug text-muted-foreground">
+            <div className="text-[0.65625rem] leading-snug text-muted-foreground">
               По датам проекта: {breakdown.projectDatePositions}{' '}
               {positionsWord(breakdown.projectDatePositions)}
               {breakdown.customDatePositions > 0 && (
                 <> · по своим датам: {breakdown.customDatePositions}</>
               )}
             </div>
-            <div className="rounded-md border bg-card px-2 py-1.5 text-[11px] leading-snug text-neutral-600">
+            <div className="rounded-md border bg-card px-2 py-1.5 text-[0.6875rem] leading-snug text-muted-foreground">
               {breakdown.customDatePositions === 0
                 ? `После добавления ${breakdown.positions === 1 ? 'позиция появится' : 'позиции появятся'} в проекте на периоде ${projectPeriod}.`
                 : `Позиции по датам проекта получат период ${projectPeriod}; позиции со своими датами — свой период.`}
             </div>
-            <div className="text-[10px] leading-snug text-muted-foreground">
+            <div className="text-[0.625rem] leading-snug text-muted-foreground">
               Стоимость здесь не рассчитывается: батч создаёт бронирования с суммой 0.
             </div>
           </div>
@@ -896,7 +874,7 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
                 submitLabel
               )}
             </Button>
-            <div className="text-center text-[10px] leading-snug text-muted-foreground">
+            <div className="text-center text-[0.625rem] leading-snug text-muted-foreground">
               {hasFailures
                 ? 'Или измените даты у позиции и отправьте снова'
                 : entries.length
@@ -913,11 +891,11 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
         <div className="flex h-[54px] items-center gap-2 px-3.5">
           <div className="flex shrink-0 items-center gap-1.5 text-xs font-semibold">
             Корзина
-            <Badge variant="secondary" className="text-[10px]">
+            <Badge variant="secondary" className="text-[0.625rem]">
               {entries.length}
             </Badge>
           </div>
-          <div className="min-w-0 truncate text-[11px] text-muted-foreground">
+          <div className="min-w-0 truncate text-[0.6875rem] text-muted-foreground">
             {breakdown.positions} поз. · {totalUnits} шт. · {projectPeriod}
           </div>
           <span className="flex-1" />
@@ -957,7 +935,7 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
         {dockOpen && (
           <div id="cart-dock-body" className="max-h-[40vh] space-y-1.5 overflow-auto px-3.5 pb-2.5">
             {entries.length === 0 ? (
-              <p className="py-3 text-center text-[11px] text-muted-foreground">
+              <p className="py-3 text-center text-[0.6875rem] text-muted-foreground">
                 Корзина пуста. Отсканируйте штрихкод или добавьте позицию из каталога.
               </p>
             ) : (

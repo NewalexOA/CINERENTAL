@@ -4,31 +4,18 @@ import { useQuery } from '@tanstack/react-query';
 import { format } from 'date-fns';
 import { ArrowLeft } from 'lucide-react';
 
-import { Badge } from '../../../components/ui/badge';
 import { Button } from '../../../components/ui/button';
 import { DATE_FORMAT } from '../../../lib/date-formats';
 import { projectsService } from '../../../services/projects';
 import { ProjectStatus } from '../../../types/project';
 import { EquipmentAcceptancePanel } from '../components/EquipmentAcceptancePanel';
+import { ProjectStatusBadge } from '../components/ProjectStatusBadge';
 import {
   progressCaption,
   progressSegments,
   sessionMarkKind,
 } from '../utils/acceptanceProgress';
 import { moscowCalendarDay } from '../utils/positionStatus';
-
-const statusMap: Record<
-  string,
-  {
-    label: string;
-    variant: 'default' | 'secondary' | 'destructive' | 'outline' | 'success' | 'warning';
-  }
-> = {
-  [ProjectStatus.DRAFT]: { label: 'Черновик', variant: 'secondary' },
-  [ProjectStatus.ACTIVE]: { label: 'Активен', variant: 'default' },
-  [ProjectStatus.COMPLETED]: { label: 'Завершен', variant: 'success' },
-  [ProjectStatus.CANCELLED]: { label: 'Отменен', variant: 'destructive' },
-};
 
 interface SessionProgress {
   accepted: number;
@@ -77,11 +64,6 @@ export default function ProjectAcceptancePage() {
     return <div className="p-8 text-center text-destructive">Ошибка загрузки проекта</div>;
   }
 
-  const status = statusMap[project.status] ?? {
-    label: project.status,
-    variant: 'outline' as const,
-  };
-
   const clientName = project.client_name ?? project.client?.name;
   const endDay = moscowCalendarDay(project.end_date);
   const total = project.bookings?.length ?? 0;
@@ -111,28 +93,26 @@ export default function ProjectAcceptancePage() {
           <ArrowLeft className="mr-1 h-3 w-3" /> Назад к проекту
         </Button>
 
-        <div className="flex items-start justify-between gap-6">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-6">
           <div className="min-w-0">
             <h1 className="text-2xl font-bold tracking-tight">Приёмка оборудования</h1>
             <div
-              className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-neutral-600"
+              className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground"
               data-testid="acceptance-page-meta"
             >
               <span className="text-muted-foreground">Проект:</span>
               <span className="font-semibold text-foreground">{project.name}</span>
-              <Badge variant={status.variant} className="text-xs">
-                {status.label}
-              </Badge>
+              <ProjectStatusBadge status={project.status} className="text-xs" />
               {clientName && (
                 <>
-                  <span aria-hidden="true" className="text-neutral-300">
+                  <span aria-hidden="true" className="text-border">
                     ·
                   </span>
                   <span className="text-muted-foreground">Клиент:</span>
                   <span>{clientName}</span>
                 </>
               )}
-              <span aria-hidden="true" className="text-neutral-300">
+              <span aria-hidden="true" className="text-border">
                 ·
               </span>
               <span className="text-muted-foreground">Окончание проекта:</span>
@@ -142,17 +122,17 @@ export default function ProjectAcceptancePage() {
 
           {canApply && (
             <div
-              className="w-[196px] shrink-0 rounded-[10px] border bg-card px-3 py-2.5"
+              className="w-full rounded-[10px] border bg-card px-3 py-2.5 sm:w-[196px] sm:shrink-0"
               data-testid="acceptance-page-progress"
             >
               <div className="flex items-baseline gap-1">
                 <span className="text-xl font-bold leading-none">{marked}</span>
                 <span className="text-xs text-muted-foreground">/ {total}</span>
               </div>
-              <div className="mb-2 mt-1 text-[11px] text-muted-foreground">{caption}</div>
+              <div className="mb-2 mt-1 text-[0.6875rem] text-muted-foreground">{caption}</div>
               <div className="flex h-1.5 overflow-hidden rounded-full bg-muted">
-                <div className="h-full bg-emerald-500" style={{ width: `${segments.accept}%` }} />
-                <div className="h-full bg-sky-500" style={{ width: `${segments.revert}%` }} />
+                <div className="h-full bg-success" style={{ width: `${segments.accept}%` }} />
+                <div className="h-full bg-info" style={{ width: `${segments.revert}%` }} />
               </div>
             </div>
           )}

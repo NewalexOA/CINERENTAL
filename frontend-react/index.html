@@ -3,7 +3,34 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/vite.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      (() => {
+        try {
+          const stored = localStorage.getItem('cinerental-theme');
+          const preference = stored === 'light' || stored === 'dark' ? stored : 'system';
+          const systemDark =
+            window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          const resolved = preference === 'system' ? (systemDark ? 'dark' : 'light') : preference;
+          const root = document.documentElement;
+
+          root.classList.add(resolved);
+          root.dataset.theme = resolved;
+          root.style.colorScheme = resolved;
+          root.dataset.density =
+            localStorage.getItem('cinerental-density') === 'compact' ? 'compact' : 'comfortable';
+
+          if (preference !== 'system') {
+            document
+              .querySelector('meta[name="color-scheme"]')
+              .setAttribute('content', preference);
+          }
+        } catch {
+          // Storage can be blocked; the page still follows the OS preference.
+        }
+      })();
+    </script>
     <title>ACT Rental</title>
   </head>
   <body>

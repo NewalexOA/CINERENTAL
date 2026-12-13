@@ -33,6 +33,7 @@ import {
   AlertDialogTrigger,
 } from '../../../components/ui/alert-dialog';
 import { Badge } from '../../../components/ui/badge';
+import { StatusBadge } from '../../../design-system/components/StatusBadge';
 import { Button } from '../../../components/ui/button';
 import { Calendar } from '../../../components/ui/calendar';
 import {
@@ -647,9 +648,9 @@ function AcceptanceScanResult({
         <span
           className={cn(
             'flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-lg',
-            tone === 'ok' && 'bg-emerald-100 text-emerald-700',
-            tone === 'dup' && 'bg-neutral-100 text-neutral-600',
-            tone === 'warn' && 'bg-amber-100 text-amber-800',
+            tone === 'ok' && 'bg-success-subtle text-success-subtle-foreground',
+            tone === 'dup' && 'bg-muted text-muted-foreground',
+            tone === 'warn' && 'bg-warning-subtle text-warning-subtle-foreground',
           )}
           aria-hidden="true"
         >
@@ -658,19 +659,19 @@ function AcceptanceScanResult({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2 text-sm font-semibold leading-tight">
             <span data-testid="acceptance-scan-result-title">{title}</span>
-            <Badge variant={badge.variant} className="text-[10px]">
+            <Badge variant={badge.variant} className="text-[0.625rem]">
               {badge.label}
             </Badge>
           </div>
           {metaParts.length > 0 && (
-            <div className="mt-0.5 text-[11px] text-muted-foreground">
-              <span className="font-mono text-neutral-600">{metaParts[0]}</span>
+            <div className="mt-0.5 text-[0.6875rem] text-muted-foreground">
+              <span className="font-mono text-muted-foreground">{metaParts[0]}</span>
               {metaParts.slice(1).map((part) => (
                 <span key={part}>{` · ${part}`}</span>
               ))}
             </div>
           )}
-          <p className="mt-1.5 text-xs leading-snug text-neutral-700" data-testid="acceptance-scan-note">
+          <p className="mt-1.5 text-xs leading-snug text-foreground/80" data-testid="acceptance-scan-note">
             {note}
           </p>
         </div>
@@ -679,7 +680,7 @@ function AcceptanceScanResult({
             <Button
               variant="outline"
               size="sm"
-              className="h-6 text-[11.5px]"
+              className="h-6 text-[0.71875rem]"
               aria-label={isCollapsed ? 'Развернуть состав' : 'Свернуть состав'}
               onClick={onToggleCollapse}
             >
@@ -703,16 +704,16 @@ function AcceptanceScanResult({
       </div>
 
       {description && !isCollapsed && (
-        <div className="bg-neutral-50/70 px-3.5 py-3">
-          <div className="mb-2 flex flex-wrap items-center gap-2 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+        <div className="bg-muted/40 px-3.5 py-3">
+          <div className="mb-2 flex flex-wrap items-center gap-2 text-[0.65625rem] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
             <span>Состав комплекта</span>
-            <span className="font-normal normal-case tracking-normal text-neutral-400">
+            <span className="font-normal normal-case tracking-normal text-muted-foreground">
               {`· ${lines} ${linesWord(lines)} · ${chars} ${charsWord(chars)} · показан целиком`}
             </span>
           </div>
           <p
             data-testid="acceptance-preview-description"
-            className="whitespace-pre-wrap rounded-lg border bg-card px-3 py-2.5 text-xs leading-normal text-neutral-700"
+            className="whitespace-pre-wrap rounded-lg border bg-card px-3 py-2.5 text-xs leading-normal text-foreground/80"
           >
             {description}
           </p>
@@ -894,7 +895,7 @@ function AcceptanceSummaryCard({
 
   return (
     <div className="rounded-[10px] border bg-card" data-testid="acceptance-summary">
-      <div className="border-b px-3.5 py-2.5 text-xs font-semibold text-neutral-700">
+      <div className="border-b px-3.5 py-2.5 text-xs font-semibold text-foreground/80">
         Итог сессии
       </div>
       <div className="flex flex-col gap-3 p-3.5">
@@ -905,7 +906,7 @@ function AcceptanceSummaryCard({
           >
             {marked}
           </span>
-          <span className="pb-0.5 text-[11.5px] leading-tight text-muted-foreground">
+          <span className="pb-0.5 text-[0.71875rem] leading-tight text-muted-foreground">
             из {total} {positionsGenitive(total)}
             <br />
             {caption}
@@ -917,44 +918,44 @@ function AcceptanceSummaryCard({
           data-testid="acceptance-progress"
         >
           <div
-            className="h-full bg-emerald-500"
+            className="h-full bg-success"
             style={{ width: `${segments.accept}%` }}
             data-testid="acceptance-progress-bar-accept"
           />
           <div
-            className="h-full bg-sky-500"
+            className="h-full bg-info"
             style={{ width: `${segments.revert}%` }}
             data-testid="acceptance-progress-bar-revert"
           />
         </div>
 
-        <ul className="flex flex-col gap-1.5 text-xs text-neutral-600">
+        <ul className="flex flex-col gap-1.5 text-xs text-muted-foreground">
           <li className="flex items-center gap-2" data-testid="acceptance-accepted-count">
-            <span className="h-[7px] w-[7px] rounded-full bg-emerald-500" aria-hidden="true" />
+            <span className="h-[7px] w-[7px] rounded-full bg-success" aria-hidden="true" />
             К приёмке
-            <b className="ml-auto font-semibold text-neutral-900">{acceptedCount}</b>
+            <b className="ml-auto font-semibold text-foreground">{acceptedCount}</b>
           </li>
           <li className="flex items-center gap-2" data-testid="acceptance-reverted-count">
-            <span className="h-[7px] w-[7px] rounded-full bg-sky-500" aria-hidden="true" />
+            <span className="h-[7px] w-[7px] rounded-full bg-info" aria-hidden="true" />
             К откату приёмки
-            <b className="ml-auto font-semibold text-neutral-900">{revertedCount}</b>
+            <b className="ml-auto font-semibold text-foreground">{revertedCount}</b>
           </li>
           <li className="flex items-center gap-2" data-testid="acceptance-unchanged-count">
-            <span className="h-[7px] w-[7px] rounded-full bg-neutral-300" aria-hidden="true" />
+            <span className="h-[7px] w-[7px] rounded-full bg-border" aria-hidden="true" />
             Без изменений
-            <b className="ml-auto font-semibold text-neutral-900">{unchanged}</b>
+            <b className="ml-auto font-semibold text-foreground">{unchanged}</b>
           </li>
         </ul>
 
         <p
-          className="rounded-lg border bg-muted/30 px-2.5 py-2 text-[11.5px] leading-snug text-neutral-700"
+          className="rounded-lg border bg-muted/30 px-2.5 py-2 text-[0.71875rem] leading-snug text-foreground/80"
           data-testid="acceptance-outcome"
         >
           {forecast}
         </p>
 
         <Button
-          className="h-10 w-full text-[13px]"
+          className="h-10 w-full text-[0.8125rem]"
           data-testid="acceptance-submit"
           disabled={!canSubmit}
           onClick={onSubmit}
@@ -995,27 +996,27 @@ function AcceptanceDraftCard({
         <div className="flex flex-col gap-1.5">
           {draftSaveFailed ? (
             <div
-              className="flex items-center gap-1.5 text-xs text-neutral-600"
+              className="flex items-center gap-1.5 text-xs text-muted-foreground"
               data-testid="acceptance-draft-indicator"
             >
               <CircleAlert
-                className="h-3.5 w-3.5 shrink-0 text-amber-600"
+                className="h-3.5 w-3.5 shrink-0 text-warning"
                 aria-hidden="true"
               />
               Черновик не сохранён — отметки останутся только в этой вкладке
             </div>
           ) : (
             <div
-              className="flex items-center gap-1.5 text-xs text-neutral-600"
+              className="flex items-center gap-1.5 text-xs text-muted-foreground"
               data-testid="acceptance-draft-indicator"
             >
-              <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600" aria-hidden="true" />
+              <Check className="h-3.5 w-3.5 shrink-0 text-success" aria-hidden="true" />
               {draftSavedAt
                 ? `Черновик сохранён в ${format(parseISO(draftSavedAt), 'HH:mm')}`
                 : 'Черновик не сохранён в браузере'}
             </div>
           )}
-          <p className="text-[10.5px] leading-snug text-muted-foreground">
+          <p className="text-[0.65625rem] leading-snug text-muted-foreground">
             {draftSaveFailed
               ? `${markCount} ${marksWord(markCount)} ${markVerb} только в текущей вкладке — после перезагрузки они пропадут.`
               : `${markCount} ${marksWord(markCount)} ${markVerb} в этом браузере 24 часа. Кнопка «Сбросить отметки» удалит его, дата останется.`}
@@ -1023,8 +1024,8 @@ function AcceptanceDraftCard({
         </div>
       ) : (
         <div className="flex flex-col gap-1.5">
-          <div className="text-xs text-neutral-600">Черновика нет</div>
-          <p className="text-[10.5px] leading-snug text-muted-foreground">
+          <div className="text-xs text-muted-foreground">Черновика нет</div>
+          <p className="text-[0.65625rem] leading-snug text-muted-foreground">
             Черновик появится после первой отметки и проживёт 24 часа.
           </p>
         </div>
@@ -1074,14 +1075,14 @@ function AcceptanceActionBar({
       data-testid="acceptance-action-bar"
       className="sticky bottom-0 z-20 flex shrink-0 flex-wrap items-center gap-3 border-t bg-card px-3 py-2"
     >
-      <div className="flex items-center gap-3 whitespace-nowrap text-[11px] text-muted-foreground">
+      <div className="flex items-center gap-3 whitespace-nowrap text-[0.6875rem] text-muted-foreground">
         <span>
-          К приёмке <b className="text-[13px] text-foreground">{acceptedCount}</b>
+          К приёмке <b className="text-[0.8125rem] text-foreground">{acceptedCount}</b>
         </span>
         <span>
-          К откату <b className="text-[13px] text-foreground">{revertedCount}</b>
+          К откату <b className="text-[0.8125rem] text-foreground">{revertedCount}</b>
         </span>
-        <span className="text-neutral-400">из {total}</span>
+        <span className="text-muted-foreground">из {total}</span>
       </div>
 
       <AcceptanceDateChip
@@ -1103,7 +1104,7 @@ function AcceptanceActionBar({
           triggerLabel="Сбросить"
         />
         <Button
-          className="h-9 px-4 text-[13px]"
+          className="h-9 px-4 text-[0.8125rem]"
           data-testid="acceptance-submit"
           disabled={!canSubmit}
           onClick={onSubmit}
@@ -1183,9 +1184,9 @@ function AcceptanceRow({
 
   const stripeClass =
     mark === 'accept'
-      ? 'shadow-[inset_3px_0_0_#10b981]'
+      ? 'shadow-[inset_3px_0_0_hsl(var(--success))]'
       : mark === 'revert'
-        ? 'shadow-[inset_3px_0_0_#0ea5e9]'
+        ? 'shadow-[inset_3px_0_0_hsl(var(--info))]'
         : undefined;
 
   return (
@@ -1198,9 +1199,9 @@ function AcceptanceRow({
         // receiver must notice that more than one copy comes back. Session
         // marks use their own hues (green accept, sky revert), so the tints
         // never read as the same thing.
-        isBulk && !mark && 'bg-amber-500/10',
-        mark === 'accept' && 'bg-emerald-50',
-        mark === 'revert' && 'bg-sky-50',
+        isBulk && !mark && 'bg-warning-subtle/40',
+        mark === 'accept' && 'bg-success-subtle/50',
+        mark === 'revert' && 'bg-info-subtle/50',
       )}
     >
       <TableCell className={cn('py-1 font-medium', stripeClass)}>
@@ -1214,14 +1215,14 @@ function AcceptanceRow({
           {isBulk && (
             <Badge
               variant="warning"
-              className="shrink-0 px-1.5 text-[10px]"
+              className="shrink-0 px-1.5 text-[0.625rem]"
               title={`${booking.quantity} шт. — проверьте количество при приёмке`}
             >
               ×{booking.quantity}
             </Badge>
           )}
         </div>
-        <div className="mt-0.5 flex min-w-0 items-center gap-2 text-[10.5px] leading-snug text-muted-foreground">
+        <div className="mt-0.5 flex min-w-0 items-center gap-2 text-[0.65625rem] leading-snug text-muted-foreground">
           <span className="min-w-0 truncate">
             <span className="font-mono">{booking.barcode}</span>
             {booking.serial_number && (
@@ -1246,9 +1247,9 @@ function AcceptanceRow({
         </div>
       </TableCell>
       <TableCell className="py-1">
-        <Badge variant={status.variant} className="whitespace-nowrap text-[10px]">
+        <StatusBadge tone={status.tone} className="text-[0.625rem]">
           {status.label}
-        </Badge>
+        </StatusBadge>
         {mark === 'accept' && acceptedDate && (
           <div className="text-xs">Дата отметки: {format(parseISO(acceptedDate), DATE_FORMAT)}</div>
         )}
@@ -1261,9 +1262,9 @@ function AcceptanceRow({
             className={cn(
               'group h-6 w-full whitespace-nowrap text-xs',
               mark === 'accept' &&
-                'border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 hover:text-emerald-800',
+                'border-success-border bg-success-subtle text-success-subtle-foreground hover:bg-success-subtle/80',
               mark === 'revert' &&
-                'border-sky-300 bg-sky-50 text-sky-700 hover:bg-sky-100 hover:text-sky-800',
+                'border-info-border bg-info-subtle text-info-subtle-foreground hover:bg-info-subtle/80',
             )}
             aria-label={action.ariaLabel}
             aria-pressed={mark !== null}
@@ -1953,10 +1954,10 @@ export function EquipmentAcceptancePanel({
           {staleDraft && (
             <div
               data-testid="acceptance-stale-banner"
-              className="flex shrink-0 flex-col gap-3 rounded-[10px] border border-amber-500/60 bg-amber-500/10 px-3.5 py-2.5 sm:flex-row sm:items-center"
+              className="flex shrink-0 flex-col gap-3 rounded-[10px] border border-warning-border bg-warning-subtle px-3.5 py-2.5 sm:flex-row sm:items-center"
             >
-              <p className="flex-1 text-xs leading-snug text-neutral-700">
-                <b className="font-semibold text-neutral-900">
+              <p className="flex-1 text-xs leading-snug text-warning-subtle-foreground">
+                <b className="font-semibold">
                   {`Черновик от ${format(parseISO(staleDraft.updated_at), DATE_TIME_FORMAT)}:`}
                 </b>
                 {` к приёмке ${staleDraft.accepted_ids.length}, к откату приёмки ${staleDraft.reverted_ids.length}. Хранится в этом браузере 24 часа — сам он уже не применится.`}
@@ -1987,7 +1988,7 @@ export function EquipmentAcceptancePanel({
           {!isWide && (
             <div
               data-testid="acceptance-narrow-outcome"
-              className="shrink-0 rounded-lg border bg-muted/30 px-3 py-2 text-[11px] leading-snug text-neutral-600"
+              className="shrink-0 rounded-lg border bg-muted/30 px-3 py-2 text-[0.6875rem] leading-snug text-muted-foreground"
             >
               {forecast}
             </div>
@@ -1998,7 +1999,7 @@ export function EquipmentAcceptancePanel({
             className={cn('shrink-0 overflow-x-auto rounded-[10px] border bg-card', feedbackClass)}
             data-testid="acceptance-list"
           >
-            <Table className="table-fixed text-xs">
+            <Table className="min-w-[36rem] table-fixed text-xs">
               <colgroup>
                 <col />
                 {/* The status badge is 152 px wide; with the cell's 16 px
@@ -2069,7 +2070,7 @@ export function EquipmentAcceptancePanel({
             />
 
             <div className="rounded-[10px] border bg-card p-3.5" data-testid="acceptance-date-card">
-              <div className="mb-2 text-[11px] font-semibold text-neutral-600">Дата приёмки</div>
+              <div className="mb-2 text-[0.6875rem] font-semibold text-muted-foreground">Дата приёмки</div>
               <AcceptanceDateChip
                 sessionDate={sessionDate}
                 defaultDate={defaultDate}
@@ -2078,7 +2079,7 @@ export function EquipmentAcceptancePanel({
                 onConfirm={handleSessionDateChange}
                 disabled={isSubmitting}
               />
-              <p className="mt-2 text-[10.5px] leading-snug text-muted-foreground">
+              <p className="mt-2 text-[0.65625rem] leading-snug text-muted-foreground">
                 Смена даты применяется к следующим отметкам.
               </p>
             </div>

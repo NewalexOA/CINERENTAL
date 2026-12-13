@@ -420,7 +420,7 @@ describe('EquipmentAcceptancePanel', () => {
     fireEvent.click(markButton);
 
     expect(clearMarkButton(1)).toHaveAttribute('aria-pressed', 'true');
-    expect(row(1)).toHaveClass('bg-emerald-50');
+    expect(row(1)).toHaveClass('bg-success-subtle/50');
     expect(within(row(1)).getByText('Будет принято')).toBeInTheDocument();
     expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*1$/);
 
@@ -532,7 +532,7 @@ describe('EquipmentAcceptancePanel', () => {
     fireEvent.click(revertButton(2));
 
     expect(clearMarkButton(2)).toBeInTheDocument();
-    expect(row(2)).not.toHaveClass('bg-emerald-50');
+    expect(row(2)).not.toHaveClass('bg-success-subtle/50');
     expect(within(row(2)).getByText('На откате')).toBeInTheDocument();
     expect(revertedCountCell()).toHaveTextContent(
       /К откату приёмки\s*1$/
@@ -726,30 +726,30 @@ describe('EquipmentAcceptancePanel', () => {
     fireEvent.change(search, { target: { value: '' } });
 
     expect(clearMarkButton(1)).toBeInTheDocument();
-    expect(row(1)).toHaveClass('bg-emerald-50');
+    expect(row(1)).toHaveClass('bg-success-subtle/50');
   });
 
-  it('highlights a bulk row in amber so the receiver notices several units', async () => {
+  it('highlights a bulk row in the warning tone so the receiver notices several units', async () => {
     const project = makeProject({
       bookings: [makeBooking({ id: 1, quantity: 5, serial_number: undefined })],
     });
     renderPanel(project);
     await openPanel();
 
-    // Spec: rows with quantity > 1 are visually highlighted. Amber belongs to
-    // the quantity; the session marks use green (accept) and sky (revert).
-    expect(row(1)).toHaveClass('bg-amber-500/10');
+    // Spec: rows with quantity > 1 are visually highlighted. Warning tone belongs
+    // to the quantity; the session marks use success (accept) and info (revert).
+    expect(row(1)).toHaveClass('bg-warning-subtle/40');
     expect(within(row(1)).getByText('5 шт.')).toBeInTheDocument();
     // A second, unmissable marker next to the name: the meta line can truncate.
     expect(within(row(1)).getByText('×5')).toBeInTheDocument();
 
     fireEvent.click(acceptButton(1));
 
-    expect(row(1)).toHaveClass('bg-emerald-50');
-    expect(row(1)).not.toHaveClass('bg-amber-500/10');
+    expect(row(1)).toHaveClass('bg-success-subtle/50');
+    expect(row(1)).not.toHaveClass('bg-warning-subtle/40');
   });
 
-  it('tints a bulk row marked for revert in sky, not in the quantity amber', async () => {
+  it('tints a bulk row marked for revert in the info tone, not in the quantity warning', async () => {
     const project = makeProject({
       bookings: [
         makeBooking({
@@ -764,12 +764,12 @@ describe('EquipmentAcceptancePanel', () => {
     renderPanel(project);
     await openPanel();
 
-    expect(row(1)).toHaveClass('bg-amber-500/10');
+    expect(row(1)).toHaveClass('bg-warning-subtle/40');
 
     fireEvent.click(revertButton(1));
 
-    expect(row(1)).toHaveClass('bg-sky-50');
-    expect(row(1)).not.toHaveClass('bg-amber-500/10');
+    expect(row(1)).toHaveClass('bg-info-subtle/50');
+    expect(row(1)).not.toHaveClass('bg-warning-subtle/40');
     expect(within(row(1)).getByText('На откате')).toBeInTheDocument();
   });
 
@@ -896,7 +896,7 @@ describe('EquipmentAcceptancePanel', () => {
 
       scan('bc-1');
 
-      expect(row(1)).toHaveClass('bg-emerald-50');
+      expect(row(1)).toHaveClass('bg-success-subtle/50');
       expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*1$/);
       expect(searchInput()).toHaveValue('');
       // The full list stays visible after a hit.
@@ -1133,7 +1133,7 @@ describe('EquipmentAcceptancePanel', () => {
         expect(toast.error).toHaveBeenLastCalledWith('Эту бронь нельзя принять');
         expect(feedbackMock.triggerFeedback).toHaveBeenLastCalledWith('not_found');
         expect(screen.getByTestId('acceptance-preview-project')).toBeInTheDocument();
-        expect(row(bookingId)).not.toHaveClass('bg-emerald-50');
+        expect(row(bookingId)).not.toHaveClass('bg-success-subtle/50');
         // The panel names the whole outcome, not only the toast.
         const result = screen.getByTestId('acceptance-scan-result');
         expect(within(result).getByText('Нельзя принять')).toBeInTheDocument();
@@ -1171,7 +1171,7 @@ describe('EquipmentAcceptancePanel', () => {
       expect(scannerMock.state.onScan).not.toBeNull();
       await globalScan('BC-2');
 
-      expect(row(2)).toHaveClass('bg-emerald-50');
+      expect(row(2)).toHaveClass('bg-success-subtle/50');
       expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*1$/);
       expect(searchInput()).toHaveValue('');
       expect(screen.getByTestId('acceptance-preview-project')).toHaveTextContent('Штатив');
@@ -1311,8 +1311,8 @@ describe('EquipmentAcceptancePanel', () => {
       expect(toast.error).toHaveBeenCalledWith('Найдено несколько позиций с этим штрих-кодом');
       expect(feedbackMock.triggerFeedback).toHaveBeenLastCalledWith('not_found');
       expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*0$/);
-      expect(row(1)).not.toHaveClass('bg-emerald-50');
-      expect(row(2)).not.toHaveClass('bg-emerald-50');
+      expect(row(1)).not.toHaveClass('bg-success-subtle/50');
+      expect(row(2)).not.toHaveClass('bg-success-subtle/50');
       // The preview still names the first match so the manager sees the conflict.
       expect(screen.getByTestId('acceptance-preview-project')).toHaveTextContent('Камера A');
       const result = screen.getByTestId('acceptance-scan-result');
@@ -1601,7 +1601,7 @@ describe('EquipmentAcceptancePanel', () => {
       expect(revertedCountCell()).toHaveTextContent(
         /К откату приёмки\s*0$/
       );
-      expect(row(1)).not.toHaveClass('bg-emerald-50');
+      expect(row(1)).not.toHaveClass('bg-success-subtle/50');
       expect(within(row(1)).queryByRole('button')).not.toBeInTheDocument();
       expect(within(row(2)).queryByRole('button')).not.toBeInTheDocument();
     });

@@ -71,37 +71,37 @@ describe('getPositionStatus', () => {
   it('reports an accepted position with its date', () => {
     expect(
       getPositionStatus(ProjectStatus.ACTIVE, BookingStatus.COMPLETED, RETURNED_AT),
-    ).toEqual({ label: 'Возвращено, 17.05.2026', variant: 'success' });
+    ).toEqual({ label: 'Возвращено, 17.05.2026', tone: 'success' });
   });
 
   it('lets a filled date win over a cancelled project', () => {
     expect(
       getPositionStatus(ProjectStatus.CANCELLED, BookingStatus.COMPLETED, RETURNED_AT),
-    ).toEqual({ label: 'Возвращено, 17.05.2026', variant: 'success' });
+    ).toEqual({ label: 'Возвращено, 17.05.2026', tone: 'success' });
   });
 
   it('reports a cancelled project without a date as cancelled', () => {
     expect(
       getPositionStatus(ProjectStatus.CANCELLED, BookingStatus.ACTIVE, null),
-    ).toEqual({ label: 'Отменено', variant: 'destructive' });
+    ).toEqual({ label: 'Отменено', tone: 'danger' });
   });
 
   it('reports a cancelled booking in an active project as cancelled', () => {
     expect(
       getPositionStatus(ProjectStatus.ACTIVE, BookingStatus.CANCELLED, null),
-    ).toEqual({ label: 'Отменено', variant: 'destructive' });
+    ).toEqual({ label: 'Отменено', tone: 'danger' });
   });
 
   it('reports a completed booking without a date as finished', () => {
     expect(
       getPositionStatus(ProjectStatus.ACTIVE, BookingStatus.COMPLETED, null),
-    ).toEqual({ label: 'Завершено', variant: 'outline' });
+    ).toEqual({ label: 'Завершено', tone: 'neutral' });
   });
 
   it('reports an active booking without a date as rented', () => {
     expect(
       getPositionStatus(ProjectStatus.ACTIVE, BookingStatus.ACTIVE, null),
-    ).toEqual({ label: 'В аренде', variant: 'secondary' });
+    ).toEqual({ label: 'В аренде', tone: 'info' });
   });
 
   it('reports a completed project whose booking is still active as rented', () => {
@@ -109,30 +109,30 @@ describe('getPositionStatus', () => {
     // the equipment was not accepted back, so it is still out on rent.
     expect(
       getPositionStatus(ProjectStatus.COMPLETED, BookingStatus.ACTIVE, null),
-    ).toEqual({ label: 'В аренде', variant: 'secondary' });
+    ).toEqual({ label: 'В аренде', tone: 'info' });
   });
 
   it('reports a draft project position as rented', () => {
     expect(
       getPositionStatus(ProjectStatus.DRAFT, BookingStatus.PENDING, undefined),
-    ).toEqual({ label: 'В аренде', variant: 'secondary' });
+    ).toEqual({ label: 'В аренде', tone: 'info' });
   });
 
   it('treats an empty date string as absent', () => {
     expect(
       getPositionStatus(ProjectStatus.ACTIVE, BookingStatus.ACTIVE, ''),
-    ).toEqual({ label: 'В аренде', variant: 'secondary' });
+    ).toEqual({ label: 'В аренде', tone: 'info' });
   });
 
   it('falls back to rented for an unknown status string', () => {
     expect(
       getPositionStatus(ProjectStatus.ACTIVE, 'SOMETHING_NEW', null),
-    ).toEqual({ label: 'В аренде', variant: 'secondary' });
+    ).toEqual({ label: 'В аренде', tone: 'info' });
   });
 
   it('still marks a position returned when the date is unparseable', () => {
     expect(
       getPositionStatus(ProjectStatus.ACTIVE, BookingStatus.COMPLETED, 'bad-date'),
-    ).toEqual({ label: 'Возвращено', variant: 'success' });
+    ).toEqual({ label: 'Возвращено', tone: 'success' });
   });
 });
