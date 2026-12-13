@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { toast } from 'sonner';
 
@@ -29,7 +30,7 @@ function makeEquipment(id: number, name: string): Equipment {
   return {
     id,
     name,
-    description: '',
+    description: `Состав оборудования ${id}`,
     category_id: 1,
     category_name: 'Кабели',
     status: EquipmentStatus.AVAILABLE,
@@ -70,7 +71,9 @@ function renderPanel(project = makeProject()) {
 
   const utils = render(
     <QueryClientProvider client={queryClient}>
-      <AddEquipmentPanel project={project} onDone={onDone} />
+      <MemoryRouter>
+        <AddEquipmentPanel project={project} onDone={onDone} />
+      </MemoryRouter>
     </QueryClientProvider>,
   );
 
@@ -205,6 +208,8 @@ describe('AddEquipmentPanel — partial success', () => {
 
     const cart = screen.getByTestId('add-equipment-cart');
     expect(within(cart).getByTestId('cart-item-1')).toBeInTheDocument();
+    expect(within(cart).getByTestId('cart-item-1')).toHaveTextContent('00000000001');
+    expect(within(cart).getByTestId('cart-item-1')).toHaveTextContent('Кабели');
     expect(within(cart).getByTestId('cart-item-2')).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId('add-to-project'));
@@ -214,7 +219,8 @@ describe('AddEquipmentPanel — partial success', () => {
     // The successful position leaves the cart; the failed one stays with its reason.
     expect(within(cart).queryByTestId('cart-item-1')).not.toBeInTheDocument();
     const failed = within(cart).getByTestId('cart-item-2');
-    expect(failed).toHaveTextContent('Конфликт с проектом «Триггер»');
+    expect(failed).toBeInTheDocument();
+    expect(cart).toHaveTextContent('Конфликт с проектом «Триггер»');
     expect(screen.getByTestId('add-to-project')).toHaveTextContent('Повторить для 1 позиции');
     expect(screen.getByTestId('add-equipment-result-banner')).toHaveTextContent('Добавлено 1 из 2');
     expect(toast.warning).not.toHaveBeenCalled();
@@ -244,14 +250,15 @@ describe('AddEquipmentPanel — shared scan bar', () => {
 
     const input = await screen.findByTestId('scan-input');
     expect(input).toHaveAccessibleDescription(
-      'Скан и ручной ввод штрихкода добавляют позицию в корзину. Каталог ниже ищет по названию.',
+      'Скан и ручной ввод штрихкода добавляют позицию в корзину. Каталог ищет по названию, S/N и штрихкоду.',
     );
   });
 
   it('adds a scanned position when the scan form is submitted', async () => {
-    vi.spyOn(equipmentService, 'getByBarcode').mockResolvedValue(
-      makeEquipment(1, 'Камера Sony'),
-    );
+    vi.spyOn(equipmentService, 'getByBarcode').mockResolvedValue({
+      ...makeEquipment(1, 'Камера Sony'),
+      serial_number: 'SN-1',
+    });
     renderPanel();
 
     const input = await screen.findByTestId('scan-input');
@@ -263,6 +270,10 @@ describe('AddEquipmentPanel — shared scan bar', () => {
         within(screen.getByTestId('add-equipment-cart')).getByTestId('cart-item-1'),
       ).toBeInTheDocument(),
     );
+    const cartItem = screen.getByTestId('cart-item-1');
+    expect(cartItem).toHaveTextContent('00000000001');
+    expect(cartItem).toHaveTextContent('S/N SN-1');
+    expect(cartItem).toHaveTextContent('Кабели');
     expect(toast.success).toHaveBeenCalledWith('Добавлено в корзину: Камера Sony', {
       duration: 2000,
     });
@@ -314,5 +325,63 @@ describe('AddEquipmentPanel — shared scan bar', () => {
     expect(grid).toHaveClass('xl:grid-cols-[minmax(0,56fr)_minmax(0,44fr)]');
     expect(grid.className).not.toContain('min-[1440px]');
     expect(grid).not.toHaveClass('min-[1440px]:grid-cols-[minmax(0,1fr)_488px]');
+  });
+});
+
+describe('AddEquipmentPanel — catalogue preview', () => {
+  it('previews a catalogue row with its full composition without adding it', async () => {
+    renderPanel();
+
+    fireEvent.click(await screen.findByTestId('equipment-picker-row-1'));
+
+    const strip = screen.getByTestId('scan-result-strip');
+    expect(strip).toHaveTextContent('Камера Sony');
+    expect(strip).not.toHaveTextContent('Позиция из каталога');
+    expect(within(strip).getByRole('link', { name: 'Камера Sony' })).toHaveAttribute(
+      'href',
+      '/equipment/1',
+    );
+    expect(await screen.findByTestId('scan-result-description')).toHaveTextContent(
+      'Состав оборудования 1',
+    );
+    expect(screen.queryByTestId('cart-item-1')).not.toBeInTheDocument();
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('adds the previewed equipment from the card action', async () => {
+    renderPanel();
+
+    fireEvent.click(await screen.findByTestId('equipment-picker-row-1'));
+    fireEvent.click(await screen.findByTestId('scan-result-add'));
+
+    expect(screen.getByTestId('cart-item-1')).toBeInTheDocument();
+    expect(toast.success).toHaveBeenCalledWith('Добавлено в корзину: Камера Sony', {
+      duration: 2000,
+    });
+    // Once staged, the card offers the cart shortcut instead of a second add.
+    expect(screen.queryByTestId('scan-result-add')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Показать в корзине' })).toBeInTheDocument();
+  });
+
+  it('opens the preview with Enter on a focused row', async () => {
+    renderPanel();
+
+    fireEvent.keyDown(await screen.findByTestId('equipment-picker-row-2'), { key: 'Enter' });
+
+    const strip = screen.getByTestId('scan-result-strip');
+    expect(strip).toHaveTextContent('Кабель BNC');
+    expect(strip).not.toHaveTextContent('Позиция из каталога');
+  });
+
+  it('keeps the «+» button as the cart action and does not open a preview from it', async () => {
+    renderPanel();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Добавить в корзину: Камера Sony' }));
+
+    expect(screen.queryByTestId('scan-result-strip')).not.toBeInTheDocument();
+    expect(screen.getByTestId('cart-item-1')).toBeInTheDocument();
+    expect(toast.success).toHaveBeenCalledWith('Добавлено в корзину: Камера Sony', {
+      duration: 2000,
+    });
   });
 });

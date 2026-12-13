@@ -1,6 +1,7 @@
 import { ChangeEvent, KeyboardEvent, RefObject } from 'react';
 import { Barcode, X } from 'lucide-react';
 
+import { Hint } from '../../../components/ui/hint';
 import { Input } from '../../../components/ui/input';
 
 interface ProjectScanBarProps {
@@ -13,7 +14,7 @@ interface ProjectScanBarProps {
   onSubmit?: () => void;
   placeholder: string;
   ariaLabel: string;
-  /** One line under the bar explaining what scanning and typing do. */
+  /** Explains what scanning and typing do; shown on hover, not as page text. */
   hint: string;
   hintId: string;
   inputRef?: RefObject<HTMLInputElement>;
@@ -65,7 +66,6 @@ export function ProjectScanBar({
           aria-describedby={hintId}
           className="h-9 min-w-0 flex-1 border-0 bg-transparent px-0 text-sm shadow-none focus-visible:ring-0 focus-visible:ring-offset-0"
           placeholder={placeholder}
-          title={placeholder}
           disabled={disabled}
           autoComplete="off"
           autoCapitalize="none"
@@ -88,10 +88,18 @@ export function ProjectScanBar({
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         )}
+        <Hint
+          label="Как работает сканирование и поиск"
+          side="bottom"
+          align="end"
+          className="h-6 w-6"
+        >
+          {hint}
+        </Hint>
       </form>
-      <p id={hintId} className="mt-1 px-0.5 text-[0.6875rem] text-muted-foreground">
+      <span id={hintId} className="sr-only">
         {hint}
-      </p>
+      </span>
     </div>
   );
 }

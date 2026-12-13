@@ -123,13 +123,18 @@ describe('ProjectAddEquipmentPage', () => {
     expect(await screen.findByText('project page')).toBeInTheDocument();
   });
 
-  it('names the destination project inside the cart', async () => {
+  it('keeps the destination context in the page header, not the cart', async () => {
     renderPage(makeProject());
 
     const cart = await screen.findByTestId('add-equipment-cart');
-    expect(cart).toHaveTextContent('В проект «Шахты»');
-    expect(cart).toHaveTextContent('12.02.2026 – 31.05.2026');
-    expect(cart).toHaveTextContent('уже 3 позиции');
-    expect(cart).toHaveTextContent('Черных Максим');
+    const meta = screen.getByTestId('add-equipment-page-meta');
+    expect(meta).toHaveTextContent('Шахты');
+    expect(meta).toHaveTextContent('12.02.2026 – 31.05.2026');
+    expect(meta).toHaveTextContent(/В проекте:\s*3 позиции/);
+    expect(meta).toHaveTextContent('Черных Максим');
+
+    // The cart repeats nothing the header already says.
+    expect(cart).not.toHaveTextContent('В проект «Шахты»');
+    expect(cart).not.toHaveTextContent('Черных Максим');
   });
 });

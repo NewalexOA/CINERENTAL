@@ -11,6 +11,7 @@ import {
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { format, parseISO, startOfDay } from 'date-fns';
 import { ru } from 'date-fns/locale';
+import { Link } from 'react-router-dom';
 import {
   CalendarDays,
   Check,
@@ -36,11 +37,18 @@ import { Badge } from '../../../components/ui/badge';
 import { StatusBadge } from '../../../design-system/components/StatusBadge';
 import { Button } from '../../../components/ui/button';
 import { Calendar } from '../../../components/ui/calendar';
+import { Hint } from '../../../components/ui/hint';
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from '../../../components/ui/popover';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '../../../components/ui/tooltip';
 import {
   Table,
   TableBody,
@@ -55,7 +63,7 @@ import {
   DATE_FORMAT,
   DATE_TIME_FORMAT,
 } from '../../../lib/date-formats';
-import { cn } from '../../../lib/utils';
+import { cn, isInteractiveTarget } from '../../../lib/utils';
 import { Booking, BookingStatus } from '../../../services/bookings';
 import { projectsService } from '../../../services/projects';
 import { Equipment } from '../../../types/equipment';
@@ -98,8 +106,6 @@ interface EquipmentAcceptancePanelProps {
   onDone?: () => void;
   /** Called when the project becomes inapplicable — the page navigates back. */
   onCancel?: () => void;
-  /** Live session counters for the page header progress block. */
-  onProgressChange?: (progress: { accepted: number; reverted: number }) => void;
 }
 
 const UNAVAILABLE_ROW_TITLE = 'Эту бронь нельзя принять в этом статусе';
@@ -353,8 +359,6 @@ const positionsWord = (n: number) => pluralize(n, 'позиция', 'позиц�
 /** Genitive after «из»: из 1 позиции, из 21 позиции, из 14 позиций. */
 const positionsGenitive = (n: number) => (isSingularCount(n) ? 'позиции' : 'позиций');
 const marksWord = (n: number) => pluralize(n, 'отметка', 'отметки', 'отметок');
-const linesWord = (n: number) => pluralize(n, 'строка', 'строки', 'строк');
-const charsWord = (n: number) => pluralize(n, 'символ', 'символа', 'символов');
 
 /** Copy of the session result: what exactly «Подтвердить» changes. */
 function buildForecast(
@@ -463,7 +467,7 @@ function AcceptanceScanBar({
       onChange={onChange}
       onKeyDown={onKeyDown}
       onClear={onClear}
-      placeholder="Сканируйте штрих-код или ищите по названию, S/N, категории"
+      placeholder="Скан или поиск: название, S/N, категория"
       ariaLabel="Сканирование и поиск позиций: Enter отмечает найденную позицию"
       hint="Скан сразу отмечает позицию к приёмке. Ручной ввод фильтрует список и ничего не меняет."
       hintId="acceptance-scan-hint"
@@ -478,9 +482,10 @@ interface AcceptanceScanResultProps {
   accepted: boolean;
   reverted: boolean;
   sessionDate: Date | null;
+  projectStatus: ProjectStatus;
   description?: string | null;
-  isCollapsed: boolean;
-  onToggleCollapse: () => void;
+  disabled: boolean;
+  onToggle: () => void;
   onClose: () => void;
 }
 
@@ -511,9 +516,10 @@ function AcceptanceScanResult({
   accepted,
   reverted,
   sessionDate,
+  projectStatus,
   description,
-  isCollapsed,
-  onToggleCollapse,
+  disabled,
+  onToggle,
   onClose,
 }: AcceptanceScanResultProps) {
   const sessionDateLabel = sessionDate ? format(sessionDate, DATE_FORMAT) : null;
@@ -599,7 +605,15 @@ function AcceptanceScanResult({
           variant: 'secondary' as const,
         };
       case 'idle':
-        return { label: 'В аренде', variant: 'secondary' as const };
+        // Same source as the row badge, so the preview cannot contradict the
+        // list (COMPLETED bookings read «Завершено», not «В аренде»).
+        return {
+          label: booking
+            ? getPositionStatus(projectStatus, booking.booking_status, booking.actual_return_date)
+                .label
+            : 'В аренде',
+          variant: 'secondary' as const,
+        };
       case 'revert-cancel':
         return { label: 'Откат отменён', variant: 'warning' as const };
       case 'unavailable':
@@ -613,31 +627,51 @@ function AcceptanceScanResult({
     }
   })();
 
-  const note = (() => {
-    switch (outcome) {
-      case 'accepted-session':
-        return `Отмечено к приёмке. После «Подтвердить» позиция получит дату возврата ${sessionDateLabel ?? '—'}.`;
-      case 'reverted':
-        return `Отмечено к откату. После «Подтвердить» у позиции будет снята дата возврата ${acceptedDateLabel ?? '—'}.`;
-      case 'accepted-db':
-        return `Позиция уже принята ${acceptedDateLabel ?? '—'}. Повторный скан ничего не меняет — состав показан для сверки.`;
-      case 'idle':
-        return 'Позиция не отмечена — после «Подтвердить» она останется в аренде.';
-      case 'revert-cancel':
-        return `Откат отменён. Позиция останется принятой ${acceptedDateLabel ?? '—'}.`;
-      case 'unavailable':
-        return 'Эту бронь нельзя принять в этом статусе. Отметка не поставлена.';
-      case 'ambiguous':
-        return 'Найдено несколько позиций с этим штрих-кодом. Отметка не поставлена — выберите позицию в списке.';
-      case 'foreign':
-        return 'Оборудование есть в системе, но не забронировано в этом проекте. Отметка не поставлена.';
-      case 'missing':
-        return 'Такого оборудования нет в системе. Отметка не поставлена.';
-    }
-  })();
+  // Only the outcomes that need the user's next step keep a visible line.
+  const note =
+    outcome === 'ambiguous'
+      ? 'Выберите позицию в списке.'
+      : outcome === 'foreign'
+        ? 'Оборудование есть в системе, но не забронировано в этом проекте.'
+        : null;
+  // «Why» and «what happens after Submit» live on hover, not as page text.
+  const badgeTip =
+    outcome === 'accepted-session'
+      ? `После «Подтвердить» позиция получит дату возврата ${sessionDateLabel ?? '—'}.`
+      : outcome === 'reverted'
+        ? `После «Подтвердить» у позиции будет снята дата возврата ${acceptedDateLabel ?? '—'}.`
+        : outcome === 'unavailable'
+          ? 'Эту бронь нельзя принять в этом статусе. Отметка не поставлена.'
+          : null;
+  const returnDateLabel = outcome === 'accepted-session' ? sessionDateLabel : null;
 
-  const lines = description ? description.split('\n').length : 0;
-  const chars = description ? description.length : 0;
+  const equipmentName = booking?.equipment_name || (booking ? `Позиция #${booking.equipment_id}` : '');
+  const equipmentId = preview.kind === 'foreign' ? preview.equipment.id : booking?.equipment_id;
+  // The card carries the same action as the row: accept, undo the session mark,
+  // or revert an already accepted position. Unavailable and ambiguous results
+  // offer no action, exactly as their rows do.
+  const isAcceptable = Boolean(
+    booking && ACCEPTABLE_SCAN_STATUSES.includes(booking.booking_status),
+  );
+  const cardMark: 'accept' | 'revert' | null = booking
+    ? booking.actual_return_date
+      ? reverted
+        ? 'revert'
+        : null
+      : accepted
+        ? 'accept'
+        : null
+    : null;
+  const action =
+    booking && isAcceptable && outcome !== 'unavailable' && outcome !== 'ambiguous'
+      ? cardMark === 'accept'
+        ? { label: 'Отменить', aria: `Отменить отметку о приёмке: ${equipmentName}` }
+        : cardMark === 'revert'
+          ? { label: 'Отменить', aria: `Отменить отметку об откате: ${equipmentName}` }
+          : booking.actual_return_date
+            ? { label: 'Откатить', aria: `Откатить: ${equipmentName}` }
+            : { label: 'Принять', aria: `Принять: ${equipmentName}` }
+      : null;
 
   return (
     <div
@@ -658,10 +692,49 @@ function AcceptanceScanResult({
         </span>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2 text-sm font-semibold leading-tight">
-            <span data-testid="acceptance-scan-result-title">{title}</span>
-            <Badge variant={badge.variant} className="text-[0.625rem]">
-              {badge.label}
-            </Badge>
+            <span data-testid="acceptance-scan-result-title">
+              {equipmentId ? (
+                <Link
+                  to={`/equipment/${equipmentId}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="rounded-sm underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {title}
+                </Link>
+              ) : (
+                title
+              )}
+            </span>
+            {badgeTip ? (
+              <TooltipProvider delayDuration={200}>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span
+                      tabIndex={0}
+                      className="cursor-help rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <Badge
+                        variant={badge.variant}
+                        className="text-[0.625rem]"
+                        data-testid="acceptance-scan-badge"
+                      >
+                        {badge.label}
+                      </Badge>
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent>{badgeTip}</TooltipContent>
+                </Tooltip>
+              </TooltipProvider>
+            ) : (
+              <Badge
+                variant={badge.variant}
+                className="text-[0.625rem]"
+                data-testid="acceptance-scan-badge"
+              >
+                {badge.label}
+              </Badge>
+            )}
           </div>
           {metaParts.length > 0 && (
             <div className="mt-0.5 text-[0.6875rem] text-muted-foreground">
@@ -671,24 +744,36 @@ function AcceptanceScanResult({
               ))}
             </div>
           )}
-          <p className="mt-1.5 text-xs leading-snug text-foreground/80" data-testid="acceptance-scan-note">
-            {note}
-          </p>
+          {returnDateLabel && (
+            <div
+              className="mt-0.5 text-[0.6875rem] text-muted-foreground"
+              data-testid="acceptance-scan-return-date"
+            >
+              Дата возврата:{' '}
+              <span className="font-medium text-foreground">{returnDateLabel}</span>
+            </div>
+          )}
+          {note && (
+            <p
+              className="mt-1.5 text-xs leading-snug text-foreground/80"
+              data-testid="acceptance-scan-note"
+            >
+              {note}
+            </p>
+          )}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
-          {description && (
+          {action && (
             <Button
               variant="outline"
               size="sm"
               className="h-6 text-[0.71875rem]"
-              aria-label={isCollapsed ? 'Развернуть состав' : 'Свернуть состав'}
-              onClick={onToggleCollapse}
+              aria-label={action.aria}
+              disabled={disabled}
+              onClick={onToggle}
+              data-testid="acceptance-preview-action"
             >
-              <ChevronDown
-                className={cn('mr-1 h-3 w-3 transition-transform', isCollapsed && '-rotate-90')}
-                aria-hidden="true"
-              />
-              {isCollapsed ? 'Развернуть' : 'Свернуть'}
+              {action.label}
             </Button>
           )}
           <Button
@@ -703,17 +788,11 @@ function AcceptanceScanResult({
         </div>
       </div>
 
-      {description && !isCollapsed && (
-        <div className="bg-muted/40 px-3.5 py-3">
-          <div className="mb-2 flex flex-wrap items-center gap-2 text-[0.65625rem] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
-            <span>Состав комплекта</span>
-            <span className="font-normal normal-case tracking-normal text-muted-foreground">
-              {`· ${lines} ${linesWord(lines)} · ${chars} ${charsWord(chars)} · показан целиком`}
-            </span>
-          </div>
+      {description && (
+        <div className="border-t bg-muted/40 px-3.5 py-3">
           <p
             data-testid="acceptance-preview-description"
-            className="whitespace-pre-wrap rounded-lg border bg-card px-3 py-2.5 text-xs leading-normal text-foreground/80"
+            className="max-h-48 overflow-auto whitespace-pre-wrap rounded-lg border bg-card px-3 py-2.5 text-xs leading-normal text-foreground/80"
           >
             {description}
           </p>
@@ -947,21 +1026,23 @@ function AcceptanceSummaryCard({
           </li>
         </ul>
 
-        <p
-          className="rounded-lg border bg-muted/30 px-2.5 py-2 text-[0.71875rem] leading-snug text-foreground/80"
-          data-testid="acceptance-outcome"
-        >
-          {forecast}
-        </p>
-
-        <Button
-          className="h-10 w-full text-[0.8125rem]"
-          data-testid="acceptance-submit"
-          disabled={!canSubmit}
-          onClick={onSubmit}
-        >
-          {submitLabel(acceptedCount, revertedCount, isRevertSession, isSubmitting)}
-        </Button>
+        <TooltipProvider delayDuration={200}>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span tabIndex={0} className="inline-flex w-full rounded-md">
+                <Button
+                  className="h-10 w-full text-[0.8125rem] disabled:pointer-events-none"
+                  data-testid="acceptance-submit"
+                  disabled={!canSubmit}
+                  onClick={onSubmit}
+                >
+                  {submitLabel(acceptedCount, revertedCount, isRevertSession, isSubmitting)}
+                </Button>
+              </span>
+            </TooltipTrigger>
+            <TooltipContent side="top">{forecast}</TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
 
         <AcceptanceResetDialog
           acceptedCount={acceptedCount}
@@ -991,19 +1072,28 @@ function AcceptanceDraftCard({
   const markVerb = isSingularCount(markCount) ? 'хранится' : 'хранятся';
 
   return (
-    <div className="rounded-[10px] border bg-card p-3.5" data-testid="acceptance-draft-card">
-      {hasDraft ? (
-        <div className="flex flex-col gap-1.5">
-          {draftSaveFailed ? (
-            <div
-              className="flex items-center gap-1.5 text-xs text-muted-foreground"
-              data-testid="acceptance-draft-indicator"
-            >
-              <CircleAlert
-                className="h-3.5 w-3.5 shrink-0 text-warning"
-                aria-hidden="true"
-              />
-              Черновик не сохранён — отметки останутся только в этой вкладке
+    <div className="rounded-[10px] border bg-card" data-testid="acceptance-draft-card">
+      <div className="border-b px-3.5 py-2.5 text-xs font-semibold text-foreground/80">
+        Черновик
+      </div>
+      <div className="p-3.5">
+        {hasDraft ? (
+          draftSaveFailed ? (
+            <div className="flex flex-col gap-1.5">
+              <div
+                className="flex items-center gap-1.5 text-xs text-muted-foreground"
+                data-testid="acceptance-draft-indicator"
+              >
+                <CircleAlert
+                  className="h-3.5 w-3.5 shrink-0 text-warning"
+                  aria-hidden="true"
+                />
+                Черновик не сохранён — отметки останутся только в этой вкладке
+              </div>
+              <p className="text-[0.65625rem] leading-snug text-muted-foreground">
+                {markCount} {marksWord(markCount)} {markVerb} только в текущей вкладке —
+                после перезагрузки они пропадут.
+              </p>
             </div>
           ) : (
             <div
@@ -1014,22 +1104,16 @@ function AcceptanceDraftCard({
               {draftSavedAt
                 ? `Черновик сохранён в ${format(parseISO(draftSavedAt), 'HH:mm')}`
                 : 'Черновик не сохранён в браузере'}
+              <Hint label="Сколько хранится черновик" className="-my-1">
+                {markCount} {marksWord(markCount)} {markVerb} в этом браузере 24 часа.
+                Кнопка «Сбросить отметки» удалит черновик, но дата приёмки останется.
+              </Hint>
             </div>
-          )}
-          <p className="text-[0.65625rem] leading-snug text-muted-foreground">
-            {draftSaveFailed
-              ? `${markCount} ${marksWord(markCount)} ${markVerb} только в текущей вкладке — после перезагрузки они пропадут.`
-              : `${markCount} ${marksWord(markCount)} ${markVerb} в этом браузере 24 часа. Кнопка «Сбросить отметки» удалит его, дата останется.`}
-          </p>
-        </div>
-      ) : (
-        <div className="flex flex-col gap-1.5">
+          )
+        ) : (
           <div className="text-xs text-muted-foreground">Черновика нет</div>
-          <p className="text-[0.65625rem] leading-snug text-muted-foreground">
-            Черновик появится после первой отметки и проживёт 24 часа.
-          </p>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }
@@ -1042,6 +1126,7 @@ interface AcceptanceActionBarProps {
   defaultDate?: Date;
   isRevertSession: boolean;
   isSubmitting: boolean;
+  forecast: string;
   isDateChipOpen: boolean;
   onDateChipOpenChange: (open: boolean) => void;
   onDateConfirm: (date: Date) => void;
@@ -1061,6 +1146,7 @@ function AcceptanceActionBar({
   defaultDate,
   isRevertSession,
   isSubmitting,
+  forecast,
   isDateChipOpen,
   onDateChipOpenChange,
   onDateConfirm,
@@ -1103,14 +1189,23 @@ function AcceptanceActionBar({
           onReset={onReset}
           triggerLabel="Сбросить"
         />
-        <Button
-          className="h-9 px-4 text-[0.8125rem]"
-          data-testid="acceptance-submit"
-          disabled={!canSubmit}
-          onClick={onSubmit}
-        >
-          {submitLabel(acceptedCount, revertedCount, isRevertSession, isSubmitting)}
-        </Button>
+        <TooltipProvider delayDuration={200}>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span tabIndex={0} className="inline-flex rounded-md">
+                <Button
+                  className="h-9 px-4 text-[0.8125rem] disabled:pointer-events-none"
+                  data-testid="acceptance-submit"
+                  disabled={!canSubmit}
+                  onClick={onSubmit}
+                >
+                  {submitLabel(acceptedCount, revertedCount, isRevertSession, isSubmitting)}
+                </Button>
+              </span>
+            </TooltipTrigger>
+            <TooltipContent side="top">{forecast}</TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
       </div>
     </div>
   );
@@ -1123,6 +1218,7 @@ interface AcceptanceRowProps {
   reverted: boolean;
   disabled: boolean;
   onToggle: (bookingId: number) => void;
+  onPreview: (booking: Booking) => void;
 }
 
 function AcceptanceRow({
@@ -1132,6 +1228,7 @@ function AcceptanceRow({
   reverted,
   disabled,
   onToggle,
+  onPreview,
 }: AcceptanceRowProps) {
   const isCancelled = booking.booking_status === BookingStatus.CANCELLED;
   const isAcceptableStatus = ACCEPTABLE_SCAN_STATUSES.includes(booking.booking_status);
@@ -1193,8 +1290,20 @@ function AcceptanceRow({
     <TableRow
       data-testid={`acceptance-row-${booking.id}`}
       title={unavailableTitle}
+      aria-label={`Открыть карточку позиции: ${equipmentName}`}
+      tabIndex={0}
+      onClick={(event) => {
+        if (isInteractiveTarget(event.target)) return;
+        onPreview(booking);
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        if (isInteractiveTarget(event.target)) return;
+        event.preventDefault();
+        onPreview(booking);
+      }}
       className={cn(
-        'h-8',
+        'h-8 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
         // Amber marks a row with several units of unsized equipment: the
         // receiver must notice that more than one copy comes back. Session
         // marks use their own hues (green accept, sky revert), so the tints
@@ -1319,7 +1428,6 @@ export function EquipmentAcceptancePanel({
   project,
   onDone,
   onCancel,
-  onProgressChange,
 }: EquipmentAcceptancePanelProps) {
   const queryClient = useQueryClient();
   const isWide = useIsWideLayout();
@@ -1338,7 +1446,6 @@ export function EquipmentAcceptancePanel({
   const [acceptedIds, setAcceptedIds] = useState(initial.acceptedIds);
   const [revertedIds, setRevertedIds] = useState<Set<number>>(initial.revertedIds);
   const [preview, setPreview] = useState<ScanPreview | null>(null);
-  const [isPreviewCollapsed, setIsPreviewCollapsed] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const scanSeqRef = useRef(0);
   const scanInputRef = useRef<HTMLInputElement>(null);
@@ -1383,11 +1490,6 @@ export function EquipmentAcceptancePanel({
   const acceptedCount = acceptedIds.size;
   const revertedCount = revertedIds.size;
 
-  // A collapse of the composition belongs to the result it was opened on.
-  useEffect(() => {
-    setIsPreviewCollapsed(false);
-  }, [preview]);
-
   // A scan from anywhere in the list must show its result, not scroll silently
   // above the viewport: the content zone returns to the result panel.
   useEffect(() => {
@@ -1403,11 +1505,6 @@ export function EquipmentAcceptancePanel({
       ),
     );
   }, [bookings, query]);
-
-  const reportProgress = onProgressChange;
-  useEffect(() => {
-    reportProgress?.({ accepted: acceptedCount, reverted: revertedCount });
-  }, [acceptedCount, reportProgress, revertedCount]);
 
   /**
    * The single scan handler behind both entrances: Enter in the scan bar and
@@ -1566,6 +1663,23 @@ export function EquipmentAcceptancePanel({
   useEffect(() => {
     if (preview?.kind === 'project' && !previewBooking) setPreview(null);
   }, [preview, previewBooking]);
+
+  /**
+   * A click on a row shows the same card a scan produces, including the full
+   * equipment description. It only previews: marks change from the row button.
+   */
+  const handlePreviewBooking = useCallback(
+    (booking: Booking) => {
+      // A lookup still in flight must not repaint over the clicked position.
+      scanSeqRef.current += 1;
+      setPreview({
+        kind: 'project',
+        bookingId: booking.id,
+        outcome: classifyScanMatch(booking, acceptedIds, revertedIds),
+      });
+    },
+    [acceptedIds, revertedIds],
+  );
 
   const handleSearchChange = (event: ChangeEvent<HTMLInputElement>) => {
     lastSearchInputAtRef.current = Date.now();
@@ -1938,13 +2052,18 @@ export function EquipmentAcceptancePanel({
                   reverted={previewBooking ? revertedIds.has(previewBooking.id) : false}
                   sessionDate={previewBooking && acceptedIds.has(previewBooking.id)
                     ? moscowCalendarDay(acceptedIds.get(previewBooking.id)!) : sessionDate}
+                  projectStatus={project.status}
                   description={
                     preview.kind === 'foreign'
                       ? preview.equipment.description
                       : previewEquipment?.description
                   }
-                  isCollapsed={isPreviewCollapsed}
-                  onToggleCollapse={() => setIsPreviewCollapsed((current) => !current)}
+                  disabled={isSubmitting || !sessionDate}
+                  onToggle={() => {
+                    if (previewBooking) {
+                      toggleMark(previewBooking.id, Boolean(previewBooking.actual_return_date));
+                    }
+                  }}
                   onClose={() => setPreview(null)}
                 />
               </div>
@@ -1984,22 +2103,12 @@ export function EquipmentAcceptancePanel({
             </div>
           )}
 
-          {/* Narrow layout: the forecast is one line above the list. */}
-          {!isWide && (
-            <div
-              data-testid="acceptance-narrow-outcome"
-              className="shrink-0 rounded-lg border bg-muted/30 px-3 py-2 text-[0.6875rem] leading-snug text-muted-foreground"
-            >
-              {forecast}
-            </div>
-          )}
-
           {/* Positions of the project, previously accepted included */}
           <div
             className={cn('shrink-0 overflow-x-auto rounded-[10px] border bg-card', feedbackClass)}
             data-testid="acceptance-list"
           >
-            <Table className="min-w-[36rem] table-fixed text-xs">
+            <Table className="min-w-[36rem] table-fixed text-xs" aria-label="Позиции проекта">
               <colgroup>
                 <col />
                 {/* The status badge is 152 px wide; with the cell's 16 px
@@ -2010,9 +2119,9 @@ export function EquipmentAcceptancePanel({
               </colgroup>
               <TableHeader>
                 <TableRow className="h-8 bg-muted/30 hover:bg-muted/30">
-                  <TableHead className="h-8 py-0">Позиция</TableHead>
-                  <TableHead className="h-8 py-0">Состояние</TableHead>
-                  <TableHead className="h-8 py-0 text-right">Действие</TableHead>
+                  <TableHead scope="col" className="h-8 py-0">Позиция</TableHead>
+                  <TableHead scope="col" className="h-8 py-0">Состояние</TableHead>
+                  <TableHead scope="col" className="h-8 py-0 text-right">Действие</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -2046,6 +2155,7 @@ export function EquipmentAcceptancePanel({
                       onToggle={(bookingId) => {
                         toggleMark(bookingId, Boolean(booking.actual_return_date));
                       }}
+                      onPreview={handlePreviewBooking}
                     />
                   ))
                 )}
@@ -2070,7 +2180,13 @@ export function EquipmentAcceptancePanel({
             />
 
             <div className="rounded-[10px] border bg-card p-3.5" data-testid="acceptance-date-card">
-              <div className="mb-2 text-[0.6875rem] font-semibold text-muted-foreground">Дата приёмки</div>
+              <div className="mb-2 flex items-center gap-1.5 text-[0.6875rem] font-semibold text-muted-foreground">
+                Дата приёмки
+                <Hint label="Как применяется дата приёмки">
+                  Смена даты применяется к следующим отметкам: уже поставленные отметки
+                  сохраняют свою дату.
+                </Hint>
+              </div>
               <AcceptanceDateChip
                 sessionDate={sessionDate}
                 defaultDate={defaultDate}
@@ -2079,9 +2195,6 @@ export function EquipmentAcceptancePanel({
                 onConfirm={handleSessionDateChange}
                 disabled={isSubmitting}
               />
-              <p className="mt-2 text-[0.65625rem] leading-snug text-muted-foreground">
-                Смена даты применяется к следующим отметкам.
-              </p>
             </div>
 
             <AcceptanceDraftCard
@@ -2103,6 +2216,7 @@ export function EquipmentAcceptancePanel({
           defaultDate={defaultDate}
           isRevertSession={isRevertSession}
           isSubmitting={isSubmitting}
+          forecast={forecast}
           isDateChipOpen={isDateChipOpen}
           onDateChipOpenChange={setIsDateChipOpen}
           onDateConfirm={handleSessionDateChange}

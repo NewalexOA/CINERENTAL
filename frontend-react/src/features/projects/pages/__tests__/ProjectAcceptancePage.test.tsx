@@ -117,7 +117,7 @@ afterEach(() => {
 });
 
 describe('ProjectAcceptancePage — header', () => {
-  it('labels the project, the client and the end date of the project', async () => {
+  it('labels the project, the client and the project period', async () => {
     renderPage(makeProject());
 
     await screen.findByText('Приёмка оборудования');
@@ -128,99 +128,23 @@ describe('ProjectAcceptancePage — header', () => {
     expect(meta).toHaveTextContent('Активен');
     expect(meta).toHaveTextContent('Клиент:');
     expect(meta).toHaveTextContent('Черных Максим');
-    expect(meta).toHaveTextContent('Окончание проекта:');
+    expect(meta).toHaveTextContent('Период проекта:');
     expect(meta).toHaveTextContent('17.05.2026');
   });
 
-  it('shows the session progress and updates it when a position is marked', async () => {
+  it('keeps the session counters in the panel summary, not the header', async () => {
     renderPage(makeProject());
 
-    const progress = await screen.findByTestId('acceptance-page-progress');
-    expect(progress).toHaveTextContent(/0\s*\/\s*1/);
-    expect(progress).toHaveTextContent('отмечено к приёмке');
-
-    fireEvent.click(
-      within(screen.getByTestId('acceptance-row-1')).getByRole('button', {
-        name: /^Принять:/,
-      }),
-    );
-
-    expect(progress).toHaveTextContent(/1\s*\/\s*1/);
-  });
-
-  it('labels the progress as a revert for a completed project', async () => {
-    renderPage(makeProject({ status: ProjectStatus.COMPLETED }));
-
-    const progress = await screen.findByTestId('acceptance-page-progress');
-    expect(progress).toHaveTextContent('отмечено к откату');
-  });
-
-  it('names the actual mark on an active project: a revert is not "к приёмке"', async () => {
-    renderPage(
-      makeProject({
-        bookings: [
-          {
-            ...makeProject().bookings![0],
-            id: 2,
-            booking_status: BookingStatus.COMPLETED,
-            actual_return_date: '2026-05-12T09:00:00Z',
-            equipment_name: 'Камера ARRI',
-            barcode: 'BC-2',
-          },
-        ],
-      }),
-    );
-
-    const progress = await screen.findByTestId('acceptance-page-progress');
-    expect(progress).toHaveTextContent('отмечено к приёмке');
-
-    fireEvent.click(
-      within(screen.getByTestId('acceptance-row-2')).getByRole('button', {
-        name: /^Откатить:/,
-      }),
-    );
-
-    expect(progress).toHaveTextContent('отмечено к откату');
-    expect(progress).not.toHaveTextContent('отмечено к приёмке');
-  });
-
-  it('names a mixed delta "изменений отмечено" and paints both bar segments', async () => {
-    renderPage(
-      makeProject({
-        bookings: [
-          { ...makeProject().bookings![0], id: 1, equipment_name: 'Камера Sony', barcode: 'BC-1' },
-          {
-            ...makeProject().bookings![0],
-            id: 2,
-            booking_status: BookingStatus.COMPLETED,
-            actual_return_date: '2026-05-12T09:00:00Z',
-            equipment_name: 'Камера ARRI',
-            barcode: 'BC-2',
-          },
-        ],
-      }),
-    );
-
-    await screen.findByTestId('acceptance-page-progress');
-    fireEvent.click(
-      within(screen.getByTestId('acceptance-row-1')).getByRole('button', {
-        name: /^Принять:/,
-      }),
-    );
-    fireEvent.click(
-      within(screen.getByTestId('acceptance-row-2')).getByRole('button', {
-        name: /^Откатить:/,
-      }),
-    );
-
-    const progress = screen.getByTestId('acceptance-page-progress');
-    expect(progress).toHaveTextContent('изменений отмечено');
-  });
-
-  it('hides the progress block for a project that cannot be accepted', async () => {
-    renderPage(makeProject({ status: ProjectStatus.DRAFT }));
-
-    await screen.findByText('Приёмка недоступна для этого проекта');
+    await screen.findByTestId('acceptance-summary');
     expect(screen.queryByTestId('acceptance-page-progress')).not.toBeInTheDocument();
+    expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent(/К приёмке\s*0$/);
+
+    fireEvent.click(
+      within(screen.getByTestId('acceptance-row-1')).getByRole('button', {
+        name: /^Принять:/,
+      }),
+    );
+
+    expect(screen.getByTestId('acceptance-accepted-count')).toHaveTextContent(/К приёмке\s*1$/);
   });
 });
