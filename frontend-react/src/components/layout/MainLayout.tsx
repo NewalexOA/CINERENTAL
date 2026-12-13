@@ -3,10 +3,8 @@ import {
   Camera,
   Tags,
   Users,
-  CalendarDays,
   FolderKanban,
   ScanBarcode,
-  QrCode,
   Menu,
   Palette
 } from 'lucide-react';
@@ -19,7 +17,6 @@ const navItems = [
   { href: '/equipment', label: 'Оборудование', icon: Camera },
   { href: '/categories', label: 'Категории', icon: Tags },
   { href: '/clients', label: 'Клиенты', icon: Users },
-  { href: '/bookings', label: 'Бронирования', icon: CalendarDays },
   { href: '/projects', label: 'Проекты', icon: FolderKanban },
   { href: '/scanner', label: 'Сканер', icon: ScanBarcode },
 ];
@@ -49,6 +46,7 @@ export function MainLayout() {
 
     // Specific overrides if needed
     if (currentPath === '/') return 'Оборудование';
+    if (currentPath.startsWith('/bookings')) return 'Бронирования';
     if (currentPath.startsWith('/design-system')) return 'Дизайн-система';
 
     return 'ACT Rental';
@@ -126,16 +124,6 @@ export function MainLayout() {
             <Palette className="h-4 w-4 shrink-0" />
             {isSidebarOpen && <span>Дизайн-система</span>}
           </NavLink>
-          <button
-            className={cn(
-              "flex items-center gap-2 w-full justify-center rounded-md bg-secondary p-2 text-secondary-foreground hover:bg-secondary/80",
-              !isSidebarOpen && "px-0"
-            )}
-            title="Быстрое сканирование"
-           >
-             <QrCode className="h-4 w-4" />
-             {isSidebarOpen && <span className="text-sm font-medium">Скан</span>}
-           </button>
         </div>
       </aside>
 
