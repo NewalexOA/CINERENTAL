@@ -89,7 +89,7 @@ export function ProjectScanBar({
           </button>
         )}
       </form>
-      <p id={hintId} className="mt-1 px-0.5 text-[11px] text-muted-foreground">
+      <p id={hintId} className="mt-1 px-0.5 text-[0.6875rem] text-muted-foreground">
         {hint}
       </p>
     </div>

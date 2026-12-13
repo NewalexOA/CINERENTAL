@@ -3,25 +3,11 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft } from 'lucide-react';
 
-import { Badge } from '../../../components/ui/badge';
 import { Button } from '../../../components/ui/button';
 import { projectsService } from '../../../services/projects';
-import { ProjectStatus } from '../../../types/project';
 import { AddEquipmentPanel } from '../components/AddEquipmentPanel';
+import { ProjectStatusBadge } from '../components/ProjectStatusBadge';
 import { formatPeriod, positionsWord } from '../utils/addEquipmentSummary';
-
-const statusMap: Record<
-  string,
-  {
-    label: string;
-    variant: 'default' | 'secondary' | 'destructive' | 'outline' | 'success' | 'warning';
-  }
-> = {
-  [ProjectStatus.DRAFT]: { label: 'Черновик', variant: 'secondary' },
-  [ProjectStatus.ACTIVE]: { label: 'Активен', variant: 'default' },
-  [ProjectStatus.COMPLETED]: { label: 'Завершен', variant: 'success' },
-  [ProjectStatus.CANCELLED]: { label: 'Отменен', variant: 'destructive' },
-};
 
 /**
  * Equipment staging as a full page: the header names where the positions go,
@@ -49,10 +35,6 @@ export default function ProjectAddEquipmentPage() {
     return <div className="p-8 text-center text-destructive">Ошибка загрузки проекта</div>;
   }
 
-  const status = statusMap[project.status] ?? {
-    label: project.status,
-    variant: 'outline' as const,
-  };
   const clientName = project.client_name ?? project.client?.name;
   const projectPositions = project.bookings?.length ?? 0;
 
@@ -76,29 +58,27 @@ export default function ProjectAddEquipmentPage() {
             корзине и добавляются в проект одной операцией.
           </p>
           <div
-            className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-neutral-600"
+            className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground"
             data-testid="add-equipment-page-meta"
           >
             <span className="text-muted-foreground">Проект:</span>
             <span className="font-semibold text-foreground">{project.name}</span>
-            <Badge variant={status.variant} className="text-xs">
-              {status.label}
-            </Badge>
+            <ProjectStatusBadge status={project.status} className="text-xs" />
             {clientName && (
               <>
-                <span aria-hidden="true" className="text-neutral-300">
+                <span aria-hidden="true" className="text-border">
                   ·
                 </span>
                 <span className="text-muted-foreground">Клиент:</span>
                 <span>{clientName}</span>
               </>
             )}
-            <span aria-hidden="true" className="text-neutral-300">
+            <span aria-hidden="true" className="text-border">
               ·
             </span>
             <span className="text-muted-foreground">Период проекта:</span>
             <span>{formatPeriod(project.start_date, project.end_date)}</span>
-            <span aria-hidden="true" className="text-neutral-300">
+            <span aria-hidden="true" className="text-border">
               ·
             </span>
             <span className="text-muted-foreground">В проекте:</span>

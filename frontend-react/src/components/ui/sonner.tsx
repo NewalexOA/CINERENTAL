@@ -1,11 +1,14 @@
 import { Toaster as Sonner } from "sonner"
+import { useOptionalTheme } from "../../design-system/theme/context"
 
 type ToasterProps = React.ComponentProps<typeof Sonner>
 
 const Toaster = ({ ...props }: ToasterProps) => {
+  const theme = useOptionalTheme();
+
   return (
     <Sonner
-      theme="system"
+      theme={theme?.resolvedTheme ?? "system"}
       className="toaster group"
       toastOptions={{
         classNames: {

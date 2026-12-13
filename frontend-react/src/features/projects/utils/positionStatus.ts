@@ -1,4 +1,5 @@
 import { format, isValid, parseISO } from 'date-fns';
+import type { StatusTone } from '../../../design-system/components/StatusBadge';
 import { ProjectStatus } from '../../../types/project';
 import { BookingStatus } from '../../../services/bookings';
 import { DATE_FORMAT, DATE_ONLY_RE } from '../../../lib/date-formats';
@@ -13,15 +14,9 @@ const MOSCOW_DATE = new Intl.DateTimeFormat('ru-RU', {
   year: 'numeric',
 });
 
-export type PositionStatusVariant =
-  | 'success'
-  | 'destructive'
-  | 'outline'
-  | 'secondary';
-
 export interface PositionStatus {
   label: string;
-  variant: PositionStatusVariant;
+  tone: StatusTone;
 }
 
 /**
@@ -123,7 +118,7 @@ export function getPositionStatus(
     const date = formatReturnDate(actualReturnDate);
     return {
       label: date ? `Возвращено, ${date}` : 'Возвращено',
-      variant: 'success',
+      tone: 'success',
     };
   }
 
@@ -131,15 +126,15 @@ export function getPositionStatus(
     projectStatus === ProjectStatus.CANCELLED ||
     bookingStatus === BookingStatus.CANCELLED
   ) {
-    return { label: 'Отменено', variant: 'destructive' };
+    return { label: 'Отменено', tone: 'danger' };
   }
 
   if (bookingStatus === BookingStatus.COMPLETED) {
-    return { label: 'Завершено', variant: 'outline' };
+    return { label: 'Завершено', tone: 'neutral' };
   }
 
   // Intentional fallback: the signature accepts `string` statuses, so any
   // value the API may send (PENDING, CONFIRMED, OVERDUE, or one added later)
   // reads as still rented rather than breaking the position.
-  return { label: 'В аренде', variant: 'secondary' };
+  return { label: 'В аренде', tone: 'info' };
 }
