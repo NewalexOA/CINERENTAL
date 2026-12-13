@@ -3,10 +3,8 @@ import {
   Camera,
   Tags,
   Users,
-  CalendarDays,
   FolderKanban,
   ScanBarcode,
-  QrCode,
   Menu,
   Palette
 } from 'lucide-react';
@@ -19,23 +17,35 @@ const navItems = [
   { href: '/equipment', label: 'Оборудование', icon: Camera },
   { href: '/categories', label: 'Категории', icon: Tags },
   { href: '/clients', label: 'Клиенты', icon: Users },
-  { href: '/bookings', label: 'Бронирования', icon: CalendarDays },
   { href: '/projects', label: 'Проекты', icon: FolderKanban },
   { href: '/scanner', label: 'Сканер', icon: ScanBarcode },
 ];
 
 export function MainLayout() {
-  const [isSidebarOpen, setIsSidebarOpen] = useState(() =>
-    typeof window === 'undefined' || typeof window.matchMedia !== 'function'
-      ? true
-      : window.matchMedia('(min-width: 768px)').matches
-  );
+  // Desktop: pinned open. Mobile: the drawer is visible. Collapsed by default.
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const location = useLocation();
 
   const closeOnMobile = () => {
     if (typeof window.matchMedia !== 'function') return;
     if (window.matchMedia('(max-width: 767px)').matches) setIsSidebarOpen(false);
   };
+
+  const labelVisibility = cn(
+    'hidden whitespace-nowrap',
+    isSidebarOpen
+      ? 'md:inline'
+      : 'md:group-hover:inline md:group-focus-within:inline',
+    'max-md:inline'
+  );
+
+  const itemAlignment = cn(
+    'justify-center px-2',
+    isSidebarOpen
+      ? 'md:justify-start md:px-3'
+      : 'md:group-hover:justify-start md:group-hover:px-3 md:group-focus-within:justify-start md:group-focus-within:px-3',
+    'max-md:justify-start max-md:px-3'
+  );
 
   const pageTitle = useMemo(() => {
     const currentPath = location.pathname;
@@ -49,6 +59,7 @@ export function MainLayout() {
 
     // Specific overrides if needed
     if (currentPath === '/') return 'Оборудование';
+    if (currentPath.startsWith('/bookings')) return 'Бронирования';
     if (currentPath.startsWith('/design-system')) return 'Дизайн-система';
 
     return 'ACT Rental';
@@ -64,21 +75,39 @@ export function MainLayout() {
           onClick={() => setIsSidebarOpen(false)}
         />
       )}
+
+      {/* The rail keeps its 64 px in the layout; the expanded panel overlays. */}
+      <div className="hidden w-16 shrink-0 md:block" aria-hidden="true" />
+
       {/* Sidebar */}
       <aside
+        style={{ width: isSidebarOpen ? 256 : undefined }}
         className={cn(
-          "bg-card border-r transition-all duration-300 ease-in-out flex flex-col",
-          "max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-40 max-md:w-64 max-md:shadow-xl",
-          isSidebarOpen ? "w-64" : "w-16 max-md:-translate-x-full"
+          'group fixed inset-y-0 left-0 z-40 flex flex-col border-r bg-card',
+          'transition-[width,transform,box-shadow] duration-200 ease-in-out',
+          'w-16 max-md:w-64 max-md:shadow-xl',
+          isSidebarOpen
+            ? 'max-md:translate-x-0 md:shadow-xl'
+            : 'max-md:-translate-x-full',
+          'md:w-16 md:hover:w-64 md:hover:shadow-xl md:focus-within:w-64 md:focus-within:shadow-xl'
         )}
       >
-        <div className="h-14 border-b flex items-center px-4 justify-between">
-          <div className={cn("font-bold text-lg truncate", !isSidebarOpen && "hidden")}>
+        <div className="flex h-14 items-center justify-between border-b px-4">
+          <span className={cn('truncate text-lg font-bold', labelVisibility)}>
             ACT Rental
-          </div>
+          </span>
           <button
-            onClick={() => setIsSidebarOpen(!isSidebarOpen)}
-            className="p-1 hover:bg-accent rounded-md"
+            type="button"
+            aria-label="Меню"
+            aria-expanded={isSidebarOpen}
+            onClick={(event) => {
+              const next = !isSidebarOpen;
+              setIsSidebarOpen(next);
+              // An unpinned panel must also lose focus, otherwise :focus-within
+              // would keep it expanded.
+              if (!next) event.currentTarget.blur();
+            }}
+            className="rounded-md p-1 hover:bg-accent"
           >
             <Menu className="h-5 w-5" />
           </button>
@@ -90,52 +119,42 @@ export function MainLayout() {
               <li key={item.href}>
                 <NavLink
                   to={item.href}
+                  aria-label={item.label}
                   className={({ isActive }) =>
                     cn(
-                      "flex items-center gap-3 px-3 py-2 rounded-md text-sm font-medium transition-colors",
-                      "hover:bg-accent hover:text-accent-foreground",
-                      isActive ? "bg-primary text-primary-foreground hover:bg-primary/90" : "text-muted-foreground",
-                      !isSidebarOpen && "justify-center px-2"
+                      'flex items-center gap-3 rounded-md py-2 text-sm font-medium transition-colors',
+                      'hover:bg-accent hover:text-accent-foreground',
+                      isActive ? 'bg-primary text-primary-foreground hover:bg-primary/90' : 'text-muted-foreground',
+                      itemAlignment
                     )
                   }
                   onClick={closeOnMobile}
-                  title={!isSidebarOpen ? item.label : undefined}
                 >
                   <item.icon className="h-4 w-4 shrink-0" />
-                  {isSidebarOpen && <span>{item.label}</span>}
+                  <span className={labelVisibility}>{item.label}</span>
                 </NavLink>
               </li>
             ))}
           </ul>
         </nav>
 
-        <div className="p-2 border-t space-y-1">
+        <div className="space-y-1 border-t p-2">
           <NavLink
             to="/design-system"
+            aria-label="Дизайн-система"
             className={({ isActive }) =>
               cn(
-                "flex items-center gap-3 px-3 py-2 rounded-md text-sm font-medium transition-colors",
-                "hover:bg-accent hover:text-accent-foreground",
-                isActive ? "bg-accent text-accent-foreground" : "text-muted-foreground",
-                !isSidebarOpen && "justify-center px-2"
+                'flex items-center gap-3 rounded-md py-2 text-sm font-medium transition-colors',
+                'hover:bg-accent hover:text-accent-foreground',
+                isActive ? 'bg-accent text-accent-foreground' : 'text-muted-foreground',
+                itemAlignment
               )
             }
             onClick={closeOnMobile}
-            title={!isSidebarOpen ? 'Дизайн-система' : undefined}
           >
             <Palette className="h-4 w-4 shrink-0" />
-            {isSidebarOpen && <span>Дизайн-система</span>}
+            <span className={labelVisibility}>Дизайн-система</span>
           </NavLink>
-          <button
-            className={cn(
-              "flex items-center gap-2 w-full justify-center rounded-md bg-secondary p-2 text-secondary-foreground hover:bg-secondary/80",
-              !isSidebarOpen && "px-0"
-            )}
-            title="Быстрое сканирование"
-           >
-             <QrCode className="h-4 w-4" />
-             {isSidebarOpen && <span className="text-sm font-medium">Скан</span>}
-           </button>
         </div>
       </aside>
 

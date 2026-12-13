@@ -20,7 +20,7 @@ export function PageHeader({
     <header className={cn('@container', className)}>
       <div className="flex flex-col gap-3 @2xl:flex-row @2xl:items-start @2xl:justify-between">
         <div className="min-w-0 space-y-1">
-          <h1 className="truncate text-xl font-semibold tracking-tight text-foreground">
+          <h1 className="truncate text-xl font-semibold tracking-tight text-foreground" title={title}>
             {title}
           </h1>
           {description ? (
