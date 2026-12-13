@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter } from 'react-router-dom';
 import { AxiosError } from 'axios';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from 'sonner';
@@ -163,11 +164,13 @@ function renderPanel(project: Project) {
 
   const renderTree = (nextProject: Project) => (
     <QueryClientProvider client={queryClient}>
-      <EquipmentAcceptancePanel
-        project={nextProject}
-        onDone={onDone}
-        onCancel={onCancel}
-      />
+      <MemoryRouter>
+        <EquipmentAcceptancePanel
+          project={nextProject}
+          onDone={onDone}
+          onCancel={onCancel}
+        />
+      </MemoryRouter>
     </QueryClientProvider>
   );
 
@@ -217,8 +220,23 @@ const searchInput = () =>
   screen.getByLabelText('Сканирование и поиск позиций: Enter отмечает найденную позицию');
 /** The only button that writes to the database, in either layout. */
 const submitButton = () => screen.getByTestId('acceptance-submit');
+/** The tooltip trigger wraps the button so the forecast opens while disabled. */
+const submitTrigger = () => submitButton().parentElement as HTMLElement;
 const acceptedCountCell = () => screen.getByTestId('acceptance-accepted-count');
 const revertedCountCell = () => screen.getByTestId('acceptance-reverted-count');
+
+/** Radix opens the tooltip on keyboard focus, which jsdom can dispatch. */
+async function expectTooltip(trigger: HTMLElement, text: string | RegExp) {
+  fireEvent.focus(trigger);
+  const tooltip = await screen.findByRole('tooltip');
+  expect(tooltip).toHaveTextContent(text);
+  fireEvent.blur(trigger);
+  return tooltip;
+}
+
+/** The badge itself is not focusable; its tooltip trigger is the wrapper span. */
+const scanBadgeTrigger = () =>
+  screen.getByTestId('acceptance-scan-badge').closest('[tabindex="0"]') as HTMLElement;
 
 /** Enter in the search input — the first of the two scan entrances. */
 const scan = (barcode: string) => {
@@ -849,10 +867,9 @@ describe('EquipmentAcceptancePanel', () => {
       const picker = await screen.findByTestId('acceptance-date-chip-popover');
       fireEvent.click(within(picker).getByText('20'));
       scan('BC-2');
-      const message = 'У каждой позиции сохранится дата её отметки.';
-      expect(screen.getByTestId('acceptance-outcome')).toHaveTextContent(message);
-      setWideLayout(false);
-      expect(screen.getByTestId('acceptance-narrow-outcome')).toHaveTextContent(message);
+      // The forecast lives in the submit tooltip, not as a permanent line.
+      expect(screen.queryByText(/У каждой позиции сохранится дата её отметки/)).not.toBeInTheDocument();
+      await expectTooltip(submitTrigger(), 'У каждой позиции сохранится дата её отметки.');
       first.unmount();
 
       renderPanel(project);
@@ -948,8 +965,11 @@ describe('EquipmentAcceptancePanel', () => {
       // position: it is still marked for acceptance, so it stays «Будет принято».
       const result = screen.getByTestId('acceptance-scan-result');
       expect(within(result).getByText('Будет принято')).toBeInTheDocument();
-      expect(screen.getByTestId('acceptance-scan-note')).toHaveTextContent(
-        'Отмечено к приёмке. После «Подтвердить» позиция получит дату возврата 17.05.2026.',
+      expect(screen.getByTestId('acceptance-scan-return-date')).toHaveTextContent('17.05.2026');
+      expect(screen.queryByTestId('acceptance-scan-note')).not.toBeInTheDocument();
+      await expectTooltip(
+        scanBadgeTrigger(),
+        'После «Подтвердить» позиция получит дату возврата 17.05.2026.',
       );
     });
 
@@ -979,10 +999,26 @@ describe('EquipmentAcceptancePanel', () => {
       const result = screen.getByTestId('acceptance-scan-result');
       expect(within(result).getByText('В аренде')).toBeInTheDocument();
       expect(within(result).queryByText('Будет принято')).not.toBeInTheDocument();
-      expect(screen.getByTestId('acceptance-scan-note')).toHaveTextContent(
-        'Позиция не отмечена — после «Подтвердить» она останется в аренде.',
-      );
+      expect(screen.queryByTestId('acceptance-scan-note')).not.toBeInTheDocument();
       expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*0$/);
+    });
+
+    it('matches the row status in the preview of a completed booking', async () => {
+      const project = makeProject({
+        bookings: [makeBooking({ id: 1, booking_status: BookingStatus.COMPLETED })],
+      });
+      renderPanel(project);
+      await openPanel();
+
+      expect(within(row(1)).getByText('Завершено')).toBeInTheDocument();
+
+      // Row click previews without marking, so the panel shows the position's
+      // status — it must not fall back to «В аренде».
+      fireEvent.click(row(1));
+
+      const result = screen.getByTestId('acceptance-scan-result');
+      expect(within(result).getByText('Завершено')).toBeInTheDocument();
+      expect(within(result).queryByText('В аренде')).not.toBeInTheDocument();
     });
 
     it('recomputes the result panel when an accepted row is marked for revert and back', async () => {
@@ -1009,8 +1045,10 @@ describe('EquipmentAcceptancePanel', () => {
       const result = screen.getByTestId('acceptance-scan-result');
       expect(within(result).getByText('На откате')).toBeInTheDocument();
       expect(within(result).queryByText(/Уже принято/)).not.toBeInTheDocument();
-      expect(screen.getByTestId('acceptance-scan-note')).toHaveTextContent(
-        'Отмечено к откату. После «Подтвердить» у позиции будет снята дата возврата 15.05.2026.',
+      expect(screen.queryByTestId('acceptance-scan-note')).not.toBeInTheDocument();
+      await expectTooltip(
+        scanBadgeTrigger(),
+        'После «Подтвердить» у позиции будет снята дата возврата 15.05.2026.',
       );
 
       fireEvent.click(clearMarkButton(2));
@@ -1018,9 +1056,7 @@ describe('EquipmentAcceptancePanel', () => {
       expect(screen.getByTestId('acceptance-scan-result')).toHaveTextContent(
         /Уже принято, 15\.05\.2026/,
       );
-      expect(screen.getByTestId('acceptance-scan-note')).toHaveTextContent(
-        /Позиция уже принята 15\.05\.2026/,
-      );
+      expect(screen.queryByTestId('acceptance-scan-note')).not.toBeInTheDocument();
     });
 
     it('clears the revert mark when a row queued for revert is scanned', async () => {
@@ -1055,11 +1091,10 @@ describe('EquipmentAcceptancePanel', () => {
       expect(screen.getByTestId('acceptance-preview-project')).toHaveTextContent('Штатив');
       const result = screen.getByTestId('acceptance-scan-result');
       expect(within(result).getByText('Откат отменён')).toBeInTheDocument();
-      expect(screen.getByTestId('acceptance-scan-note')).toHaveTextContent(
-        'Откат отменён. Позиция останется принятой 15.05.2026.',
-      );
+      expect(screen.queryByTestId('acceptance-scan-note')).not.toBeInTheDocument();
       fireEvent.click(revertButton(2));
-      expect(screen.getByTestId('acceptance-scan-note')).toHaveTextContent('будет снята дата возврата');
+      expect(screen.queryByTestId('acceptance-scan-note')).not.toBeInTheDocument();
+      await expectTooltip(scanBadgeTrigger(), 'будет снята дата возврата');
     });
 
     it('shows a foreign card and marks nothing for a barcode of another project', async () => {
@@ -1081,7 +1116,7 @@ describe('EquipmentAcceptancePanel', () => {
       expect(foreign).toHaveTextContent('SN-99');
       expect(foreign).toHaveTextContent('Верхняя ручка (2x); площадка; кабели');
       expect(screen.getByTestId('acceptance-scan-note')).toHaveTextContent(
-        'Оборудование есть в системе, но не забронировано в этом проекте. Отметка не поставлена.',
+        'Оборудование есть в системе, но не забронировано в этом проекте.',
       );
 
       expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*0$/);
@@ -1104,9 +1139,7 @@ describe('EquipmentAcceptancePanel', () => {
       expect(screen.getByTestId('acceptance-scan-result')).toHaveTextContent(
         'Штрих-код не найден',
       );
-      expect(screen.getByTestId('acceptance-scan-note')).toHaveTextContent(
-        'Такого оборудования нет в системе. Отметка не поставлена.',
-      );
+      expect(screen.queryByTestId('acceptance-scan-note')).not.toBeInTheDocument();
       expect(screen.queryByTestId('acceptance-preview-project')).not.toBeInTheDocument();
       expect(feedbackMock.triggerFeedback).toHaveBeenLastCalledWith('not_found');
       expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*1$/);
@@ -1137,7 +1170,9 @@ describe('EquipmentAcceptancePanel', () => {
         // The panel names the whole outcome, not only the toast.
         const result = screen.getByTestId('acceptance-scan-result');
         expect(within(result).getByText('Нельзя принять')).toBeInTheDocument();
-        expect(screen.getByTestId('acceptance-scan-note')).toHaveTextContent(
+        expect(screen.queryByTestId('acceptance-scan-note')).not.toBeInTheDocument();
+        await expectTooltip(
+          scanBadgeTrigger(),
           'Эту бронь нельзя принять в этом статусе. Отметка не поставлена.',
         );
       }
@@ -1318,7 +1353,7 @@ describe('EquipmentAcceptancePanel', () => {
       const result = screen.getByTestId('acceptance-scan-result');
       expect(within(result).getByText('Несколько позиций')).toBeInTheDocument();
       expect(screen.getByTestId('acceptance-scan-note')).toHaveTextContent(
-        'Найдено несколько позиций с этим штрих-кодом. Отметка не поставлена — выберите позицию в списке.',
+        'Выберите позицию в списке.',
       );
       expect(equipmentApiMock.getByBarcode).not.toHaveBeenCalled();
     });
@@ -1397,6 +1432,103 @@ describe('EquipmentAcceptancePanel', () => {
       expect(screen.queryByTestId('acceptance-preview')).not.toBeInTheDocument();
       // The list stays filtered by the manual term.
       expect(screen.queryByTestId('acceptance-row-2')).not.toBeInTheDocument();
+    });
+  });
+
+  describe('row preview', () => {
+    const twoRows = () =>
+      makeProject({
+        bookings: [
+          makeBooking({ id: 1, equipment_name: 'Камера Sony', barcode: 'BC-1' }),
+          makeBooking({ id: 2, equipment_name: 'Штатив', barcode: 'BC-2' }),
+        ],
+      });
+
+    it('opens the position card with the full composition when a row is clicked', async () => {
+      renderPanel(twoRows());
+      await openPanel();
+
+      fireEvent.click(row(1));
+
+      const preview = screen.getByTestId('acceptance-preview-project');
+      expect(preview).toHaveTextContent('Камера Sony');
+      expect(within(preview).getByRole('link', { name: 'Камера Sony' })).toHaveAttribute(
+        'href',
+        '/equipment/100',
+      );
+      expect(
+        await within(preview).findByTestId('acceptance-preview-description'),
+      ).toHaveTextContent('Состав оборудования 100');
+      // A click previews only: no mark, no scan feedback, no barcode lookup.
+      expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*0$/);
+      expect(feedbackMock.triggerFeedback).not.toHaveBeenCalled();
+      expect(equipmentApiMock.getByBarcode).not.toHaveBeenCalled();
+    });
+
+    it('opens the card with Enter on a focused row', async () => {
+      renderPanel(twoRows());
+      await openPanel();
+
+      fireEvent.keyDown(row(1), { key: 'Enter' });
+
+      expect(screen.getByTestId('acceptance-preview-project')).toHaveTextContent('Камера Sony');
+      expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*0$/);
+    });
+
+    it('does not open the card when the row action button is clicked', async () => {
+      renderPanel(twoRows());
+      await openPanel();
+
+      fireEvent.click(acceptButton(1));
+
+      expect(screen.queryByTestId('acceptance-preview')).not.toBeInTheDocument();
+      expect(row(1)).toHaveTextContent('Будет принято');
+    });
+
+    it('marks the position from the card and offers undo without closing it', async () => {
+      renderPanel(twoRows());
+      await openPanel();
+
+      fireEvent.click(row(1));
+      const card = screen.getByTestId('acceptance-scan-result');
+      fireEvent.click(within(card).getByRole('button', { name: 'Принять: Камера Sony' }));
+
+      expect(row(1)).toHaveTextContent('Будет принято');
+      expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*1$/);
+      expect(within(card).getByText('Будет принято')).toBeInTheDocument();
+      const undo = within(card).getByRole('button', {
+        name: 'Отменить отметку о приёмке: Камера Sony',
+      });
+      expect(undo).toBeInTheDocument();
+
+      fireEvent.click(undo);
+
+      expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*0$/);
+      expect(within(card).getByRole('button', { name: 'Принять: Камера Sony' })).toBeInTheDocument();
+    });
+
+    it('offers «Откатить» for a position already accepted in the database', async () => {
+      renderPanel(
+        makeProject({
+          bookings: [
+            makeBooking({
+              id: 1,
+              equipment_name: 'Камера Sony',
+              barcode: 'BC-1',
+              actual_return_date: '2026-05-10T09:00:00Z',
+            }),
+          ],
+        }),
+      );
+      await openPanel();
+
+      fireEvent.click(row(1));
+
+      expect(
+        within(screen.getByTestId('acceptance-scan-result')).getByRole('button', {
+          name: 'Откатить: Камера Sony',
+        }),
+      ).toBeInTheDocument();
     });
   });
 
@@ -1631,8 +1763,10 @@ describe('EquipmentAcceptancePanel', () => {
       );
       expect(revertButton(2)).toHaveAttribute('aria-pressed', 'false');
 
-      // Nothing is marked, so the only button that writes is disabled.
+      // Nothing is marked, so the only button that writes is disabled — its
+      // tooltip still explains why and what to do next.
       expect(submitButton()).toBeDisabled();
+      await expectTooltip(submitTrigger(), 'Пока ничего не отмечено');
       fireEvent.click(submitButton());
 
       expect(applySpy).not.toHaveBeenCalled();
@@ -1983,7 +2117,9 @@ describe('EquipmentAcceptancePanel', () => {
 
       expect(screen.getByTestId('acceptance-summary')).toBeInTheDocument();
       expect(screen.getByTestId('acceptance-summary-marked')).toHaveTextContent('1');
-      expect(screen.getByTestId('acceptance-outcome')).toHaveTextContent(
+      expect(screen.queryByTestId('acceptance-outcome')).not.toBeInTheDocument();
+      await expectTooltip(
+        submitTrigger(),
         '1 позиция получит дату возврата 17.05.2026. Без изменений: 2.',
       );
       expect(screen.getByTestId('acceptance-unchanged-count')).toHaveTextContent(
@@ -2014,7 +2150,8 @@ describe('EquipmentAcceptancePanel', () => {
 
       fireEvent.click(revertButton(2));
 
-      expect(screen.getByTestId('acceptance-outcome')).toHaveTextContent(
+      await expectTooltip(
+        submitTrigger(),
         'У 1 позиции будет снята дата возврата — она снова станет в аренде.',
       );
       expect(submitButton()).toHaveTextContent('Подтвердить откат · 1');
@@ -2037,12 +2174,13 @@ describe('EquipmentAcceptancePanel', () => {
       fireEvent.click(acceptButton(1));
       fireEvent.click(revertButton(2));
 
-      expect(screen.getByTestId('acceptance-outcome')).toHaveTextContent(
-        '1 позиция получит дату возврата 17.05.2026.',
-      );
-      expect(screen.getByTestId('acceptance-outcome')).toHaveTextContent(
+      fireEvent.focus(submitTrigger());
+      const forecast = await screen.findByRole('tooltip');
+      expect(forecast).toHaveTextContent('1 позиция получит дату возврата 17.05.2026.');
+      expect(forecast).toHaveTextContent(
         'У 1 позиции будет снята дата возврата — она снова станет в аренде.',
       );
+      fireEvent.blur(submitTrigger());
       expect(submitButton()).toHaveTextContent('Подтвердить изменения · 2');
     });
 
@@ -2064,17 +2202,15 @@ describe('EquipmentAcceptancePanel', () => {
       expect(
         screen.queryByRole('columnheader', { name: 'В этой сессии' }),
       ).not.toBeInTheDocument();
-      expect(screen.getByTestId('acceptance-narrow-outcome')).toHaveTextContent(
-        'Пока ничего не отмечено',
-      );
+      expect(screen.queryByTestId('acceptance-narrow-outcome')).not.toBeInTheDocument();
+      expect(screen.queryByText(/Пока ничего не отмечено/)).not.toBeInTheDocument();
 
       fireEvent.click(acceptButton(1));
 
       // The mark moves into the button text itself.
       expect(within(row(1)).getByText('Будет принято')).toBeInTheDocument();
-      expect(screen.getByTestId('acceptance-narrow-outcome')).toHaveTextContent(
-        '1 позиция получит дату возврата 17.05.2026',
-      );
+      expect(screen.queryByTestId('acceptance-narrow-outcome')).not.toBeInTheDocument();
+      await expectTooltip(submitTrigger(), '1 позиция получит дату возврата 17.05.2026');
 
       fireEvent.click(submitButton());
 
@@ -2120,20 +2256,20 @@ describe('EquipmentAcceptancePanel', () => {
       const one = renderPanel(makeProject({ bookings: bookings(1) }));
       await openPanel();
       markAll(1);
-      expect(screen.getByTestId('acceptance-outcome')).toHaveTextContent(
-        '1 позиция получит дату возврата 17.05.2026.',
+      await expectTooltip(submitTrigger(), '1 позиция получит дату возврата 17.05.2026.');
+      await expectTooltip(
+        screen.getByRole('button', { name: 'Сколько хранится черновик' }),
+        '1 отметка хранится',
       );
-      expect(screen.getByTestId('acceptance-draft-card')).toHaveTextContent('1 отметка хранится');
       one.unmount();
       localStorage.clear();
 
       renderPanel(makeProject({ bookings: bookings(3) }));
       await openPanel();
       markAll(3);
-      expect(screen.getByTestId('acceptance-outcome')).toHaveTextContent(
-        '3 позиции получат дату возврата 17.05.2026.',
-      );
-      expect(screen.getByTestId('acceptance-draft-card')).toHaveTextContent(
+      await expectTooltip(submitTrigger(), '3 позиции получат дату возврата 17.05.2026.');
+      await expectTooltip(
+        screen.getByRole('button', { name: 'Сколько хранится черновик' }),
         '3 отметки хранятся',
       );
     });
@@ -2143,10 +2279,9 @@ describe('EquipmentAcceptancePanel', () => {
       await openPanel();
       markAll(21);
       expect(screen.getByTestId('acceptance-summary')).toHaveTextContent('из 21 позиции');
-      expect(screen.getByTestId('acceptance-outcome')).toHaveTextContent(
-        '21 позиция получит дату возврата 17.05.2026.',
-      );
-      expect(screen.getByTestId('acceptance-draft-card')).toHaveTextContent(
+      await expectTooltip(submitTrigger(), '21 позиция получит дату возврата 17.05.2026.');
+      await expectTooltip(
+        screen.getByRole('button', { name: 'Сколько хранится черновик' }),
         '21 отметка хранится',
       );
       twentyOne.unmount();
@@ -2155,10 +2290,9 @@ describe('EquipmentAcceptancePanel', () => {
       renderPanel(makeProject({ bookings: bookings(14) }));
       await openPanel();
       markAll(14);
-      expect(screen.getByTestId('acceptance-outcome')).toHaveTextContent(
-        '14 позиций получат дату возврата 17.05.2026.',
-      );
-      expect(screen.getByTestId('acceptance-draft-card')).toHaveTextContent(
+      await expectTooltip(submitTrigger(), '14 позиций получат дату возврата 17.05.2026.');
+      await expectTooltip(
+        screen.getByRole('button', { name: 'Сколько хранится черновик' }),
         '14 отметок хранятся',
       );
     });
@@ -2183,7 +2317,7 @@ describe('EquipmentAcceptancePanel', () => {
       ).not.toBeInTheDocument();
       expect(screen.queryByTestId('acceptance-summary')).not.toBeInTheDocument();
       expect(screen.getByTestId('acceptance-action-bar')).toBeInTheDocument();
-      expect(screen.getByTestId('acceptance-narrow-outcome')).toBeInTheDocument();
+      expect(screen.queryByTestId('acceptance-narrow-outcome')).not.toBeInTheDocument();
 
       setWideLayout(true);
 
@@ -2200,20 +2334,30 @@ describe('EquipmentAcceptancePanel', () => {
 
       const dateCard = screen.getByTestId('acceptance-date-card');
       expect(dateCard).toHaveTextContent('Дата приёмки');
-      expect(dateCard).toHaveTextContent(
-        'Смена даты применяется к следующим отметкам.',
+      // The explanation lives in the tooltip; only the screen-reader copy is
+      // present in the DOM while the tooltip is closed.
+      expect(
+        within(dateCard).getByText(
+          'Смена даты применяется к следующим отметкам: уже поставленные отметки сохраняют свою дату.',
+        ),
+      ).toHaveClass('sr-only');
+      await expectTooltip(
+        within(dateCard).getByRole('button', { name: 'Как применяется дата приёмки' }),
+        'Смена даты применяется к следующим отметкам',
       );
 
       const draftCard = screen.getByTestId('acceptance-draft-card');
+      expect(draftCard).toHaveTextContent('Черновик');
       expect(draftCard).toHaveTextContent('Черновика нет');
-      expect(draftCard).toHaveTextContent(
-        'Черновик появится после первой отметки и проживёт 24 часа.',
-      );
+      expect(draftCard).not.toHaveTextContent('Черновик появится после первой отметки');
 
       fireEvent.click(acceptButton(1));
 
       expect(draftCard).toHaveTextContent(/Черновик сохранён в \d{2}:\d{2}/);
-      expect(draftCard).toHaveTextContent('1 отметка хранится в этом браузере 24 часа.');
+      await expectTooltip(
+        within(draftCard).getByRole('button', { name: 'Сколько хранится черновик' }),
+        '1 отметка хранится в этом браузере 24 часа.',
+      );
     });
   });
 

@@ -9,6 +9,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
   return (
     <Sonner
       theme={theme?.resolvedTheme ?? "system"}
+      position="top-right"
       className="toaster group"
       toastOptions={{
         classNames: {

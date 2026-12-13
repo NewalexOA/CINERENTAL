@@ -18,6 +18,7 @@ function makeEquipment(overrides: Partial<Equipment> = {}): Equipment {
     category_name: 'Аккумуляторы',
     status: EquipmentStatus.AVAILABLE,
     barcode: LONG_BARCODE,
+    serial_number: 'SN-001',
     replacement_cost: 150000,
     created_at: '2026-01-01T00:00:00Z',
     updated_at: '2026-01-01T00:00:00Z',
@@ -66,14 +67,16 @@ afterEach(() => {
 });
 
 describe('EquipmentPicker', () => {
-  it('has no price column: only the name, the code and the add action', async () => {
+  it('has no price column: name, S/N, barcode and the add action', async () => {
     renderPicker();
 
     await screen.findByText(LONG_BARCODE);
 
     expect(screen.queryByRole('columnheader', { name: 'Цена' })).not.toBeInTheDocument();
     expect(screen.getByRole('columnheader', { name: 'Название' })).toBeInTheDocument();
-    expect(screen.getByRole('columnheader', { name: 'Код' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'S/N' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Штрих-код' })).toBeInTheDocument();
+    expect(screen.getByText('SN-001')).toBeInTheDocument();
     expect(screen.queryByText('150000 ₽')).not.toBeInTheDocument();
   });
 

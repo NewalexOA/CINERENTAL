@@ -53,10 +53,6 @@ export default function ProjectAddEquipmentPage() {
 
         <div className="min-w-0">
           <h1 className="text-2xl font-bold tracking-tight">Добавить оборудование</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Сканируйте штрихкоды или выбирайте оборудование из каталога — позиции копятся в
-            корзине и добавляются в проект одной операцией.
-          </p>
           <div
             className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground"
             data-testid="add-equipment-page-meta"

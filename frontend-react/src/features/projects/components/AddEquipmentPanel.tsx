@@ -8,10 +8,12 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Info,
   Loader2,
   Minus,
   PackageOpen,
   Plus,
+  QrCode,
   Trash2,
   X
 } from 'lucide-react';
@@ -20,7 +22,17 @@ import { Badge } from '../../../components/ui/badge';
 import { Button } from '../../../components/ui/button';
 import { Checkbox } from '../../../components/ui/checkbox';
 import { DateTimeRangePicker } from '../../../components/ui/date-range-picker';
+import { Hint } from '../../../components/ui/hint';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '../../../components/ui/table';
 import { cn } from '../../../lib/utils';
+import { Link } from 'react-router-dom';
 
 import { Equipment } from '../../../types/equipment';
 import { Project } from '../../../types/project';
@@ -29,7 +41,6 @@ import { bookingsService } from '../../../services/bookings';
 import { EquipmentPicker } from '../../equipment/components/EquipmentPicker';
 import { useGlobalScanCapture } from '../hooks/useGlobalScanCapture';
 import { ProjectScanBar } from './ProjectScanBar';
-import { ProjectStatusBadge } from './ProjectStatusBadge';
 
 import {
   AddToCartOutcome,
@@ -57,9 +68,9 @@ interface AddEquipmentPanelProps {
   onDone: () => void;
 }
 
-/** The last scan, kept on screen until the next scan or «×». */
+/** The last scan or row preview, kept on screen until the next one or «×». */
 interface ScanFeedback {
-  kind: 'success' | 'info' | 'error';
+  kind: 'success' | 'info' | 'error' | 'preview';
   code: string;
   title: string;
   equipment?: Equipment;
@@ -143,7 +154,7 @@ function feedbackForOutcome(
   }
 }
 
-interface CartItemCardProps {
+interface CartItemRowProps {
   entry: CartEntry;
   projectPeriod: string;
   error?: string;
@@ -157,7 +168,7 @@ interface CartItemCardProps {
   onUseCustomDates: (equipmentId: number) => void;
 }
 
-function CartItemCard({
+function CartItemRow({
   entry,
   projectPeriod,
   error,
@@ -168,48 +179,44 @@ function CartItemCard({
   onToggleProjectDates,
   onSetRange,
   onUseCustomDates
-}: CartItemCardProps) {
+}: CartItemRowProps) {
   const serialized = isSerialized(entry);
 
   return (
-    <div
-      data-testid={`cart-item-${entry.equipment_id}`}
-      data-cart-focus={entry.equipment_id}
-      tabIndex={-1}
-      className={cn(
-        'rounded-[9px] border bg-card p-2 text-xs',
-        error && 'border-destructive/40 bg-destructive-subtle/40 shadow-[inset_3px_0_0_hsl(var(--destructive))]',
-        highlighted && 'border-success ring-2 ring-success-border'
-      )}
-    >
-      <div className="flex items-start gap-2">
-        <div className="min-w-0 flex-1">
-          <div className="text-xs font-semibold leading-snug">{entry.name}</div>
-          <div className="mt-0.5 font-mono text-[0.625rem] leading-snug text-muted-foreground">
-            <div className="break-all">{entry.barcode}</div>
-            {(entry.serial_number || entry.category_name) && (
-              <div
-                className="truncate"
-                title={[
-                  entry.serial_number ? `S/N ${entry.serial_number}` : '',
-                  entry.category_name ?? ''
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-              >
-                {entry.serial_number ? `S/N ${entry.serial_number}` : ''}
-                {entry.serial_number && entry.category_name ? ' · ' : ''}
-                {entry.category_name ?? ''}
-              </div>
-            )}
+    <>
+      <TableRow
+        data-testid={`cart-item-${entry.equipment_id}`}
+        data-cart-focus={entry.equipment_id}
+        tabIndex={-1}
+        className={cn(
+          'align-top',
+          error && 'bg-destructive-subtle/40 shadow-[inset_3px_0_0_hsl(var(--destructive))]',
+          highlighted && 'bg-success-subtle/50 hover:bg-success-subtle/50'
+        )}
+      >
+        <TableCell className="py-1.5 pr-2">
+          <div className="min-w-0">
+            <div className="truncate text-xs font-semibold leading-snug" title={entry.name}>
+              {entry.name}
+            </div>
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 font-mono text-[0.625rem] leading-snug text-muted-foreground">
+              <span className="inline-flex items-center gap-1">
+                <QrCode aria-hidden="true" className="h-3 w-3 shrink-0" />
+                <span className="break-all">{entry.barcode}</span>
+              </span>
+              {entry.serial_number && (
+                <span className="break-all">S/N {entry.serial_number}</span>
+              )}
+              {entry.category_name && <span className="break-words">{entry.category_name}</span>}
+            </div>
           </div>
-        </div>
+        </TableCell>
 
-        <div className="flex shrink-0 items-center gap-1">
+        <TableCell className="py-1.5 pr-1">
           {serialized ? (
             <span className="text-[0.625rem] text-muted-foreground">1 шт.</span>
           ) : (
-            <>
+            <div className="flex items-center gap-0.5">
               <Button
                 size="icon"
                 variant="outline"
@@ -230,8 +237,36 @@ function CartItemCard({
               >
                 <Plus className="h-3 w-3" />
               </Button>
-            </>
+            </div>
           )}
+        </TableCell>
+
+        <TableCell className="py-1.5 pr-1">
+          <div className="flex items-center gap-1.5 text-[0.625rem] text-muted-foreground">
+            <Checkbox
+              checked={entry.use_project_dates}
+              aria-label={`Даты проекта для ${entry.name}`}
+              onCheckedChange={(checked) =>
+                onToggleProjectDates(entry.equipment_id, checked === true)
+              }
+            />
+            <span
+              title={
+                entry.use_project_dates ? `Даты проекта · ${projectPeriod}` : 'Свои даты'
+              }
+            >
+              {entry.use_project_dates ? 'Проект' : 'Свои'}
+            </span>
+            {!entry.use_project_dates && (
+              <Hint label={`Даты бронирования для ${entry.name}`}>
+                Позиция будет забронирована только на выбранный период, а не на весь
+                проект.
+              </Hint>
+            )}
+          </div>
+        </TableCell>
+
+        <TableCell className="py-1.5 pl-0 pr-0">
           <Button
             size="icon"
             variant="ghost"
@@ -241,25 +276,12 @@ function CartItemCard({
           >
             <Trash2 className="h-3 w-3" />
           </Button>
-        </div>
-      </div>
+        </TableCell>
+      </TableRow>
 
-      <div className="mt-1.5 space-y-1">
-        <label className="-my-1 flex min-h-6 items-center gap-2 py-1 text-[0.65625rem] text-muted-foreground">
-          <Checkbox
-            checked={entry.use_project_dates}
-            aria-label={`Даты проекта для ${entry.name}`}
-            onCheckedChange={(checked) =>
-              onToggleProjectDates(entry.equipment_id, checked === true)
-            }
-          />
-          {entry.use_project_dates
-            ? `Даты проекта · ${projectPeriod}`
-            : 'Свои даты'}
-        </label>
-
-        {!entry.use_project_dates && (
-          <>
+      {!entry.use_project_dates && (
+        <TableRow className="hover:bg-transparent">
+          <TableCell colSpan={4} className="pb-2 pt-0">
             <DateTimeRangePicker
               className="w-full"
               disabled={disabled}
@@ -273,40 +295,39 @@ function CartItemCard({
               }
               setDate={(range) => onSetRange(entry.equipment_id, range)}
             />
-            <p className="ml-5 text-[0.625rem] leading-snug text-muted-foreground">
-              Позиция будет забронирована только на этот период, а не на весь проект.
-            </p>
-          </>
-        )}
-      </div>
+          </TableCell>
+        </TableRow>
+      )}
 
       {error && (
-        <div className="mt-1.5 border-t border-dashed border-destructive-border pt-1.5 text-[0.65625rem] leading-snug text-destructive-subtle-foreground">
-          <div className="flex items-start gap-1.5">
-            <AlertTriangle aria-hidden="true" className="mt-px h-3 w-3 shrink-0" />
-            <span>{error}</span>
-          </div>
-          <div className="mt-1.5 flex gap-1.5">
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-6 text-[0.625rem]"
-              onClick={() => onUseCustomDates(entry.equipment_id)}
-            >
-              Изменить даты
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="h-6 text-[0.625rem]"
-              onClick={() => onRemove(entry.equipment_id)}
-            >
-              Удалить
-            </Button>
-          </div>
-        </div>
+        <TableRow className="hover:bg-transparent">
+          <TableCell colSpan={4} className="pb-2 pt-0">
+            <div className="flex items-start gap-1.5 text-[0.65625rem] leading-snug text-destructive-subtle-foreground">
+              <AlertTriangle aria-hidden="true" className="mt-px h-3 w-3 shrink-0" />
+              <span>{error}</span>
+            </div>
+            <div className="mt-1.5 flex gap-1.5">
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-6 text-[0.625rem]"
+                onClick={() => onUseCustomDates(entry.equipment_id)}
+              >
+                Изменить даты
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-6 text-[0.625rem]"
+                onClick={() => onRemove(entry.equipment_id)}
+              >
+                Удалить
+              </Button>
+            </div>
+          </TableCell>
+        </TableRow>
       )}
-    </div>
+    </>
   );
 }
 
@@ -314,6 +335,7 @@ interface ScanResultStripProps {
   feedback: ScanFeedback;
   projectPeriod: string;
   canShowInCart: boolean;
+  onAdd: () => void;
   onShowInCart: () => void;
   onClose: () => void;
 }
@@ -322,73 +344,125 @@ function ScanResultStrip({
   feedback,
   projectPeriod,
   canShowInCart,
+  onAdd,
   onShowInCart,
   onClose
 }: ScanResultStripProps) {
   const isError = feedback.kind === 'error';
-  const Icon = isError ? AlertTriangle : CheckCircle2;
+  const isPreview = feedback.kind === 'preview';
+  const Icon = isError ? AlertTriangle : isPreview ? Info : CheckCircle2;
+  const description = feedback.equipment?.description?.trim() ?? '';
+
+  // The equipment name inside the status sentence links to its own page.
+  const equipmentName = feedback.equipment?.name ?? '';
+  const nameAt = equipmentName ? feedback.title.indexOf(equipmentName) : -1;
+  const titleNode =
+    nameAt >= 0 ? (
+      <>
+        {feedback.title.slice(0, nameAt)}
+        <Link
+          to={`/equipment/${feedback.equipment!.id}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="rounded-sm underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {equipmentName}
+        </Link>
+        {feedback.title.slice(nameAt + equipmentName.length)}
+      </>
+    ) : (
+      feedback.title
+    );
 
   return (
     <div
       data-testid="scan-result-strip"
       aria-live="polite"
-      className={cn(
-        'flex shrink-0 items-start gap-3 rounded-[10px] border bg-card px-3.5 py-3',
-        isError
-          ? 'border-destructive/40 shadow-[0_0_0_3px_rgba(239,68,68,.10)]'
-          : 'border-success-border shadow-[0_0_0_3px_hsl(var(--success)/0.10)]'
-      )}
+      className="shrink-0 overflow-hidden rounded-[10px] border bg-card shadow-[0_0_0_3px_rgba(0,0,0,0.03)]"
     >
-      <div
-        className={cn(
-          'flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-lg',
-          isError ? 'bg-destructive-subtle text-destructive-subtle-foreground' : 'bg-success-subtle text-success-subtle-foreground'
-        )}
-      >
-        <Icon aria-hidden="true" className="h-4 w-4" />
-      </div>
-
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2 text-sm font-semibold leading-tight">
-          {feedback.title}
-          {feedback.quantity ? (
-            <Badge variant="secondary" className="text-[0.625rem]">
-              {feedback.quantity} шт.
-            </Badge>
-          ) : null}
-        </div>
-        <div className="mt-1 break-all text-[0.6875rem] leading-snug text-muted-foreground">
-          <code className="font-mono">{feedback.code}</code>
-          {feedback.equipment?.serial_number
-            ? ` · S/N ${feedback.equipment.serial_number}`
-            : ''}
-          {feedback.equipment?.category_name
-            ? ` · ${feedback.equipment.category_name}`
-            : ''}
-        </div>
-        {!isError && (
-          <p className="mt-1.5 text-xs leading-snug text-foreground/80">
-            Даты проекта: <b>{projectPeriod}</b>. Следующий скан заменит это сообщение.
-          </p>
-        )}
-      </div>
-
-      <div className="flex shrink-0 items-start gap-1">
-        {canShowInCart && (
-          <Button size="sm" variant="outline" className="h-7 text-xs" onClick={onShowInCart}>
-            Показать в корзине
-          </Button>
-        )}
-        <Button
-          size="icon"
-          variant="ghost"
-          className="h-7 w-7 text-muted-foreground"
-          aria-label="Скрыть сообщение"
-          onClick={onClose}
+      <div className="flex items-start gap-3 border-b px-3.5 py-3">
+        <div
+          className={cn(
+            'flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-lg',
+            isError
+              ? 'bg-destructive-subtle text-destructive-subtle-foreground'
+              : isPreview
+                ? 'bg-muted text-muted-foreground'
+                : 'bg-success-subtle text-success-subtle-foreground'
+          )}
         >
-          <X className="h-4 w-4" />
-        </Button>
+          <Icon aria-hidden="true" className="h-4 w-4" />
+        </div>
+
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2 text-sm font-semibold leading-tight">
+            {titleNode}
+            {feedback.quantity ? (
+              <Badge variant="secondary" className="text-[0.625rem]">
+                {feedback.quantity} шт.
+              </Badge>
+            ) : null}
+          </div>
+          <div className="mt-1 break-all text-[0.6875rem] leading-snug text-muted-foreground">
+            <code className="font-mono">{feedback.code}</code>
+            {feedback.equipment?.serial_number
+              ? ` · S/N ${feedback.equipment.serial_number}`
+              : ''}
+            {feedback.equipment?.category_name
+              ? ` · ${feedback.equipment.category_name}`
+              : ''}
+          </div>
+          {!isError && !isPreview && (
+            <p className="mt-1.5 text-xs leading-snug text-foreground/80">
+              Даты проекта: <b>{projectPeriod}</b>.
+            </p>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          {!canShowInCart && !isError && feedback.equipment && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-6 text-[0.71875rem]"
+              onClick={onAdd}
+              data-testid="scan-result-add"
+            >
+              Добавить
+            </Button>
+          )}
+          {canShowInCart && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-6 text-[0.71875rem]"
+              onClick={onShowInCart}
+            >
+              Показать в корзине
+            </Button>
+          )}
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-6 w-6 p-0"
+            aria-label="Скрыть сообщение"
+            onClick={onClose}
+          >
+            <X className="h-3 w-3" aria-hidden="true" />
+          </Button>
+        </div>
       </div>
+
+      {description && (
+        <div className="bg-muted/40 px-3.5 py-3">
+          <p
+            data-testid="scan-result-description"
+            className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border bg-card px-3 py-2.5 text-xs leading-normal text-foreground/80"
+          >
+            {description}
+          </p>
+        </div>
+      )}
     </div>
   );
 }
@@ -441,8 +515,6 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
   }, [highlightedId, dockOpen, entries]);
 
   const projectPeriod = formatPeriod(project.start_date, project.end_date);
-  const clientName = project.client_name ?? project.client?.name;
-  const projectPositions = project.bookings?.length ?? 0;
   const inCartIds = new Set(entries.map((entry) => entry.equipment_id));
 
   const clearFailure = (equipmentId: number) => {
@@ -459,6 +531,16 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
     commit(next);
     reportOutcome(outcome, equipment.name);
     return { outcome, entries: next };
+  };
+
+  /** A catalogue click previews the position; the «+» button owns the cart. */
+  const handlePreviewEquipment = (equipment: Equipment) => {
+    setLastScan({
+      kind: 'preview',
+      code: equipment.barcode,
+      title: equipment.name,
+      equipment
+    });
   };
 
   // Scanning adds straight to the cart — the same immediate feedback the legacy
@@ -632,6 +714,11 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
   const totalUnits = cartTotalUnits(entries);
   const breakdown = cartBreakdown(entries, project.start_date, project.end_date);
   const hasFailures = Object.keys(failedReasons).length > 0;
+  const submitHint = `${
+    breakdown.customDatePositions === 0
+      ? `После добавления ${breakdown.positions === 1 ? 'позиция появится' : 'позиции появятся'} в проекте на периоде ${projectPeriod}.`
+      : `Позиции по датам проекта получат период ${projectPeriod}; позиции со своими датами — свой период.`
+  } Доступность серийных проверим при добавлении: недоступные останутся в корзине с причиной.`;
   const submitLabel = hasFailures && entries.length
     ? `Повторить для ${entries.length} ${positionsGenitive(entries.length)}`
     : entries.length
@@ -649,21 +736,41 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
         </div>
       )}
 
-      {entries.map((entry) => (
-        <CartItemCard
-          key={entry.equipment_id}
-          entry={entry}
-          projectPeriod={projectPeriod}
-          error={failedReasons[entry.equipment_id]}
-          highlighted={highlightedId === entry.equipment_id}
-          disabled={isSubmitting}
-          onQuantity={handleQuantity}
-          onRemove={handleRemove}
-          onToggleProjectDates={handleToggleProjectDates}
-          onSetRange={handleSetRange}
-          onUseCustomDates={handleUseCustomDates}
-        />
-      ))}
+      <Table className="table-fixed text-xs" aria-label="Позиции корзины">
+        <colgroup>
+          <col />
+          <col style={{ width: 86 }} />
+          <col style={{ width: 92 }} />
+          <col style={{ width: 32 }} />
+        </colgroup>
+        <TableHeader className="bg-muted/60">
+          <TableRow className="h-7 hover:bg-muted/60">
+            <TableHead scope="col" className="h-7 py-0">Позиция</TableHead>
+            <TableHead scope="col" className="h-7 py-0">Кол-во</TableHead>
+            <TableHead scope="col" className="h-7 py-0">Даты</TableHead>
+            <TableHead scope="col" className="h-7 w-8 py-0">
+              <span className="sr-only">Действие</span>
+            </TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {entries.map((entry) => (
+            <CartItemRow
+              key={entry.equipment_id}
+              entry={entry}
+              projectPeriod={projectPeriod}
+              error={failedReasons[entry.equipment_id]}
+              highlighted={highlightedId === entry.equipment_id}
+              disabled={isSubmitting}
+              onQuantity={handleQuantity}
+              onRemove={handleRemove}
+              onToggleProjectDates={handleToggleProjectDates}
+              onSetRange={handleSetRange}
+              onUseCustomDates={handleUseCustomDates}
+            />
+          ))}
+        </TableBody>
+      </Table>
     </>
   );
 
@@ -680,69 +787,64 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
         onChange={(event) => setBarcode(event.target.value)}
         onClear={() => setBarcode('')}
         onSubmit={() => void lookupAndAdd(barcode)}
-        placeholder="Сканируйте или введите штрихкод — позиция сразу попадёт в корзину"
+        placeholder="Скан или код — в корзину"
         ariaLabel="Штрихкод оборудования: Enter добавляет позицию в корзину"
-        hint="Скан и ручной ввод штрихкода добавляют позицию в корзину. Каталог ниже ищет по названию."
+        hint="Скан и ручной ввод штрихкода добавляют позицию в корзину. Каталог ищет по названию, S/N и штрихкоду."
         hintId="equipment-scan-hint"
         autoFocus
         testId="scan-input"
       />
 
-      {lastScan && (
-        <ScanResultStrip
-          feedback={lastScan}
-          projectPeriod={projectPeriod}
-          canShowInCart={Boolean(
-            lastScan.equipment && entries.some((entry) => entry.equipment_id === lastScan.equipment?.id)
-          )}
-          onShowInCart={showInCart}
-          onClose={() => setLastScan(null)}
-        />
-      )}
-
-      {lastResult && (
-        <div
-          data-testid="add-equipment-result-banner"
-          role="status"
-          aria-live="polite"
-          className="flex shrink-0 items-center gap-3 rounded-[10px] border border-warning-border bg-warning-subtle px-3.5 py-2.5"
-        >
-          <div className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-lg bg-warning/15 text-warning-subtle-foreground">
-            <AlertTriangle aria-hidden="true" className="h-4 w-4" />
-          </div>
-          <p className="flex-1 text-xs leading-snug text-warning-subtle-foreground">
-            <b className="font-semibold">
-              {lastResult.successCount > 0
-                ? `Добавлено ${lastResult.successCount} из ${lastResult.total} ${positionsGenitive(lastResult.total)}.`
-                : 'Не добавлено ни одной позиции.'}
-            </b>{' '}
-            {entries.length === 1
-              ? 'Осталась 1 позиция'
-              : `Осталось ${entries.length} ${positionsWord(entries.length)}`}{' '}
-            — причины указаны в корзине.
-          </p>
-        </div>
-      )}
-
       <div
         data-testid="add-equipment-columns"
         className="grid min-h-0 gap-4 xl:flex-1 xl:grid-cols-[minmax(0,56fr)_minmax(0,44fr)] xl:gap-6"
       >
-        {/* Catalogue */}
-        <div className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[10px] border bg-card">
-          <div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2">
-            <div className="flex items-center gap-2 text-xs font-semibold">
-              Каталог
-              <Badge variant="secondary" className="text-[0.625rem]">
-                Свободное
-              </Badge>
+        {/* Catalogue column: the scan result and the partial-result banner keep
+            its width, so the cart stays a full-height column on the right. */}
+        <div className="flex min-h-0 min-w-0 flex-col gap-3">
+          {lastScan && (
+            <ScanResultStrip
+              feedback={lastScan}
+              projectPeriod={projectPeriod}
+              canShowInCart={Boolean(
+                lastScan.equipment && entries.some((entry) => entry.equipment_id === lastScan.equipment?.id)
+              )}
+              onAdd={() => {
+                if (lastScan.equipment) push(lastScan.equipment);
+              }}
+              onShowInCart={showInCart}
+              onClose={() => setLastScan(null)}
+            />
+          )}
+
+          {lastResult && (
+            <div
+              data-testid="add-equipment-result-banner"
+              role="status"
+              aria-live="polite"
+              className="flex shrink-0 items-center gap-3 rounded-[10px] border border-warning-border bg-warning-subtle px-3.5 py-2.5"
+            >
+              <div className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-lg bg-warning/15 text-warning-subtle-foreground">
+                <AlertTriangle aria-hidden="true" className="h-4 w-4" />
+              </div>
+              <p className="flex-1 text-xs leading-snug text-warning-subtle-foreground">
+                <b className="font-semibold">
+                  {lastResult.successCount > 0
+                    ? `Добавлено ${lastResult.successCount} из ${lastResult.total} ${positionsGenitive(lastResult.total)}.`
+                    : 'Не добавлено ни одной позиции.'}
+                </b>{' '}
+                {entries.length === 1
+                  ? 'Осталась 1 позиция'
+                  : `Осталось ${entries.length} ${positionsWord(entries.length)}`}{' '}
+                — причины указаны в корзине.
+              </p>
             </div>
-            <span className="truncate text-[0.6875rem] text-muted-foreground">
-              поиск по названию и коду
-            </span>
-          </div>
-          <div className="min-h-0 flex-1 p-2">
-            <EquipmentPicker onAdd={push} inCartIds={inCartIds} />
+          )}
+
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[10px] border bg-card">
+            <div className="min-h-0 flex-1 p-2">
+              <EquipmentPicker onAdd={push} inCartIds={inCartIds} onPreview={handlePreviewEquipment} />
+            </div>
           </div>
         </div>
 
@@ -770,17 +872,6 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
             </Button>
           </div>
 
-          <div className="shrink-0 border-b bg-muted/20 px-3 py-2 text-xs leading-snug">
-            <div className="flex flex-wrap items-center gap-1.5">
-              В проект <b>«{project.name}»</b>
-              <ProjectStatusBadge status={project.status} className="text-[0.625rem]" />
-            </div>
-            <div className="mt-0.5 text-[0.65625rem] text-muted-foreground">
-              {projectPeriod} · уже {projectPositions} {positionsWord(projectPositions)}
-              {clientName ? ` · ${clientName}` : ''}
-            </div>
-          </div>
-
           <div className="min-h-0 flex-1 space-y-2 overflow-auto p-2.5">
             {entries.length === 0 ? (
               <div className="flex flex-col items-center gap-1.5 px-4 py-6 text-center">
@@ -788,99 +879,37 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
                   <PackageOpen aria-hidden="true" className="h-5 w-5" />
                 </div>
                 <div className="text-[0.8125rem] font-semibold">Корзина пуста</div>
-                <p className="max-w-[280px] text-[0.71875rem] leading-snug text-muted-foreground">
-                  Отсканируйте штрихкод или добавьте позицию из каталога — она появится здесь.
-                </p>
-                <ol className="mt-2 flex w-full flex-col gap-1.5 text-left text-[0.6875rem] text-muted-foreground">
-                  <li><b className="mr-1.5 inline-flex h-4 w-4 items-center justify-center rounded-full bg-muted text-[0.59375rem]">1</b>Скан или «+» в каталоге</li>
-                  <li><b className="mr-1.5 inline-flex h-4 w-4 items-center justify-center rounded-full bg-muted text-[0.59375rem]">2</b>Проверьте даты позиции</li>
-                  <li><b className="mr-1.5 inline-flex h-4 w-4 items-center justify-center rounded-full bg-muted text-[0.59375rem]">3</b>Добавьте в проект одной операцией</li>
-                </ol>
-                <div className="mt-1 text-[0.625rem] leading-snug text-muted-foreground">
-                  Даты берутся из проекта: {projectPeriod}.
-                  <br />
-                  Лимиты: {MAX_CART_ITEMS} позиций, {MAX_QUANTITY_PER_ITEM} шт. на несерийную.
-                </div>
               </div>
             ) : (
               cartBody
             )}
           </div>
 
-          {entries.length > 0 && (
-          <div className="shrink-0 space-y-1.5 border-t bg-muted/20 px-3 py-2.5">
-            <div className="flex flex-wrap items-baseline gap-1 text-xs text-muted-foreground">
-              <b className="text-base font-bold leading-none text-foreground">
-                {breakdown.positions}
-              </b>{' '}
-              {positionsWord(breakdown.positions)}
-              <span className="text-border">·</span>
-              <b className="text-base font-bold leading-none text-foreground">
-                {totalUnits}
-              </b>{' '}
-              шт.
-            </div>
-            {breakdown.serializedPositions > 0 && (
-              <div className="text-[0.65625rem] leading-snug text-muted-foreground">
-                Серийные: {breakdown.serializedPositions}{' '}
-                {positionsWord(breakdown.serializedPositions)} по 1 шт.
-                {breakdown.nonSerializedPositions > 0 && (
-                  <>
-                    {' '}· {breakdown.nonSerializedPositions === 1 ? 'несерийная' : 'несерийные'}:{' '}
-                    {breakdown.nonSerializedPositions}{' '}
-                    {positionsWord(breakdown.nonSerializedPositions)},{' '}
-                    {breakdown.nonSerializedUnits} шт.
-                  </>
-                )}
-              </div>
-            )}
-            {breakdown.serializedPositions === 0 && breakdown.nonSerializedPositions > 0 && (
-              <div className="text-[0.65625rem] leading-snug text-muted-foreground">
-                Несерийные: {breakdown.nonSerializedPositions}{' '}
-                {positionsWord(breakdown.nonSerializedPositions)},{' '}
-                {breakdown.nonSerializedUnits} шт.
-              </div>
-            )}
-            <div className="text-[0.65625rem] leading-snug text-muted-foreground">
-              По датам проекта: {breakdown.projectDatePositions}{' '}
-              {positionsWord(breakdown.projectDatePositions)}
-              {breakdown.customDatePositions > 0 && (
-                <> · по своим датам: {breakdown.customDatePositions}</>
-              )}
-            </div>
-            <div className="rounded-md border bg-card px-2 py-1.5 text-[0.6875rem] leading-snug text-muted-foreground">
-              {breakdown.customDatePositions === 0
-                ? `После добавления ${breakdown.positions === 1 ? 'позиция появится' : 'позиции появятся'} в проекте на периоде ${projectPeriod}.`
-                : `Позиции по датам проекта получат период ${projectPeriod}; позиции со своими датами — свой период.`}
-            </div>
-            <div className="text-[0.625rem] leading-snug text-muted-foreground">
-              Стоимость здесь не рассчитывается: батч создаёт бронирования с суммой 0.
-            </div>
-          </div>
-          )}
-
           <div className="shrink-0 space-y-1.5 border-t px-3 py-2.5">
-            <Button
-              className="w-full"
-              data-testid="add-to-project"
-              disabled={!entries.length || isSubmitting || isLookingUp}
-              onClick={() => void handleSubmit()}
-            >
-              {isSubmitting ? (
-                <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Добавление...
-                </>
-              ) : (
-                submitLabel
+            <div className="flex items-center gap-1.5">
+              <Button
+                className="flex-1"
+                data-testid="add-to-project"
+                disabled={!entries.length || isSubmitting || isLookingUp}
+                onClick={() => void handleSubmit()}
+              >
+                {isSubmitting ? (
+                  <>
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Добавление...
+                  </>
+                ) : (
+                  submitLabel
+                )}
+              </Button>
+              {entries.length > 0 && (
+                <Hint label="Что произойдёт при добавлении">{submitHint}</Hint>
               )}
-            </Button>
-            <div className="text-center text-[0.625rem] leading-snug text-muted-foreground">
-              {hasFailures
-                ? 'Или измените даты у позиции и отправьте снова'
-                : entries.length
-                  ? 'Доступность серийных позиций проверим при добавлении: недоступные останутся в корзине с причиной'
-                  : 'Кнопка станет активной, когда в корзине появится первая позиция'}
             </div>
+            {hasFailures && (
+              <div className="text-center text-[0.625rem] leading-snug text-muted-foreground">
+                Или измените даты у позиции и отправьте снова
+              </div>
+            )}
           </div>
         </aside>
       </div>
@@ -936,7 +965,7 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
           <div id="cart-dock-body" className="max-h-[40vh] space-y-1.5 overflow-auto px-3.5 pb-2.5">
             {entries.length === 0 ? (
               <p className="py-3 text-center text-[0.6875rem] text-muted-foreground">
-                Корзина пуста. Отсканируйте штрихкод или добавьте позицию из каталога.
+                Корзина пуста
               </p>
             ) : (
               cartBody
