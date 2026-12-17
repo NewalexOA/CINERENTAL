@@ -27,17 +27,17 @@ const statusConfig: Record<
   active: {
     label: 'Готов к сканированию',
     description: 'Наведите сканер на штрих-код и нажмите кнопку',
-    dotColor: 'bg-green-500',
+    dotColor: 'bg-success',
   },
   inactive: {
     label: 'Сканер неактивен',
     description: 'Сканер не прослушивает ввод',
-    dotColor: 'bg-gray-400',
+    dotColor: 'bg-muted-foreground/60',
   },
   error: {
     label: 'Ошибка сканера',
     description: 'Произошла ошибка сканера',
-    dotColor: 'bg-red-500',
+    dotColor: 'bg-destructive',
   },
 };
 
@@ -123,7 +123,7 @@ export function ScannerStatusCard({
               />
               {/* Pulsing ring for active state */}
               {status === 'active' && (
-                <div className="absolute inset-0 h-2.5 w-2.5 rounded-full bg-green-400 animate-ping" />
+                <div className="absolute inset-0 h-2.5 w-2.5 rounded-full bg-success/60 animate-ping" />
               )}
             </div>
             <p className="font-medium text-sm">{config.label}</p>
@@ -139,23 +139,23 @@ export function ScannerStatusCard({
         {status === 'error' && error && (
           <div className="space-y-3 pt-2">
             {/* Error message */}
-            <div className="rounded-md bg-red-50 border border-red-200 p-3">
+            <div className="rounded-md bg-destructive-subtle border border-destructive-border p-3">
               <div className="flex gap-2">
-                <AlertCircle className="h-4 w-4 text-red-600 flex-shrink-0 mt-0.5" />
-                <p className="text-sm text-red-800">{error}</p>
+                <AlertCircle className="h-4 w-4 text-destructive-subtle-foreground flex-shrink-0 mt-0.5" />
+                <p className="text-sm text-destructive-subtle-foreground">{error}</p>
               </div>
             </div>
 
             {/* Recommendations */}
             {recommendations.length > 0 && (
-              <div className="rounded-md bg-blue-50 border border-blue-200 p-3">
-                <p className="text-xs font-medium text-blue-900 mb-2">
+              <div className="rounded-md bg-info-subtle border border-info-border p-3">
+                <p className="text-xs font-medium text-info-subtle-foreground mb-2">
                   Рекомендации:
                 </p>
-                <ul className="space-y-1 text-xs text-blue-800">
+                <ul className="space-y-1 text-xs text-info-subtle-foreground">
                   {recommendations.map((rec, index) => (
                     <li key={index} className="flex gap-2">
-                      <span className="text-blue-400">•</span>
+                      <span className="text-info-subtle-foreground/70">•</span>
                       <span>{rec}</span>
                     </li>
                   ))}
@@ -180,10 +180,10 @@ export function ScannerStatusCard({
 
         {/* Instructions for active state */}
         {status === 'active' && (
-          <div className="rounded-md bg-blue-50 border border-blue-200 p-3">
+          <div className="rounded-md bg-info-subtle border border-info-border p-3">
             <div className="flex gap-2">
-              <Scan className="h-4 w-4 text-blue-600 flex-shrink-0 mt-0.5" />
-              <div className="text-xs text-blue-800 space-y-1">
+              <Scan className="h-4 w-4 text-info-subtle-foreground flex-shrink-0 mt-0.5" />
+              <div className="text-xs text-info-subtle-foreground space-y-1">
                 <p className="font-medium">Как сканировать:</p>
                 <ol className="list-decimal list-inside space-y-0.5 ml-1">
                   <li>Наведите сканер на штрих-код</li>
