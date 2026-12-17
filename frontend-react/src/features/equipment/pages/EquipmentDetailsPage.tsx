@@ -7,7 +7,6 @@ import { ArrowLeft, QrCode, Tag, DollarSign, Calendar, Save, Pencil, Trash2, Cop
 import { Input } from '../../../components/ui/input';
 import { DateTimeRangePicker } from '../../../components/ui/date-range-picker';
 import { DateRange } from 'react-day-picker';
-import { Badge } from '../../../components/ui/badge';
 import { Textarea } from '../../../components/ui/textarea';
 import { toast } from 'sonner';
 import { useState, useEffect, useMemo } from 'react';
@@ -26,15 +25,8 @@ import {
 import { format, parseISO } from 'date-fns';
 import { DATE_FORMAT } from '../../../lib/date-formats';
 import { BookingStatus } from '../../../services/bookings';
-import { EquipmentStatus } from '../../../types/equipment';
-
-const equipmentStatusMap: Record<string, { label: string, variant: "default" | "secondary" | "destructive" | "outline" | "success" | "warning" }> = {
-  [EquipmentStatus.AVAILABLE]: { label: 'Доступно', variant: 'success' },
-  [EquipmentStatus.RENTED]: { label: 'В аренде', variant: 'default' },
-  [EquipmentStatus.MAINTENANCE]: { label: 'Обслуживание', variant: 'warning' },
-  [EquipmentStatus.BROKEN]: { label: 'Сломано', variant: 'destructive' },
-  [EquipmentStatus.RETIRED]: { label: 'Списано', variant: 'secondary' },
-};
+import { EquipmentStatusBadge } from '../components/EquipmentStatusBadge';
+import { BookingStatusBadge } from '../../bookings/components/BookingStatusBadge';
 
 export default function EquipmentDetailsPage() {
   const { id } = useParams<{ id: string }>();
@@ -190,15 +182,6 @@ export default function EquipmentDetailsPage() {
   // Reset page when filters change
   useEffect(() => { setBookingPage(1); }, [bookingSearch, bookingDateRange]);
 
-  const bookingStatusMap: Record<string, { label: string, variant: "default" | "secondary" | "destructive" | "outline" | "success" | "warning" }> = {
-    [BookingStatus.PENDING]: { label: 'Ожидание', variant: 'secondary' },
-    [BookingStatus.CONFIRMED]: { label: 'Подтверждено', variant: 'default' },
-    [BookingStatus.ACTIVE]: { label: 'Активно', variant: 'success' },
-    [BookingStatus.COMPLETED]: { label: 'Завершено', variant: 'outline' },
-    [BookingStatus.CANCELLED]: { label: 'Отменено', variant: 'destructive' },
-    [BookingStatus.OVERDUE]: { label: 'Просрочено', variant: 'warning' }
-  };
-
   if (isLoading) return <div className="p-8 text-center text-muted-foreground">Загрузка...</div>;
   if (error || !equipment) return <div className="p-8 text-center text-destructive">Оборудование не найдено</div>;
 
@@ -211,9 +194,7 @@ export default function EquipmentDetailsPage() {
         <div className="flex items-start justify-between">
           <h1 className="text-2xl font-bold tracking-tight">{equipment.name}</h1>
           <div className="flex items-center gap-2">
-            <Badge variant={equipmentStatusMap[equipment.status]?.variant || 'outline'}>
-              {equipmentStatusMap[equipment.status]?.label || equipment.status}
-            </Badge>
+            <EquipmentStatusBadge status={equipment.status} />
             <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => setIsEditOpen(true)}>
               <Pencil className="mr-1 h-3 w-3" /> Редактировать
             </Button>
@@ -336,20 +317,18 @@ export default function EquipmentDetailsPage() {
                         )}
                       </TableCell>
                       <TableCell className="py-1">
-                        <Link to={`/clients/${booking.client_id}`} className="hover:underline text-muted-foreground hover:text-primary transition-colors text-[10px]">
+                        <Link to={`/clients/${booking.client_id}`} className="hover:underline text-muted-foreground hover:text-primary transition-colors text-[0.625rem]">
                           {booking.client_name}
                         </Link>
                       </TableCell>
-                      <TableCell className="py-1 text-[10px] text-muted-foreground">
+                      <TableCell className="py-1 text-[0.625rem] text-muted-foreground">
                         <div className="flex items-center gap-1">
                           <Calendar className="h-3 w-3" />
                           {format(parseISO(booking.start_date), DATE_FORMAT)} - {format(parseISO(booking.end_date), DATE_FORMAT)}
                         </div>
                       </TableCell>
                       <TableCell className="py-1">
-                        <Badge variant={bookingStatusMap[booking.booking_status]?.variant || 'outline'} className="text-[10px] h-4 px-1 w-fit whitespace-nowrap">
-                          {bookingStatusMap[booking.booking_status]?.label || booking.booking_status}
-                        </Badge>
+                        <BookingStatusBadge status={booking.booking_status} />
                       </TableCell>
                     </TableRow>
                   ))}

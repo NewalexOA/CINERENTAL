@@ -345,8 +345,17 @@ export default function ScannerPage() {
       setFeedbackType(undefined);
     },
     onFocusSearch: () => {
+      const openDialog = document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]');
+      if (openDialog) {
+        return false;
+      }
       const searchInput = document.querySelector<HTMLInputElement>('[data-search-input]');
-      searchInput?.focus();
+      if (!searchInput) {
+        return false;
+      }
+      searchInput.focus();
+      searchInput.select();
+      return document.activeElement === searchInput;
     },
     enabled: true,
   });
