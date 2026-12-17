@@ -181,7 +181,11 @@ function safeReadStorage(storageKey: string): Record<string, unknown> | null {
     localStorage.removeItem(storageKey);
     return null;
   } catch {
-    localStorage.removeItem(storageKey);
+    try {
+      localStorage.removeItem(storageKey);
+    } catch {
+      // Storage is unavailable entirely; filters simply will not persist.
+    }
     return null;
   }
 }
@@ -196,20 +200,24 @@ function syncToStorage<S extends Schema>(
   schema: S,
   defaults: SchemaValues<S>,
 ): void {
-  const payload: Record<string, string | number> = {};
-  for (const key of Object.keys(schema)) {
-    const def = schema[key];
-    if (def.persist === false) continue;
-    const value = (values as Record<string, string | number | null>)[key];
-    const defaultValue = (defaults as Record<string, string | number | null>)[key];
-    if (value !== null && value !== defaultValue) {
-      payload[key] = value;
+  try {
+    const payload: Record<string, string | number> = {};
+    for (const key of Object.keys(schema)) {
+      const def = schema[key];
+      if (def.persist === false) continue;
+      const value = (values as Record<string, string | number | null>)[key];
+      const defaultValue = (defaults as Record<string, string | number | null>)[key];
+      if (value !== null && value !== defaultValue) {
+        payload[key] = value;
+      }
     }
-  }
-  if (Object.keys(payload).length === 0) {
-    localStorage.removeItem(storageKey);
-  } else {
-    localStorage.setItem(storageKey, JSON.stringify(payload));
+    if (Object.keys(payload).length === 0) {
+      localStorage.removeItem(storageKey);
+    } else {
+      localStorage.setItem(storageKey, JSON.stringify(payload));
+    }
+  } catch {
+    // Storage can be full or blocked (privacy mode); persistence is optional.
   }
 }
 
@@ -278,7 +286,12 @@ export function useUrlState<S extends Schema>(
   useLayoutEffect(() => {
     if (resolved.needsSync) {
       setSearchParams(
-        toSearchParams(resolved.values, schemaRef.current, defaults),
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          const restored = toSearchParams(resolved.values, schemaRef.current, defaults);
+          restored.forEach((value, key) => next.set(key, value));
+          return next;
+        },
         { replace: true },
       );
     }

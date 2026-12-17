@@ -19,29 +19,19 @@ import {
   SelectValue
 } from '../../../components/ui/select';
 import { Checkbox } from '../../../components/ui/checkbox';
-import { Badge } from '../../../components/ui/badge';
+import {
+  BookingPaymentStatusBadge,
+  BookingStatusBadge,
+} from '../components/BookingStatusBadge';
+import {
+  bookingStatusPresentation,
+  paymentStatusPresentation,
+} from '../utils/statusPresentation';
 import { Search, X, Calendar as CalendarIcon } from 'lucide-react';
 import { format, parseISO } from 'date-fns';
 import { DATE_TIME_FORMAT } from '../../../lib/date-formats';
 import { DateTimeRangePicker } from '../../../components/ui/date-range-picker';
 import { PaginationControls } from '../../../components/ui/pagination-controls';
-
-const bookingStatusMap: Record<string, { label: string, variant: "default" | "secondary" | "destructive" | "outline" | "success" | "warning" }> = {
-  [BookingStatus.PENDING]: { label: 'Ожидает', variant: 'secondary' },
-  [BookingStatus.CONFIRMED]: { label: 'Подтверждено', variant: 'default' },
-  [BookingStatus.ACTIVE]: { label: 'Активно', variant: 'success' },
-  [BookingStatus.COMPLETED]: { label: 'Завершено', variant: 'outline' },
-  [BookingStatus.CANCELLED]: { label: 'Отменено', variant: 'destructive' },
-  [BookingStatus.OVERDUE]: { label: 'Просрочено', variant: 'destructive' },
-};
-
-const paymentStatusMap: Record<string, { label: string, variant: "default" | "secondary" | "destructive" | "outline" | "success" | "warning" }> = {
-  [PaymentStatus.PENDING]: { label: 'Не оплачено', variant: 'destructive' },
-  [PaymentStatus.PARTIAL]: { label: 'Частично', variant: 'warning' },
-  [PaymentStatus.PAID]: { label: 'Оплачено', variant: 'success' },
-  [PaymentStatus.REFUNDED]: { label: 'Возврат', variant: 'secondary' },
-  [PaymentStatus.OVERDUE]: { label: 'Просрочено', variant: 'destructive' },
-};
 
 export default function BookingsPage() {
   const [page, setPage] = useState(1);
@@ -56,7 +46,7 @@ export default function BookingsPage() {
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['bookings', page, size, clientSearch, equipmentSearch, bookingStatus, paymentStatus, activeOnly, startDate, endDate],
     queryFn: () => bookingsService.getPaginated({
       page,
@@ -101,10 +91,14 @@ export default function BookingsPage() {
             <div className="relative">
               <Search className="absolute left-2 top-2 h-3 w-3 text-muted-foreground" />
               <Input
+                type="search"
+                name="client_search"
+                aria-label="Поиск по клиенту"
                 placeholder="Поиск клиента..."
                 className="h-7 pl-7 text-xs"
                 value={clientSearch}
                 onChange={(e) => { setClientSearch(e.target.value); setPage(1); }}
+                autoFocus
               />
             </div>
           </div>
@@ -113,6 +107,9 @@ export default function BookingsPage() {
             <div className="relative">
               <Search className="absolute left-2 top-2 h-3 w-3 text-muted-foreground" />
               <Input
+                type="search"
+                name="equipment_search"
+                aria-label="Поиск по оборудованию"
                 placeholder="Поиск оборудования..."
                 className="h-7 pl-7 text-xs"
                 value={equipmentSearch}
@@ -131,7 +128,7 @@ export default function BookingsPage() {
                </SelectTrigger>
                <SelectContent>
                  <SelectItem value="all">Все статусы</SelectItem>
-                 {Object.entries(bookingStatusMap).map(([key, val]) => (
+                 {Object.entries(bookingStatusPresentation).map(([key, val]) => (
                    <SelectItem key={key} value={key}>{val.label}</SelectItem>
                  ))}
                </SelectContent>
@@ -148,7 +145,7 @@ export default function BookingsPage() {
                </SelectTrigger>
                <SelectContent>
                  <SelectItem value="all">Все статусы</SelectItem>
-                 {Object.entries(paymentStatusMap).map(([key, val]) => (
+                 {Object.entries(paymentStatusPresentation).map(([key, val]) => (
                    <SelectItem key={key} value={key}>{val.label}</SelectItem>
                  ))}
                </SelectContent>
@@ -198,7 +195,23 @@ export default function BookingsPage() {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {isLoading ? (
+            {error ? (
+              <TableRow>
+                <TableCell colSpan={6} className="h-32">
+                  <div className="flex flex-col items-center justify-center gap-2">
+                    <p className="text-sm font-medium text-destructive-subtle-foreground">
+                      Не удалось загрузить бронирования
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      Сервер не ответил. Проверьте подключение и повторите запрос.
+                    </p>
+                    <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => refetch()}>
+                      Повторить
+                    </Button>
+                  </div>
+                </TableCell>
+              </TableRow>
+            ) : isLoading ? (
                <TableRow><TableCell colSpan={6} className="h-24 text-center">Загрузка...</TableCell></TableRow>
             ) : data?.items.map((item) => (
               <TableRow key={item.id} className="h-8">
@@ -208,11 +221,11 @@ export default function BookingsPage() {
                 <TableCell className="py-1">
                   <div className="flex flex-col">
                     <span className="truncate max-w-[200px]">{item.equipment_name}</span>
-                    {item.quantity > 1 && <span className="text-[10px] text-muted-foreground">x{item.quantity}</span>}
+                    {item.quantity > 1 && <span className="text-[0.625rem] text-muted-foreground">x{item.quantity}</span>}
                   </div>
                 </TableCell>
                 <TableCell className="py-1">
-                  <div className="flex flex-col text-[10px]">
+                  <div className="flex flex-col text-[0.625rem]">
                      <span className="flex items-center gap-1">
                        <CalendarIcon className="h-3 w-3 text-muted-foreground" />
                        {format(parseISO(item.start_date), DATE_TIME_FORMAT)} - {format(parseISO(item.end_date), DATE_TIME_FORMAT)}
@@ -227,14 +240,10 @@ export default function BookingsPage() {
                   ) : '-'}
                 </TableCell>
                 <TableCell className="py-1">
-                  <Badge variant={bookingStatusMap[item.booking_status]?.variant || 'outline'} className="px-1.5 py-0 text-[10px] h-5">
-                    {bookingStatusMap[item.booking_status]?.label || item.booking_status}
-                  </Badge>
+                  <BookingStatusBadge status={item.booking_status} />
                 </TableCell>
                 <TableCell className="py-1">
-                   <Badge variant={paymentStatusMap[item.payment_status]?.variant || 'outline'} className="px-1.5 py-0 text-[10px] h-5">
-                    {paymentStatusMap[item.payment_status]?.label || item.payment_status}
-                  </Badge>
+                   <BookingPaymentStatusBadge status={item.payment_status} />
                 </TableCell>
               </TableRow>
             ))}
@@ -245,15 +254,17 @@ export default function BookingsPage() {
         </Table>
       </div>
 
-      <PaginationControls
-        currentPage={page}
-        totalPages={data?.pages || 1}
-        pageSize={size}
-        totalItems={data?.total || 0}
-        onPageChange={setPage}
-        onPageSizeChange={(s) => { setSize(s); setPage(1); }}
-        disabled={isLoading}
-      />
+      {!error && (
+        <PaginationControls
+          currentPage={page}
+          totalPages={data?.pages || 1}
+          pageSize={size}
+          totalItems={data?.total || 0}
+          onPageChange={setPage}
+          onPageSizeChange={(s) => { setSize(s); setPage(1); }}
+          disabled={isLoading}
+        />
+      )}
     </div>
   );
 }

@@ -76,7 +76,7 @@ class DockerManager:
         self.logger = logging.getLogger('DockerManager')
         self.logger.setLevel(logging.DEBUG)
 
-        file_handler = logging.FileHandler(self.log_file)
+        file_handler = logging.FileHandler(self.log_file, encoding='utf-8')
         file_handler.setLevel(logging.DEBUG)
 
         console_handler = logging.StreamHandler()
@@ -247,6 +247,8 @@ class DockerManager:
                     shell=True,
                     capture_output=capture_output,
                     text=True,
+                    encoding='utf-8',
+                    errors='replace',
                     check=check,
                     env=env,
                 )

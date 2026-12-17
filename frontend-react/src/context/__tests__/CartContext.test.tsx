@@ -90,4 +90,37 @@ describe('CartContext quantity handling', () => {
 
     expect(result.current.items.map((i) => i.quantity)).toEqual([1, 1, 1]);
   });
+
+  it('keeps serialized equipment at one unit whatever the caller sends', () => {
+    const { result } = renderHook(() => useCart(), { wrapper });
+
+    act(() => {
+      result.current.addItem(makeEquipment({ id: 5, serial_number: 'SN-5' }), 3);
+    });
+
+    expect(result.current.items[0].quantity).toBe(1);
+  });
+
+  it('does not stack a serialized item when it is added twice', () => {
+    const { result } = renderHook(() => useCart(), { wrapper });
+
+    act(() => {
+      result.current.addItem(makeEquipment({ id: 5, serial_number: 'SN-5' }));
+      result.current.addItem(makeEquipment({ id: 5, serial_number: 'SN-5' }));
+    });
+
+    expect(result.current.items).toHaveLength(1);
+    expect(result.current.items[0].quantity).toBe(1);
+  });
+
+  it('ignores quantity edits for serialized equipment', () => {
+    const { result } = renderHook(() => useCart(), { wrapper });
+
+    act(() => {
+      result.current.addItem(makeEquipment({ id: 5, serial_number: 'SN-5' }));
+      result.current.updateQuantity(5, 4);
+    });
+
+    expect(result.current.items[0].quantity).toBe(1);
+  });
 });

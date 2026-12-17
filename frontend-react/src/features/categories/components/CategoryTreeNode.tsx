@@ -81,7 +81,7 @@ export const CategoryTreeNode = memo(function CategoryTreeNode({
               <Button
                 variant="ghost"
                 size="icon"
-                className="h-5 w-5 p-0 hover:bg-transparent"
+                className="h-6 w-6 p-0 hover:bg-transparent"
                 aria-label={isExpanded ? "Свернуть" : "Развернуть"}
               >
                 {isExpanded ? (
@@ -111,9 +111,9 @@ export const CategoryTreeNode = memo(function CategoryTreeNode({
             {/* Folder/file icon */}
             {node.hasChildren ? (
               isExpanded ? (
-                <FolderOpen className="h-4 w-4 text-amber-500 shrink-0" />
+                <FolderOpen className="h-4 w-4 text-warning shrink-0" />
               ) : (
-                <Folder className="h-4 w-4 text-amber-500 shrink-0" />
+                <Folder className="h-4 w-4 text-warning shrink-0" />
               )
             ) : (
               <FileText className="h-4 w-4 text-muted-foreground shrink-0" />
@@ -134,7 +134,7 @@ export const CategoryTreeNode = memo(function CategoryTreeNode({
           <Button
             variant="ghost"
             size="icon"
-            className="h-5 w-5 p-0 opacity-0 group-hover:opacity-100"
+            className="h-6 w-6 p-0 opacity-0 group-hover:opacity-100"
             aria-label="Добавить подкатегорию"
             onClick={() => onAddChild(node.id)}
           >
