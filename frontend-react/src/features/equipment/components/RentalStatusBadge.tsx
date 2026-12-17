@@ -1,4 +1,4 @@
-import { Badge } from '../../../components/ui/badge';
+import { StatusBadge } from '@/design-system/components/StatusBadge';
 import {
   HoverCard,
   HoverCardContent,
@@ -10,6 +10,10 @@ import { ru } from 'date-fns/locale';
 import { Info } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { cn } from '../../../lib/utils';
+import {
+  getEquipmentStatusPresentation,
+  getRentalStatusPresentation,
+} from '../utils/statusPresentation';
 
 interface RentalStatusBadgeProps {
   rentalStatus?: RentalStatus;
@@ -17,27 +21,6 @@ interface RentalStatusBadgeProps {
   activeProjects?: ActiveProject[];
   equipmentStatus?: EquipmentStatus;
 }
-
-const statusConfig: Record<
-  RentalStatus,
-  { variant: 'success' | 'default' | 'destructive' | 'warning' | 'secondary'; label: string }
-> = {
-  available: { variant: 'success', label: 'Свободен' },
-  'on-project': { variant: 'default', label: 'На проекте' },
-  unavailable: { variant: 'destructive', label: 'Недоступен' },
-};
-
-// Equipment status config for unavailable items
-const equipmentStatusConfig: Record<
-  EquipmentStatus,
-  { variant: 'success' | 'default' | 'destructive' | 'warning' | 'secondary'; label: string }
-> = {
-  [EquipmentStatus.AVAILABLE]: { variant: 'success', label: 'Доступно' },
-  [EquipmentStatus.RENTED]: { variant: 'default', label: 'В аренде' },
-  [EquipmentStatus.MAINTENANCE]: { variant: 'warning', label: 'Обслуживание' },
-  [EquipmentStatus.BROKEN]: { variant: 'destructive', label: 'Сломано' },
-  [EquipmentStatus.RETIRED]: { variant: 'secondary', label: 'Списано' },
-};
 
 type ProjectDateStatus = 'past' | 'current' | 'future';
 
@@ -112,25 +95,18 @@ export function RentalStatusBadge({
   equipmentStatus,
 }: RentalStatusBadgeProps) {
   // For unavailable status, show actual equipment status if provided
-  let config = statusConfig[rentalStatus];
-  let displayText = rentalStatusDisplay || config.label;
+  let presentation = getRentalStatusPresentation(rentalStatus);
+  let displayText = rentalStatusDisplay || presentation.label;
 
   if (rentalStatus === 'unavailable' && equipmentStatus && equipmentStatus !== EquipmentStatus.AVAILABLE) {
-    const eqConfig = equipmentStatusConfig[equipmentStatus];
-    config = eqConfig;
-    displayText = eqConfig.label;
+    const eqPresentation = getEquipmentStatusPresentation(equipmentStatus);
+    presentation = eqPresentation;
+    displayText = eqPresentation.label;
   }
 
   // If not on project or no projects, show simple badge
   if (rentalStatus !== 'on-project' || activeProjects.length === 0) {
-    return (
-      <Badge
-        variant={config.variant}
-        className="px-1.5 py-0 text-[10px] h-5 whitespace-nowrap"
-      >
-        {displayText}
-      </Badge>
-    );
+    return <StatusBadge tone={presentation.tone}>{displayText}</StatusBadge>;
   }
 
   // Filter out past projects - only show current and future
@@ -145,13 +121,13 @@ export function RentalStatusBadge({
     <HoverCard openDelay={200} closeDelay={100}>
       <HoverCardTrigger asChild>
         <span className="inline-flex">
-          <Badge
-            variant={config.variant}
-            className="px-1.5 py-0 text-[10px] h-5 whitespace-nowrap cursor-pointer hover:opacity-80 transition-opacity gap-1"
+          <StatusBadge
+            tone={presentation.tone}
+            icon={Info}
+            className="cursor-pointer transition-opacity hover:opacity-80"
           >
             {displayText}
-            <Info className="h-3 w-3 opacity-70" />
-          </Badge>
+          </StatusBadge>
         </span>
       </HoverCardTrigger>
       <HoverCardContent

@@ -34,17 +34,25 @@ interface DateTimeRangePickerProps {
   setDate: (date: DateRange | undefined) => void
   className?: string
   placeholder?: string
+  /** Disables every control and keeps the popover closed (e.g. during a submit). */
+  disabled?: boolean
 }
 
 export function DateTimeRangePicker({
   date,
   setDate,
   className,
-  placeholder = "Выберите период"
+  placeholder = "Выберите период",
+  disabled = false
 }: DateTimeRangePickerProps) {
   const [open, setOpen] = React.useState(false)
   // Local state buffers intermediate selection (when only "from" is picked)
   const [localDate, setLocalDate] = React.useState<DateRange | undefined>(date)
+
+  // A picker that becomes disabled mid-edit must not keep its popover open.
+  React.useEffect(() => {
+    if (disabled) setOpen(false)
+  }, [disabled])
 
   // Text input state
   const [inputValue, setInputValue] = React.useState("")
@@ -177,6 +185,8 @@ export function DateTimeRangePicker({
   }
 
   const handleOpenChange = (isOpen: boolean) => {
+    // A disabled picker never opens, even if the popover asks to.
+    if (disabled && isOpen) return
     if (!isOpen && (!localDate || (localDate.from && !localDate.to))) {
       // Popover closing with incomplete or cleared selection — reset to external date
       setLocalDate(date)
@@ -188,6 +198,7 @@ export function DateTimeRangePicker({
     <div className={cn("flex items-center gap-1", className)}>
       <Input
         value={inputValue}
+        disabled={disabled}
         onChange={(e) => { setInputValue(e.target.value); setInputError(false) }}
         onBlur={handleInputBlur}
         onKeyDown={handleInputKeyDown}
@@ -199,12 +210,13 @@ export function DateTimeRangePicker({
           inputError && "border-destructive focus-visible:ring-destructive"
         )}
       />
-      <Popover open={open} onOpenChange={handleOpenChange}>
+      <Popover open={open && !disabled} onOpenChange={handleOpenChange}>
         <PopoverTrigger asChild>
           <Button
             variant="outline"
             size="icon"
             className="h-9 w-9 shrink-0"
+            disabled={disabled}
             aria-label="Открыть календарь"
             aria-haspopup="dialog"
             aria-expanded={open}
@@ -231,6 +243,7 @@ export function DateTimeRangePicker({
                      <Input
                        type="time"
                        value={startTime}
+                       disabled={disabled}
                        onChange={(e) => handleTimeChange('start', e.target.value)}
                        className="h-8 pl-7 text-xs"
                      />
@@ -243,6 +256,7 @@ export function DateTimeRangePicker({
                      <Input
                        type="time"
                        value={endTime}
+                       disabled={disabled}
                        onChange={(e) => handleTimeChange('end', e.target.value)}
                        className="h-8 pl-7 text-xs"
                      />
