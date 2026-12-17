@@ -180,7 +180,8 @@ export interface KeyboardShortcut {
   shiftKey?: boolean;
   altKey?: boolean;
   description: string;
-  action: () => void;
+  /** Return false to let the browser handle the key instead. */
+  action: () => void | boolean;
 }
 
 // ============================================================================

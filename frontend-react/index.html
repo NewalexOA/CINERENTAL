@@ -2,8 +2,43 @@
 <html lang="ru">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/vite.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=0" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0a0a0a" media="(prefers-color-scheme: dark)" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/png" sizes="180x180" href="/favicon.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/favicon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      (() => {
+        try {
+          const stored = localStorage.getItem('cinerental-theme');
+          const preference = stored === 'light' || stored === 'dark' ? stored : 'system';
+          const systemDark =
+            window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          const resolved = preference === 'system' ? (systemDark ? 'dark' : 'light') : preference;
+          const root = document.documentElement;
+
+          root.classList.add(resolved);
+          root.dataset.theme = resolved;
+          root.style.colorScheme = resolved;
+          root.dataset.density =
+            localStorage.getItem('cinerental-density') === 'compact' ? 'compact' : 'comfortable';
+
+          if (preference !== 'system') {
+            document
+              .querySelector('meta[name="color-scheme"]')
+              .setAttribute('content', preference);
+          }
+        } catch {
+          // Storage can be blocked; the page still follows the OS preference.
+        }
+      })();
+    </script>
     <title>ACT Rental</title>
   </head>
   <body>
