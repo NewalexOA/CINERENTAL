@@ -44,7 +44,7 @@ markupsafe==3.0.3
     # via
     #   jinja2
     #   mako
-pillow==12.3.0
+pillow==13.0.0
     # via
     #   python-barcode
     #   treepoem
