@@ -139,6 +139,9 @@ export function useBarcodeScanner({
 
       // Handle Enter key - process buffered barcode
       if (e.key === 'Enter') {
+        if (buffer.current.length === 0) {
+          return;
+        }
         e.preventDefault();
         processBarcode();
         return;

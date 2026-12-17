@@ -167,9 +167,9 @@ class TestEquipmentStatusManagement:
         # Complete first booking
         await booking_service.change_status(booking1.id, BookingStatus.COMPLETED)
 
-        # Equipment should be AVAILABLE again
+        # The second booking is still ACTIVE, so the equipment stays RENTED
         equipment = await equipment_service.get_equipment(test_equipment.id)
-        assert equipment.status == EquipmentStatus.AVAILABLE
+        assert equipment.status == EquipmentStatus.RENTED
 
         # Second booking is already ACTIVE by default
         # Refresh equipment status to update it to RENTED based on second booking

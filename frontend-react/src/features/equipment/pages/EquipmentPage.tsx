@@ -26,30 +26,67 @@ import {
 import { EquipmentFormDialog } from '../components/EquipmentFormDialog';
 import { EquipmentDeleteDialog } from '../components/EquipmentDeleteDialog';
 import { RentalStatusBadge } from '../components/RentalStatusBadge';
+import { equipmentStatusPresentation } from '../utils/statusPresentation';
 import { Plus, Search, QrCode, Pencil, Trash2, ScanLine } from 'lucide-react';
 import { useScanSession } from '../../scanner/hooks/useScanSession';
 import type { SessionItem } from '../../scanner/types/scanner.types';
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import { flattenCategories } from '../../../utils/category-utils';
 import { PaginationControls } from '../../../components/ui/pagination-controls';
+import { useUrlState } from '../../../hooks/useUrlState';
+import { useDebounce } from '../../../hooks/useDebounce';
 
-const statusMap: Record<string, { label: string, variant: "default" | "secondary" | "destructive" | "outline" | "success" | "warning" }> = {
-  [EquipmentStatus.AVAILABLE]: { label: 'Доступно', variant: 'success' },
-  [EquipmentStatus.RENTED]: { label: 'В аренде', variant: 'default' },
-  [EquipmentStatus.MAINTENANCE]: { label: 'Обслуживание', variant: 'warning' },
-  [EquipmentStatus.BROKEN]: { label: 'Сломано', variant: 'destructive' },
-  [EquipmentStatus.RETIRED]: { label: 'Списано', variant: 'secondary' },
-};
+const MAX_SEARCH_LENGTH = 255;
+
+const equipmentUrlSchema = {
+  page:       { type: 'number', default: 1, persist: false },
+  size:       { type: 'number', default: 20 },
+  search:     { type: 'string', default: '' },
+  status:     { type: 'string', default: '' },
+  categoryId: { type: 'number', default: null },
+} as const;
 
 export default function EquipmentPage() {
   const queryClient = useQueryClient();
-  const [page, setPage] = useState(1);
-  const [size, setSize] = useState(20);
-  const [search, setSearch] = useState('');
-  const [status, setStatus] = useState<EquipmentStatus | ''>('');
-  const [categoryId, setCategoryId] = useState<number | ''>('');
+  const { values: urlState, setParams } = useUrlState(equipmentUrlSchema, {
+    storageKey: 'equipment-filters',
+  });
+  const { page, size } = urlState;
+  const status = Object.prototype.hasOwnProperty.call(
+    equipmentStatusPresentation,
+    urlState.status,
+  )
+    ? (urlState.status as EquipmentStatus)
+    : '';
+  const categoryId =
+    urlState.categoryId !== null && urlState.categoryId > 0 ? urlState.categoryId : null;
+  const search = urlState.search.slice(0, MAX_SEARCH_LENGTH);
+
+  const [searchInput, setSearchInput] = useState(search);
+  const debouncedSearch = useDebounce(searchInput, 300);
+  const lastCommittedSearch = useRef(search);
+
+  useEffect(() => {
+    if (debouncedSearch !== lastCommittedSearch.current) {
+      lastCommittedSearch.current = debouncedSearch;
+      setParams({ search: debouncedSearch, page: 1 });
+    }
+  }, [debouncedSearch, setParams]);
+
+  useEffect(() => {
+    if (search !== lastCommittedSearch.current) {
+      lastCommittedSearch.current = search;
+      setSearchInput(search);
+    }
+  }, [search]);
+
+  useEffect(() => {
+    if (urlState.search.length > MAX_SEARCH_LENGTH) {
+      setParams({ search, page: 1 });
+    }
+  }, [urlState.search, search, setParams]);
 
   // Dialog states
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -64,14 +101,14 @@ export default function EquipmentPage() {
 
   const flattenedCategories = useMemo(() => categories ? flattenCategories(categories) : [], [categories]);
 
-  const { data, isLoading, error } = useQuery({
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['equipment', page, size, search, status, categoryId],
     queryFn: () => equipmentService.getPaginated({
       page,
       size,
       query: search || undefined,
-      status: status as EquipmentStatus || undefined,
-      category_id: categoryId as number || undefined
+      status: status || undefined,
+      category_id: categoryId ?? undefined
     })
   });
 
@@ -151,8 +188,7 @@ export default function EquipmentPage() {
   };
 
   const handleSearchChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setSearch(e.target.value);
-    setPage(1);
+    setSearchInput(e.target.value);
   };
 
   const handleCreate = async (data: EquipmentCreate) => {
@@ -171,7 +207,10 @@ export default function EquipmentPage() {
     }
   };
 
-  if (error) return <div className="p-8 text-center text-destructive">Ошибка загрузки данных</div>;
+  const handleResetFilters = () => {
+    setSearchInput('');
+    setParams({ search: '', status: '', categoryId: null, page: 1 });
+  };
 
   return (
     <div className="h-full flex flex-col space-y-2">
@@ -180,23 +219,28 @@ export default function EquipmentPage() {
           <div className="relative w-full sm:w-64">
             <Search className="absolute left-2 top-2 h-3 w-3 text-muted-foreground" />
             <Input
+              type="search"
+              name="search"
+              aria-label="Поиск оборудования"
               placeholder="Поиск..."
               className="h-7 pl-7 text-xs"
-              value={search}
+              value={searchInput}
               onChange={handleSearchChange}
+              maxLength={MAX_SEARCH_LENGTH}
+              autoFocus
             />
           </div>
 
           <Select
             value={status || "all"}
-            onValueChange={(val) => { setStatus(val === 'all' ? '' : val as EquipmentStatus); setPage(1); }}
+            onValueChange={(val) => { setParams({ status: val === 'all' ? '' : val, page: 1 }); }}
           >
             <SelectTrigger className="w-[140px] h-7 text-xs">
               <SelectValue placeholder="Все статусы" />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">Все статусы</SelectItem>
-              {Object.entries(statusMap).map(([key, val]) => (
+              {Object.entries(equipmentStatusPresentation).map(([key, val]) => (
                 <SelectItem key={key} value={key}>{val.label}</SelectItem>
               ))}
             </SelectContent>
@@ -204,7 +248,7 @@ export default function EquipmentPage() {
 
           <Select
             value={categoryId ? String(categoryId) : "all"}
-            onValueChange={(val) => { setCategoryId(val === 'all' ? '' : Number(val)); setPage(1); }}
+            onValueChange={(val) => { setParams({ categoryId: val === 'all' ? null : Number(val), page: 1 }); }}
           >
             <SelectTrigger className="w-[200px] h-7 text-xs">
               <SelectValue placeholder="Все категории" />
@@ -239,7 +283,28 @@ export default function EquipmentPage() {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {isLoading ? (
+            {error ? (
+              <TableRow>
+                <TableCell colSpan={5} className="h-32">
+                  <div className="flex flex-col items-center justify-center gap-2">
+                    <p className="text-sm font-medium text-destructive-subtle-foreground">
+                      Ошибка загрузки данных
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      Проверьте поиск и фильтры или повторите запрос
+                    </p>
+                    <div className="flex gap-2">
+                      <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => refetch()}>
+                        Повторить
+                      </Button>
+                      <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={handleResetFilters}>
+                        Сбросить фильтры
+                      </Button>
+                    </div>
+                  </div>
+                </TableCell>
+              </TableRow>
+            ) : isLoading ? (
                <TableRow>
                  <TableCell colSpan={5} className="h-24 text-center">Загрузка...</TableCell>
                </TableRow>
@@ -251,7 +316,7 @@ export default function EquipmentPage() {
                       {item.name}
                     </Link>
                     {item.description && (
-                      <span className="text-[10px] text-muted-foreground truncate max-w-[300px]">{item.description}</span>
+                      <span className="text-[0.625rem] text-muted-foreground truncate max-w-[300px]">{item.description}</span>
                     )}
                   </div>
                 </TableCell>
@@ -259,7 +324,7 @@ export default function EquipmentPage() {
                   {item.category_name || item.category?.name || '-'}
                 </TableCell>
                 <TableCell className="py-1">
-                   <div className="flex flex-col text-[10px]">
+                   <div className="flex flex-col text-[0.625rem]">
                     <div className="flex items-center gap-1">
                       <QrCode className="h-3 w-3 text-muted-foreground" />
                       <span className="font-mono">{item.barcode}</span>
@@ -279,7 +344,7 @@ export default function EquipmentPage() {
                 </TableCell>
                 <TableCell className="py-1 text-right">
                   <div className="flex justify-end gap-1">
-                    <Button variant="ghost" size="icon" className="h-6 w-6 text-green-600 hover:text-green-700" title="В сессию сканирования" onClick={() => handleAddToScanSession(item)}>
+                    <Button variant="ghost" size="icon" className="h-6 w-6 text-success hover:text-success/80" title="В сессию сканирования" onClick={() => handleAddToScanSession(item)}>
                       <ScanLine className="h-3 w-3" />
                     </Button>
                     <Button variant="ghost" size="icon" className="h-6 w-6" onClick={() => setEditingEquipment(item)}>
@@ -303,15 +368,17 @@ export default function EquipmentPage() {
         </Table>
       </div>
 
-      <PaginationControls
-        currentPage={page}
-        totalPages={data?.pages || 1}
-        pageSize={size}
-        totalItems={data?.total || 0}
-        onPageChange={setPage}
-        onPageSizeChange={(s) => { setSize(s); setPage(1); }}
-        disabled={isLoading}
-      />
+      {!error && (
+        <PaginationControls
+          currentPage={page}
+          totalPages={data?.pages || 1}
+          pageSize={size}
+          totalItems={data?.total || 0}
+          onPageChange={(p) => setParams({ page: p })}
+          onPageSizeChange={(s) => setParams({ size: s, page: 1 })}
+          disabled={isLoading}
+        />
+      )}
 
       {/* Dialogs */}
       <EquipmentFormDialog

@@ -85,6 +85,60 @@ describe('addToCart', () => {
   });
 });
 
+describe('cart order', () => {
+  const ids = (entries: CartEntry[]) => entries.map((entry) => entry.equipment_id);
+
+  it('puts a new position at the top of the cart', () => {
+    const entries = addToCart([], makeEquipment({ id: 1 })).entries;
+
+    expect(ids(entries)).toEqual([1]);
+  });
+
+  it('puts each newer position above the previous one', () => {
+    let entries = addToCart([], makeEquipment({ id: 1 })).entries;
+    entries = addToCart(entries, makeEquipment({ id: 2 })).entries;
+    entries = addToCart(entries, makeEquipment({ id: 3 })).entries;
+
+    expect(ids(entries)).toEqual([3, 2, 1]);
+  });
+
+  it('moves an existing position to the top when its quantity grows', () => {
+    let entries = addToCart([], makeEquipment({ id: 1 })).entries;
+    entries = addToCart(entries, makeEquipment({ id: 2 })).entries;
+    entries = addToCart(entries, makeEquipment({ id: 3 })).entries;
+    expect(ids(entries)).toEqual([3, 2, 1]);
+
+    const { entries: bumped, outcome } = addToCart(entries, makeEquipment({ id: 1 }));
+
+    expect(outcome).toBe('incremented');
+    expect(ids(bumped)).toEqual([1, 3, 2]);
+    expect(bumped[0].quantity).toBe(2);
+    expect(bumped.filter((entry) => entry.equipment_id === 1)).toHaveLength(1);
+  });
+
+  it('keeps a serialized repeat a no-op without reordering', () => {
+    let entries = addToCart([], CAMERA).entries;
+    entries = addToCart(entries, makeEquipment({ id: 2 })).entries;
+
+    const { entries: repeated, outcome } = addToCart(entries, CAMERA);
+
+    expect(outcome).toBe('serialized_already_in_cart');
+    expect(ids(repeated)).toEqual([2, 7]);
+  });
+
+  it('leaves the order alone when only the quantity is set', () => {
+    let entries = addToCart([], makeEquipment({ id: 1 })).entries;
+    entries = addToCart(entries, makeEquipment({ id: 2 })).entries;
+    entries = addToCart(entries, makeEquipment({ id: 3 })).entries;
+
+    const increased = setCartQuantity(entries, 3, 5);
+    const decreased = setCartQuantity(increased, 1, 2);
+
+    expect(ids(increased)).toEqual([3, 2, 1]);
+    expect(ids(decreased)).toEqual([3, 2, 1]);
+  });
+});
+
 describe('cart mutations', () => {
   it('removes a position', () => {
     const entries = addToCart([], makeEquipment()).entries;
