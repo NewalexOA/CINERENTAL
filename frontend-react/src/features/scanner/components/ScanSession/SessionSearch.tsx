@@ -43,19 +43,6 @@ export function SessionSearch({
     };
   }, [localValue, onChange]);
 
-  // Keyboard shortcut: Cmd+F / Ctrl+F focuses search
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'f') {
-        e.preventDefault();
-        inputRef.current?.focus();
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
-
   const handleClear = () => {
     setLocalValue('');
     onChange('');
@@ -69,8 +56,11 @@ export function SessionSearch({
         <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
         <Input
           ref={inputRef}
-          type="text"
-          placeholder="Поиск по названию, штрих-коду, категории... (Cmd+F)"
+          data-search-input
+          type="search"
+          name="session_search"
+          aria-label="Поиск по сессии"
+          placeholder="Поиск по названию, штрих-коду, категории... (⌘F / Ctrl+F)"
           value={localValue}
           onChange={(e) => setLocalValue(e.target.value)}
           className="pl-9 pr-9"

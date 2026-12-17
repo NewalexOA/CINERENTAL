@@ -160,10 +160,14 @@ export default function ClientsPage() {
             <div className="relative flex-1 max-w-md">
               <Search className="absolute left-2 top-2 h-3 w-3 text-muted-foreground" />
               <Input
+                type="search"
+                name="search"
+                aria-label="Поиск клиентов"
                 placeholder="Поиск клиентов..."
                 className="h-7 pl-7 text-xs"
                 value={search}
                 onChange={(e) => handleSearch(e.target.value)}
+                autoFocus
               />
             </div>
 
@@ -227,17 +231,17 @@ export default function ClientsPage() {
                   <TableCell className="py-1 font-medium">{client.name}</TableCell>
                   <TableCell className="py-1">{client.company || '-'}</TableCell>
                   <TableCell className="py-1">
-                    <div className="flex flex-col text-[10px]">
+                    <div className="flex flex-col text-[0.625rem]">
                       {client.email && <div className="flex items-center gap-1"><Mail className="h-3 w-3 text-muted-foreground"/> {client.email}</div>}
                       {client.phone && <div className="flex items-center gap-1"><Phone className="h-3 w-3 text-muted-foreground"/> {client.phone}</div>}
                     </div>
                   </TableCell>
                   <TableCell className="py-1">
-                    <Badge variant="secondary" className="font-normal text-[10px] h-5 px-1.5">
+                    <Badge variant="secondary" className="font-normal text-[0.625rem] h-5 px-1.5">
                       {client.bookings_count || 0}
                     </Badge>
                   </TableCell>
-                  <TableCell className="py-1 text-muted-foreground text-[10px]">
+                  <TableCell className="py-1 text-muted-foreground text-[0.625rem]">
                     {client.created_at ? new Date(client.created_at).toLocaleDateString() : '-'}
                   </TableCell>
                   <TableCell className="py-1 text-right">
@@ -286,11 +290,11 @@ export default function ClientsPage() {
                 </div>
 
                 <div className="flex justify-between items-center pt-2 border-t mt-auto">
-                  <Badge variant="outline" className="bg-background text-[10px] h-5 px-1.5">
+                  <Badge variant="outline" className="bg-background text-[0.625rem] h-5 px-1.5">
                     <Box className="h-3 w-3 mr-1" />
                     {client.bookings_count || 0}
                   </Badge>
-                  <span className="text-[10px] text-muted-foreground flex items-center gap-1">
+                  <span className="text-[0.625rem] text-muted-foreground flex items-center gap-1">
                     <Calendar className="h-3 w-3" />
                     {client.created_at ? new Date(client.created_at).toLocaleDateString() : '-'}
                   </span>

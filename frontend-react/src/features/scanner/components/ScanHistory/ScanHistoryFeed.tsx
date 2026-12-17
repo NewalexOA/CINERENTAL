@@ -23,27 +23,27 @@ const resultConfig: Record<
 > = {
   success: {
     icon: Check,
-    color: 'text-green-600',
+    color: 'text-success',
     label: 'Добавлено',
   },
   duplicate: {
     icon: AlertTriangle,
-    color: 'text-yellow-600',
+    color: 'text-warning',
     label: 'Дубликат',
   },
   quantity_updated: {
     icon: Plus,
-    color: 'text-blue-600',
+    color: 'text-info',
     label: 'Кол-во обновлено',
   },
   not_found: {
     icon: X,
-    color: 'text-red-600',
+    color: 'text-destructive',
     label: 'Не найдено',
   },
   error: {
     icon: AlertCircle,
-    color: 'text-red-600',
+    color: 'text-destructive',
     label: 'Ошибка',
   },
 };
