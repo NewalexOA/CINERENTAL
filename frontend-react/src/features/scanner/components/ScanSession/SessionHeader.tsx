@@ -33,13 +33,13 @@ export interface SessionHeaderProps {
 const getSyncStatusConfig = (status: SyncStatus) => {
   switch (status) {
     case 'synced':
-      return { color: 'bg-green-500', label: 'Синхронизировано' };
+      return { color: 'bg-success', label: 'Синхронизировано' };
     case 'dirty':
-      return { color: 'bg-yellow-500', label: 'Несохранённые изменения' };
+      return { color: 'bg-warning', label: 'Несохранённые изменения' };
     case 'error':
-      return { color: 'bg-red-500', label: 'Ошибка синхронизации' };
+      return { color: 'bg-destructive', label: 'Ошибка синхронизации' };
     case 'local_only':
-      return { color: 'bg-gray-400', label: 'Только локально' };
+      return { color: 'bg-muted-foreground/60', label: 'Только локально' };
   }
 };
 

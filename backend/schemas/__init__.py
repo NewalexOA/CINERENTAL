@@ -50,6 +50,7 @@ from backend.schemas.project import (
     ClientInfo,
     DateFilterType,
     EquipmentPrintItem,
+    ProjectAcceptanceApply,
     ProjectBase,
     ProjectBookingResponse,
     ProjectCreate,
@@ -111,6 +112,7 @@ __all__ = [
     'CategoryTree',
     # Project schemas
     'ProjectBase',
+    'ProjectAcceptanceApply',
     'ProjectCreate',
     'ProjectResponse',
     'ProjectUpdate',
