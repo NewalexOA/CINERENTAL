@@ -1,0 +1,55 @@
+# Project-scoped Codex MCP configuration.
+#
+# Secrets are NOT stored here. Values are read from the environment:
+#   ELEVENLABS_API_KEY  - ElevenLabs MCP server
+#   FIRECRAWL_API_KEY   - Firecrawl MCP server
+#   CODEALIVE_TOKEN     - CodeAlive bearer token (without the "Bearer " prefix)
+#
+# Export them in your shell (or a local, git-ignored overlay) before starting Codex.
+# A full copy with literal values is kept in .codex/config.local.toml, which is git-ignored.
+
+[mcp_servers.ElevenLabs]
+command = "uvx"
+args = ["elevenlabs-mcp"]
+env_vars = ["ELEVENLABS_API_KEY"]
+
+[mcp_servers.browsermcp]
+command = "npx"
+args = ["@browsermcp/mcp@latest"]
+
+[mcp_servers.code-reasoning]
+command = "npx"
+args = [
+    "-y",
+    "@mettamatt/code-reasoning",
+]
+
+[mcp_servers.codealive]
+url = "https://mcp.codealive.ai/api"
+bearer_token_env_var = "CODEALIVE_TOKEN"
+
+[mcp_servers.context7]
+command = "npx"
+args = [
+    "-y",
+    "@upstash/context7-mcp@latest",
+]
+
+[mcp_servers.fetch]
+command = "uvx"
+args = ["mcp-server-fetch"]
+
+[mcp_servers.firecrawl-mcp]
+command = "npx"
+args = [
+    "-y",
+    "firecrawl-mcp",
+]
+env_vars = ["FIRECRAWL_API_KEY"]
+
+[mcp_servers.sequential-thinking]
+command = "npx"
+args = [
+    "-y",
+    "@modelcontextprotocol/server-sequential-thinking",
+]

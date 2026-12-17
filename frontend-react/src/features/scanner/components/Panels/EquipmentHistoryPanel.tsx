@@ -20,7 +20,8 @@ import {
   TabsList,
   TabsTrigger,
 } from '@/components/ui/tabs';
-import { Badge } from '@/components/ui/badge';
+import { EquipmentStatusBadge } from '@/features/equipment/components/EquipmentStatusBadge';
+import { BookingStatusBadge } from '@/features/bookings/components/BookingStatusBadge';
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import {
@@ -69,26 +70,6 @@ export function EquipmentHistoryPanel({
 }: EquipmentHistoryPanelProps) {
   const { timeline, isLoading: timelineLoading } = useEquipmentTimeline(equipmentId);
   const { bookings, isLoading: bookingsLoading } = useEquipmentBookings(equipmentId);
-
-  const getStatusBadgeVariant = (status: string) => {
-    const statusLower = status.toLowerCase();
-    if (statusLower === 'available') return 'success';
-    if (statusLower === 'rented') return 'default';
-    if (statusLower === 'maintenance') return 'warning';
-    if (statusLower === 'broken') return 'destructive';
-    if (statusLower === 'retired') return 'secondary';
-    return 'outline';
-  };
-
-  const getBookingStatusBadge = (status: string) => {
-    const statusLower = status.toLowerCase();
-    if (statusLower === 'confirmed') return 'success';
-    if (statusLower === 'pending') return 'warning';
-    if (statusLower === 'active') return 'default';
-    if (statusLower === 'completed') return 'secondary';
-    if (statusLower === 'cancelled') return 'destructive';
-    return 'outline';
-  };
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -161,23 +142,13 @@ export function EquipmentHistoryPanel({
                           <div className="bg-muted/50 rounded-lg p-4 space-y-2">
                             <div className="flex items-center justify-between">
                               <div className="flex items-center gap-2">
-                                <Badge
-                                  variant={getStatusBadgeVariant(entry.status)}
-                                >
-                                  {entry.status}
-                                </Badge>
+                                <EquipmentStatusBadge status={entry.status.toUpperCase()} />
                                 {entry.previous_status && (
                                   <>
                                     <span className="text-xs text-muted-foreground">
                                       из
                                     </span>
-                                    <Badge
-                                      variant={getStatusBadgeVariant(
-                                        entry.previous_status
-                                      )}
-                                    >
-                                      {entry.previous_status}
-                                    </Badge>
+                                    <EquipmentStatusBadge status={entry.previous_status.toUpperCase()} />
                                   </>
                                 )}
                               </div>
@@ -264,9 +235,7 @@ export function EquipmentHistoryPanel({
                                 Клиент: {booking.client_name}
                               </p>
                             </div>
-                            <Badge variant={getBookingStatusBadge(booking.status)}>
-                              {booking.status}
-                            </Badge>
+                            <BookingStatusBadge status={booking.status.toUpperCase()} />
                           </div>
 
                           {/* Dates */}

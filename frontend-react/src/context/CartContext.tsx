@@ -27,13 +27,16 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
   const addItem = (item: Equipment, quantity = 1) => {
     // Scan sessions hand over non-serialized items with quantity > 1,
-    // so the caller-supplied amount must survive into the cart.
-    const amount = Math.max(1, Math.floor(quantity) || 1);
+    // so the caller-supplied amount must survive into the cart. A serialized
+    // item is one physical unit: its barcode identifies that unit, so neither
+    // the supplied amount nor a repeated add may turn it into several.
+    const serialized = Boolean(item.serial_number);
+    const amount = serialized ? 1 : Math.max(1, Math.floor(quantity) || 1);
     setItems((current) => {
       const existing = current.find((i) => i.id === item.id);
       if (existing) {
         return current.map((i) =>
-          i.id === item.id ? { ...i, quantity: i.quantity + amount } : i
+          i.id === item.id ? { ...i, quantity: serialized ? 1 : i.quantity + amount } : i
         );
       }
       // Initialize with global dates if set
@@ -56,7 +59,9 @@ export function CartProvider({ children }: { children: ReactNode }) {
       return;
     }
     setItems((current) =>
-      current.map((i) => (i.id === id ? { ...i, quantity } : i))
+      current.map((i) =>
+        i.id === id ? { ...i, quantity: i.serial_number ? 1 : quantity } : i
+      )
     );
   };
 
