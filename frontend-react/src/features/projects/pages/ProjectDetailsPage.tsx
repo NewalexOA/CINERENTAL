@@ -3,7 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { projectsService } from '../../../services/projects';
 import { clientsService } from '../../../services/clients';
 import { bookingsService, BookingUpdate } from '../../../services/bookings';
-import { ProjectStatus, ProjectCreate, ProjectPaymentStatus } from '../../../types/project';
+import { ProjectStatus, ProjectCreate } from '../../../types/project';
 import { PaymentStatusChanger } from '../components/PaymentStatusChanger';
 import { Button } from '../../../components/ui/button';
 import {
@@ -25,29 +25,21 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogD
 import { Textarea } from '../../../components/ui/textarea';
 import { Input } from '../../../components/ui/input';
 import { Label } from '../../../components/ui/label';
-import { AddEquipmentDialog } from '../components/AddEquipmentDialog';
 import { comparePrintOrder } from '../utils/bookingOrder';
-import { Badge } from '../../../components/ui/badge';
-import { ArrowLeft, Trash2, Plus, Calendar as CalendarIcon, User, Printer, Minus, Save, Edit, AlertTriangle } from 'lucide-react';
+import { getPositionStatus } from '../utils/positionStatus';
+import { projectStatusPresentation } from '../utils/statusPresentation';
+import { StatusBadge } from '../../../design-system/components/StatusBadge';
+import { PageHeader } from '../../../design-system/components/PageHeader';
+import { ArrowLeft, Trash2, Plus, User, Printer, Minus, Save, Edit, AlertTriangle, Check } from 'lucide-react';
 import { useState, useEffect, useMemo } from 'react';
 import { toast } from 'sonner';
 import { DateRange } from 'react-day-picker';
 import { format, isSameMinute, isValid, parseISO } from 'date-fns';
-import { DATE_TIME_FORMAT } from '../../../lib/date-formats';
+import { DATE_FORMAT, TIME_FORMAT } from '../../../lib/date-formats';
 import { DateTimeRangePicker } from '../../../components/ui/date-range-picker';
 
-const statusMap: Record<string, { label: string, variant: "default" | "secondary" | "destructive" | "outline" | "success" | "warning" }> = {
-  [ProjectStatus.DRAFT]: { label: 'Черновик', variant: 'secondary' },
-  [ProjectStatus.ACTIVE]: { label: 'Активен', variant: 'default' },
-  [ProjectStatus.COMPLETED]: { label: 'Завершен', variant: 'success' },
-  [ProjectStatus.CANCELLED]: { label: 'Отменен', variant: 'destructive' },
-};
-
-const paymentStatusMap: Record<string, { label: string, variant: "default" | "secondary" | "destructive" | "outline" | "success" | "warning" }> = {
-  [ProjectPaymentStatus.UNPAID]: { label: 'Не оплачен', variant: 'destructive' },
-  [ProjectPaymentStatus.PARTIALLY_PAID]: { label: 'Частично', variant: 'warning' },
-  [ProjectPaymentStatus.PAID]: { label: 'Оплачен', variant: 'success' },
-};
+/** The unsaved notes of one project, kept in the query cache while the page lives. */
+const noteDraftKey = (projectId: number) => ['project-note-draft', projectId] as const;
 
 export default function ProjectDetailsPage() {
   const { id } = useParams<{ id: string }>();
@@ -55,11 +47,18 @@ export default function ProjectDetailsPage() {
   const queryClient = useQueryClient();
   const projectId = Number(id);
 
-  const [isAddEquipmentOpen, setIsAddEquipmentOpen] = useState(false);
   const [isEditProjectOpen, setIsEditProjectOpen] = useState(false);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
   const [notes, setNotes] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // The note draft must survive leaving and returning to the page: without an
+  // infinite gc time the cache entry is dropped as soon as it has no observers.
+  // Set once per project instead of on every keystroke.
+  useEffect(() => {
+    if (!projectId) return;
+    queryClient.setQueryDefaults(noteDraftKey(projectId), { gcTime: Infinity });
+  }, [projectId, queryClient]);
 
   // Edit Form State
   const [editForm, setEditForm] = useState({
@@ -85,7 +84,7 @@ export default function ProjectDetailsPage() {
   // Sync state when project loads
   useEffect(() => {
     if (project) {
-      setNotes(project.notes || "");
+      setNotes(queryClient.getQueryData<string>(noteDraftKey(project.id)) ?? project.notes ?? '');
       setEditForm({
         name: project.name,
         client_id: String(project.client_id),
@@ -94,7 +93,7 @@ export default function ProjectDetailsPage() {
         description: project.description || ''
       });
     }
-  }, [project]);
+  }, [project, queryClient]);
 
   // Stable display order (backend returns bookings unordered), matching the
   // print form key for key: category ancestry, then serial number, then name.
@@ -184,6 +183,9 @@ export default function ProjectDetailsPage() {
     updateProjectMutation.mutate({ notes: notes }, {
       onSuccess: () => {
         queryClient.invalidateQueries({ queryKey: ['project', projectId] });
+        if (queryClient.getQueryData(noteDraftKey(projectId)) === notes) {
+          queryClient.removeQueries({ queryKey: noteDraftKey(projectId), exact: true });
+        }
         toast.success('Заметки сохранены', { duration: 2000 });
       },
       onError: () => toast.error('Ошибка сохранения заметок'),
@@ -312,106 +314,105 @@ export default function ProjectDetailsPage() {
         <Button variant="ghost" size="sm" className="w-fit -ml-2 text-muted-foreground h-6 text-xs" onClick={() => navigate('/projects')}>
           <ArrowLeft className="mr-1 h-3 w-3" /> Назад к списку
         </Button>
-        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-2xl font-bold tracking-tight">{project.name}</h1>
-              {project.payment_status && (
-                <Badge
-                  variant={paymentStatusMap[project.payment_status]?.variant || 'outline'}
-                  className="text-xs"
-                >
-                  {paymentStatusMap[project.payment_status]?.label || project.payment_status}
-                </Badge>
-              )}
-            </div>
-            <div className="flex items-center gap-2 mt-1 text-muted-foreground text-sm">
-              <User className="h-3 w-3" />
-              <span className="font-medium">
-                {project.client_name ? (
-                  <Link to={`/clients/${project.client_id}`} className="hover:underline text-foreground hover:text-primary transition-colors">
-                    {project.client_name}
-                  </Link>
-                ) : 'Нет клиента'}
-              </span>
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-             <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => setIsEditProjectOpen(true)}>
-               <Edit className="mr-1 h-3 w-3" /> Редактировать
-             </Button>
-             <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => window.open(`http://localhost:8000/projects/${projectId}/print`, '_blank')}>
-               <Printer className="mr-1 h-3 w-3" /> Печать
-             </Button>
-             <Select
-               value={project.status}
-               onValueChange={(val) => updateProjectMutation.mutate(
-                 { status: val as ProjectStatus },
-                 {
-                   onSuccess: () => {
-                     queryClient.invalidateQueries({ queryKey: ['project', projectId] });
-                     toast.success('Статус обновлен', { duration: 2000 });
-                   },
-                   onError: () => toast.error('Ошибка обновления статуса'),
-                 }
-               )}
-             >
-               <SelectTrigger className="w-[130px] h-7 text-xs">
-                 <SelectValue />
-               </SelectTrigger>
-               <SelectContent>
-                 {Object.entries(statusMap).map(([key, val]) => (
-                   <SelectItem key={key} value={key}>{val.label}</SelectItem>
-                 ))}
-               </SelectContent>
-             </Select>
-             <Button variant="destructive" size="icon" className="ml-2 h-7 w-7" onClick={() => setIsDeleteDialogOpen(true)}>
-               <Trash2 className="h-3 w-3" />
-             </Button>
-          </div>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4 shrink-0">
-        {/* Info Card */}
-        <div className="bg-card border rounded-md p-3 shadow-sm">
-          <h3 className="font-semibold mb-2 flex items-center gap-2 text-sm">
-            <CalendarIcon className="h-3 w-3 text-primary" /> Даты проекта
-          </h3>
-          <p className="text-sm font-medium">
-            {format(parseISO(project.start_date), DATE_TIME_FORMAT)} - {format(parseISO(project.end_date), DATE_TIME_FORMAT)}
-          </p>
-          {project.description && (
-            <div className="mt-2">
-              <h4 className="text-[10px] uppercase text-muted-foreground font-semibold mb-1">Описание</h4>
-              <p className="text-xs">{project.description}</p>
-            </div>
+        <PageHeader
+          title={project.name}
+          actions={
+            <>
+              <Button variant="outline" size="sm" className="h-7 px-2 text-xs @5xl:px-3" aria-label="Редактировать проект" onClick={() => setIsEditProjectOpen(true)}>
+                <Edit className="h-3 w-3 @5xl:mr-1" />
+                <span className="hidden @5xl:inline">Редактировать</span>
+              </Button>
+              <Button variant="outline" size="sm" className="h-7 px-2 text-xs @5xl:px-3" aria-label="Печать проекта" onClick={() => window.open(`http://localhost:8000/projects/${projectId}/print`, '_blank')}>
+                <Printer className="h-3 w-3 @5xl:mr-1" />
+                <span className="hidden @5xl:inline">Печать</span>
+              </Button>
+              <Select
+                value={project.status}
+                onValueChange={(val) => updateProjectMutation.mutate(
+                  { status: val as ProjectStatus },
+                  {
+                    onSuccess: () => {
+                      queryClient.invalidateQueries({ queryKey: ['project', projectId] });
+                      toast.success('Статус обновлен', { duration: 2000 });
+                    },
+                    onError: () => toast.error('Ошибка обновления статуса'),
+                  }
+                )}
+              >
+                <SelectTrigger className="w-[130px] h-7 text-xs" aria-label="Статус проекта">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {Object.entries(projectStatusPresentation).map(([key, val]) => (
+                    <SelectItem key={key} value={key}>{val.label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Button variant="destructive" size="icon" className="ml-2 h-7 w-7" onClick={() => setIsDeleteDialogOpen(true)} aria-label="Удалить проект">
+                <Trash2 className="h-3 w-3" />
+              </Button>
+            </>
+          }
+        />
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+          <span className="flex items-center gap-1.5">
+            <User className="h-3 w-3 shrink-0" aria-hidden="true" />
+            Клиент:{' '}
+            <span className="font-medium text-foreground">
+              {project.client_name ? (
+                <Link to={`/clients/${project.client_id}`} title={project.client_name} className="hover:underline hover:text-primary transition-colors">
+                  {project.client_name}
+                </Link>
+              ) : 'Нет клиента'}
+            </span>
+          </span>
+          <span className="flex items-baseline gap-x-1 whitespace-nowrap">
+            Период:
+            <time dateTime={project.start_date} className="flex items-baseline gap-x-1">
+              <b className="font-semibold text-foreground">
+                {format(parseISO(project.start_date), DATE_FORMAT)}
+              </b>
+              <span>{format(parseISO(project.start_date), TIME_FORMAT)}</span>
+            </time>
+            <span aria-hidden="true">–</span>
+            <time dateTime={project.end_date} className="flex items-baseline gap-x-1">
+              <b className="font-semibold text-foreground">
+                {format(parseISO(project.end_date), DATE_FORMAT)}
+              </b>
+              <span>{format(parseISO(project.end_date), TIME_FORMAT)}</span>
+            </time>
+          </span>
+          {project.payment_status && (
+            <PaymentStatusChanger
+              projectId={projectId}
+              currentStatus={project.payment_status}
+            />
           )}
         </div>
-
-        {/* Payment Status Card */}
-        {project.payment_status && (
-          <PaymentStatusChanger
-            projectId={projectId}
-            currentStatus={project.payment_status}
-          />
+        {project.description && (
+          <p className="max-w-3xl whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
+            {project.description}
+          </p>
         )}
+      </div>
 
-        {/* Notes Card */}
-        <div className="bg-card border rounded-md p-3 shadow-sm md:col-span-2 flex flex-col">
-          <h3 className="font-semibold mb-2 text-sm">Заметки</h3>
-          <div className="flex flex-col gap-2 flex-1">
-            <Textarea
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder="Добавьте заметки к проекту..."
-              className="resize-none flex-1 min-h-[60px] text-xs"
-            />
-            <Button size="sm" variant="secondary" onClick={handleSaveNotes} className="self-end h-6 text-xs" disabled={notes === project.notes}>
-              <Save className="mr-1 h-3 w-3"/>
-              Сохранить заметки
-            </Button>
-          </div>
+      {/* Notes */}
+      <div className="bg-card border rounded-md p-3 shadow-sm shrink-0">
+        <h3 className="font-semibold mb-2 text-sm">Заметки</h3>
+        <div className="flex flex-col gap-2">
+          <Textarea
+            value={notes}
+            onChange={(e) => {
+              setNotes(e.target.value);
+              queryClient.setQueryData(noteDraftKey(projectId), e.target.value);
+            }}
+            placeholder="Добавьте заметки к проекту..."
+            className="resize-none min-h-[60px] text-xs"
+          />
+          <Button size="sm" variant="secondary" onClick={handleSaveNotes} className="self-end h-6 text-xs" disabled={notes === project.notes}>
+            <Save className="mr-1 h-3 w-3"/>
+            Сохранить заметки
+          </Button>
         </div>
       </div>
 
@@ -420,13 +421,31 @@ export default function ProjectDetailsPage() {
         <div className="p-2 border-b flex justify-between items-center shrink-0 bg-muted/20">
           <h2 className="text-sm font-semibold flex items-center gap-2">
             Оборудование
-            <span className="bg-secondary text-secondary-foreground px-1.5 py-0.5 rounded-full text-[10px]">
+            <span className="bg-secondary text-secondary-foreground px-1.5 py-0.5 rounded-full text-[0.625rem]">
               {project.bookings?.length || 0}
             </span>
           </h2>
-          <Button size="sm" className="h-6 text-xs" onClick={() => setIsAddEquipmentOpen(true)}>
-            <Plus className="mr-1 h-3 w-3" /> Добавить
-          </Button>
+          <div className="flex items-center gap-2">
+            {(project.status === ProjectStatus.ACTIVE || project.status === ProjectStatus.COMPLETED) && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-6 text-xs"
+                data-testid="acceptance-open"
+                onClick={() => navigate(`/projects/${project.id}/acceptance`)}
+              >
+                <Check className="mr-1 h-3 w-3" /> Принять
+              </Button>
+            )}
+            <Button
+              size="sm"
+              className="h-6 text-xs"
+              data-testid="add-equipment-open"
+              onClick={() => navigate(`/projects/${project.id}/add-equipment`)}
+            >
+              <Plus className="mr-1 h-3 w-3" /> Добавить
+            </Button>
+          </div>
         </div>
 
         <div className="flex-1 overflow-auto">
@@ -436,17 +455,23 @@ export default function ProjectDetailsPage() {
                 <TableHead className="h-8 py-0">Оборудование</TableHead>
                 <TableHead className="h-8 py-0">Категория</TableHead>
                 <TableHead className="h-8 py-0 w-[240px]">Период</TableHead>
+                <TableHead className="h-8 py-0 w-[170px]">Статус позиции</TableHead>
                 <TableHead className="h-8 py-0 w-[100px] text-center">Кол-во</TableHead>
                 <TableHead className="h-8 py-0 w-[40px]"></TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {sortedBookings.length === 0 ? (
-                <TableRow><TableCell colSpan={5} className="h-24 text-center text-muted-foreground">Нет оборудования</TableCell></TableRow>
+                <TableRow><TableCell colSpan={6} className="h-24 text-center text-muted-foreground">Нет оборудования</TableCell></TableRow>
               ) : sortedBookings.map((booking) => {
                 const isDifferentDates =
                   !isSameMinute(parseISO(booking.start_date), parseISO(project.start_date)) ||
                   !isSameMinute(parseISO(booking.end_date), parseISO(project.end_date));
+                const positionStatus = getPositionStatus(
+                  project.status,
+                  booking.booking_status,
+                  booking.actual_return_date,
+                );
 
                 return (
                   <TableRow key={booking.id} className="h-8">
@@ -455,10 +480,10 @@ export default function ProjectDetailsPage() {
                         <Link to={`/equipment/${booking.equipment_id}`} className="hover:underline text-foreground hover:text-primary transition-colors">
                           {booking.equipment_name || `Item #${booking.equipment_id}`}
                         </Link>
-                        <span className="text-[10px] text-muted-foreground font-mono">{booking.barcode}</span>
+                        <span className="text-[0.625rem] text-muted-foreground font-mono">{booking.barcode}</span>
                       </div>
                     </TableCell>
-                    <TableCell className="py-1 text-muted-foreground text-[10px]">
+                    <TableCell className="py-1 text-muted-foreground text-[0.625rem]">
                       {booking.category_name || '-'}
                     </TableCell>
                     <TableCell className="py-1">
@@ -468,22 +493,27 @@ export default function ProjectDetailsPage() {
                           to: parseISO(booking.end_date)
                         }}
                         setDate={(range) => handleDateUpdate(booking.id, range)}
-                        className={`h-7 ${isDifferentDates ? 'text-amber-600 font-medium' : ''}`}
+                        className={`h-7 ${isDifferentDates ? 'text-warning font-medium' : ''}`}
                       />
+                    </TableCell>
+                    <TableCell className="py-1">
+                      <StatusBadge tone={positionStatus.tone}>
+                        {positionStatus.label}
+                      </StatusBadge>
                     </TableCell>
                     <TableCell className="py-1 text-center">
                       {!booking.serial_number ? (
                         <div className="flex items-center justify-center gap-1 border rounded-md p-0.5 w-fit mx-auto">
-                          <Button variant="ghost" size="icon" className="h-5 w-5" onClick={() => handleQuantityChange(booking.id, booking.quantity, -1)}>
+                          <Button variant="ghost" size="icon" className="h-6 w-6" onClick={() => handleQuantityChange(booking.id, booking.quantity, -1)}>
                             <Minus className="h-3 w-3" />
                           </Button>
-                          <span className="w-5 text-center text-[10px]">{booking.quantity}</span>
-                          <Button variant="ghost" size="icon" className="h-5 w-5" onClick={() => handleQuantityChange(booking.id, booking.quantity, 1)}>
+                          <span className="w-5 text-center text-[0.625rem]">{booking.quantity}</span>
+                          <Button variant="ghost" size="icon" className="h-6 w-6" onClick={() => handleQuantityChange(booking.id, booking.quantity, 1)}>
                             <Plus className="h-3 w-3" />
                           </Button>
                         </div>
                       ) : (
-                        <span className="font-mono text-[10px]">{booking.quantity}</span>
+                        <span className="font-mono text-[0.625rem]">{booking.quantity}</span>
                       )}
                     </TableCell>
                     <TableCell className="py-1">
@@ -500,13 +530,6 @@ export default function ProjectDetailsPage() {
           </Table>
         </div>
       </div>
-
-      {/* Add Equipment Dialog */}
-      <AddEquipmentDialog
-        open={isAddEquipmentOpen}
-        onOpenChange={setIsAddEquipmentOpen}
-        project={project}
-      />
 
       {/* Edit Project Dialog */}
       <Dialog open={isEditProjectOpen} onOpenChange={(o) => { if (!isSubmitting) setIsEditProjectOpen(o); }}>

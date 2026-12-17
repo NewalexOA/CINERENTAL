@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, List, Optional
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.core.timezone_utils import ensure_timezone_aware
@@ -20,7 +21,13 @@ from backend.exceptions import (
     StatusTransitionError,
     ValidationError,
 )
-from backend.models import Booking, BookingStatus, EquipmentStatus, PaymentStatus
+from backend.models import (
+    Booking,
+    BookingStatus,
+    Equipment,
+    EquipmentStatus,
+    PaymentStatus,
+)
 from backend.repositories import BookingRepository, EquipmentRepository
 from backend.schemas import BookingWithDetails
 from backend.services.equipment import EquipmentService
@@ -221,6 +228,7 @@ class BookingService:
         paid_amount: Optional[float] = None,
         quantity: Optional[int] = None,
         notes: Optional[str] = None,
+        commit: bool = True,
     ) -> Booking:
         """Update booking.
 
@@ -233,6 +241,9 @@ class BookingService:
             paid_amount: New paid amount (optional)
             quantity: New quantity (optional)
             notes: New notes (optional)
+            commit: Commit the transaction. Pass False to keep the update in
+                the current transaction and commit it together with the
+                caller's other operations.
 
         Returns:
             Updated booking with related objects loaded
@@ -324,7 +335,7 @@ class BookingService:
             # Ensure equipment_id is preserved
             booking.equipment_id = booking.equipment_id
 
-            updated_booking = await self.repository.update(booking)
+            updated_booking = await self.repository.update(booking, commit=commit)
             return await self.get_booking_with_relations(updated_booking.id)
         except (ValidationError, DateError, StateError) as e:
             # Do not convert domain-specific errors to ValueError
@@ -498,23 +509,42 @@ class BookingService:
         # Delete the booking directly instead of changing status
         await self.repository.delete(booking_id)
 
-        # If the equipment was rented (ACTIVE booking status), set it back to available
-        if booking.booking_status == BookingStatus.ACTIVE:
+        # Release equipment for ACTIVE and OVERDUE bookings alike.
+        if booking.booking_status in (BookingStatus.ACTIVE, BookingStatus.OVERDUE):
             await self.equipment_service.change_status(
                 booking.equipment_id,
                 EquipmentStatus.AVAILABLE,
+                exclude_booking_id=booking.id,
+            )
+
+    @staticmethod
+    def validate_activation(booking: Booking) -> None:
+        """Reject activating a booking that still carries a return date."""
+        if booking.actual_return_date is not None:
+            message = (
+                'Для активирования принятой позиции откатите возврат '
+                'в приёмке проекта.'
+            )
+            raise StatusTransitionError(
+                message,
+                current_status=booking.booking_status.value,
+                new_status=BookingStatus.ACTIVE.value,
             )
 
     async def change_status(
         self,
         booking_id: int,
         new_status: BookingStatus,
+        commit: bool = True,
     ) -> Booking:
         """Change booking status.
 
         Args:
             booking_id: Booking ID
             new_status: New booking status
+            commit: Commit the transaction. Pass False to keep the status
+                change in the current transaction and commit it together
+                with the caller's other operations.
 
         Returns:
             Updated booking with related objects loaded
@@ -529,6 +559,14 @@ class BookingService:
 
         # Only check equipment availability for ACTIVE status
         if new_status == BookingStatus.ACTIVE:
+            session = self.repository.session
+            await session.execute(
+                select(Equipment.id)
+                .where(Equipment.id == booking.equipment_id)
+                .with_for_update()
+            )
+            await session.refresh(booking)
+            self.validate_activation(booking)
             # Check equipment availability
             equipment = await self.equipment_repository.get(booking.equipment_id)
             if not equipment or equipment.status not in [
@@ -543,6 +581,7 @@ class BookingService:
                 booking.start_date,
                 booking.end_date,
                 exclude_booking_id=booking.id,
+                include_overdue=True,
             )
             if not is_available:
                 raise StateError('Equipment is already booked for this period')
@@ -554,24 +593,30 @@ class BookingService:
             await self.equipment_service.change_status(
                 booking.equipment_id,
                 EquipmentStatus.RENTED,
+                commit=commit,
             )
         elif new_status in [BookingStatus.COMPLETED, BookingStatus.CANCELLED]:
             await self.equipment_service.change_status(
                 booking.equipment_id,
                 EquipmentStatus.AVAILABLE,
+                exclude_booking_id=booking.id,
+                commit=commit,
             )
 
-        updated_booking = await self.repository.update(booking)
+        updated_booking = await self.repository.update(booking, commit=commit)
         return await self.get_booking_with_relations(updated_booking.id)
 
     async def change_payment_status(
-        self, booking_id: int, status: PaymentStatus
+        self, booking_id: int, status: PaymentStatus, commit: bool = True
     ) -> Booking:
         """Change booking payment status.
 
         Args:
             booking_id: Booking ID
             status: New payment status
+            commit: Commit the transaction. Pass False to keep the payment
+                status change in the current transaction and commit it
+                together with the caller's other operations.
 
         Returns:
             Updated booking with related objects loaded
@@ -618,7 +663,7 @@ class BookingService:
             )
 
         booking.payment_status = status
-        updated_booking = await self.repository.update(booking)
+        updated_booking = await self.repository.update(booking, commit=commit)
 
         return await self.get_booking_with_relations(updated_booking.id)
 

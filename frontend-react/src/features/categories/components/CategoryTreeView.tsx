@@ -227,11 +227,14 @@ export const CategoryTreeView = memo(function CategoryTreeView({
         <div className="relative">
           <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
           <Input
+            type="search"
+            name="search"
             placeholder="Поиск категорий..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="pl-8"
             aria-label="Поиск категорий"
+            autoFocus
           />
         </div>
         <Button

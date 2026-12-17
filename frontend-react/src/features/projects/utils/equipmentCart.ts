@@ -82,11 +82,14 @@ export function addToCart(
       return { entries, outcome: 'quantity_limit_reached' };
     }
 
+    // Bumping the quantity is the user's latest action, so the position moves
+    // to the top where it is visible without scrolling.
     const next = Math.min(existing.quantity + amount, MAX_QUANTITY_PER_ITEM);
     return {
-      entries: entries.map((entry) =>
-        entry.equipment_id === equipment.id ? { ...entry, quantity: next } : entry
-      ),
+      entries: [
+        { ...existing, quantity: next },
+        ...entries.filter((entry) => entry.equipment_id !== equipment.id)
+      ],
       outcome: 'incremented'
     };
   }
@@ -95,8 +98,10 @@ export function addToCart(
     return { entries, outcome: 'item_limit_reached' };
   }
 
+  // New positions also go to the top: the cart is a staging list where the
+  // last action should be visible, not an append-only log.
   const capped = isSerialized(equipment) ? 1 : Math.min(amount, MAX_QUANTITY_PER_ITEM);
-  return { entries: [...entries, toEntry(equipment, capped)], outcome: 'added' };
+  return { entries: [toEntry(equipment, capped), ...entries], outcome: 'added' };
 }
 
 export function removeFromCart(entries: CartEntry[], equipmentId: number): CartEntry[] {
