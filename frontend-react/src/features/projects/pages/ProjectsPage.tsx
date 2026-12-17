@@ -12,7 +12,6 @@ import {
   TableRow
 } from '../../../components/ui/table';
 import { Button } from '../../../components/ui/button';
-import { Badge } from '../../../components/ui/badge';
 import {
   Select,
   SelectContent,
@@ -63,6 +62,12 @@ import { cn } from '../../../lib/utils';
 import { useDebounce } from '../../../hooks/useDebounce';
 import { useUrlState } from '../../../hooks/useUrlState';
 import { useLocalStorage } from '../../../hooks/useLocalStorage';
+import { ProjectStatusBadge } from '../components/ProjectStatusBadge';
+import {
+  getProjectPaymentStatusPresentation,
+  projectPaymentStatusPresentation,
+  projectStatusPresentation,
+} from '../utils/statusPresentation';
 
 type ViewMode = 'table' | 'card';
 
@@ -78,25 +83,25 @@ const projectsUrlSchema = {
   clientName:    { type: 'string', default: null },
 } as const;
 
-const statusMap: Record<string, { label: string, variant: "default" | "secondary" | "destructive" | "outline" | "success" | "warning" | "info" }> = {
-  [ProjectStatus.DRAFT]: { label: 'Черновик', variant: 'secondary' },
-  [ProjectStatus.ACTIVE]: { label: 'Активен', variant: 'success' },
-  [ProjectStatus.COMPLETED]: { label: 'Завершен', variant: 'info' },
-  [ProjectStatus.CANCELLED]: { label: 'Отменен', variant: 'secondary' },
-};
-
-const paymentStatusMap: Record<string, { label: string, color: string }> = {
-  [ProjectPaymentStatus.UNPAID]: { label: 'Не оплачен', color: 'bg-red-600' },
-  [ProjectPaymentStatus.PARTIALLY_PAID]: { label: 'Частично оплачен', color: 'bg-amber-400' },
-  [ProjectPaymentStatus.PAID]: { label: 'Оплачен', color: 'bg-green-500' },
-};
-
 const statusOrder = [
   ProjectStatus.DRAFT,
   ProjectStatus.ACTIVE,
   ProjectStatus.COMPLETED,
   ProjectStatus.CANCELLED
 ];
+
+function PaymentStatusDot({ status }: { status: ProjectPaymentStatus }) {
+  const presentation = getProjectPaymentStatusPresentation(status);
+
+  return (
+    <span
+      role="img"
+      aria-label={`Оплата: ${presentation.label}`}
+      className={cn('h-3 w-3 shrink-0 rounded-full', presentation.dotClassName)}
+      title={presentation.label}
+    />
+  );
+}
 
 interface ProjectCardProps {
   project: Project;
@@ -112,35 +117,28 @@ function ProjectCard({ project, onNavigate }: ProjectCardProps) {
       <CardHeader className="pb-2 pt-3 px-3">
         <div className="flex items-start justify-between gap-2">
           <CardTitle className="text-sm font-medium line-clamp-2">{project.name}</CardTitle>
-          <Badge
-            variant={statusMap[project.status]?.variant || 'outline'}
-            className="px-1.5 py-0 text-[10px] h-5 shrink-0 min-w-[70px] justify-center"
-          >
-            {statusMap[project.status]?.label || project.status}
-          </Badge>
+          <ProjectStatusBadge
+            status={project.status}
+            className="px-1.5 py-0 text-[0.625rem] h-5 shrink-0 min-w-[70px] justify-center"
+          />
         </div>
       </CardHeader>
       <CardContent className="px-3 pb-3 pt-0 space-y-2">
         {project.description && (
-          <p className="text-[10px] text-muted-foreground line-clamp-2">{project.description}</p>
+          <p className="text-[0.625rem] text-muted-foreground line-clamp-2">{project.description}</p>
         )}
-        <div className="flex items-center gap-1 text-[10px] text-muted-foreground">
+        <div className="flex items-center gap-1 text-[0.625rem] text-muted-foreground">
           <User className="h-3 w-3" />
           <span className="truncate">{project.client_name || '-'}</span>
         </div>
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1 text-[10px] text-muted-foreground">
+          <div className="flex items-center gap-1 text-[0.625rem] text-muted-foreground">
             <Calendar className="h-3 w-3" />
             <span>
               {format(parseISO(project.start_date), DATE_FORMAT)} - {format(parseISO(project.end_date), DATE_FORMAT)}
             </span>
           </div>
-          {project.payment_status && paymentStatusMap[project.payment_status] && (
-            <span
-              className={cn("h-3 w-3 rounded-full shrink-0", paymentStatusMap[project.payment_status].color)}
-              title={paymentStatusMap[project.payment_status].label}
-            />
-          )}
+          {project.payment_status && <PaymentStatusDot status={project.payment_status} />}
         </div>
       </CardContent>
     </Card>
@@ -166,12 +164,7 @@ function StatusGroup({ status, projects, onNavigate, isOpen, onOpenChange }: Sta
           className="w-full justify-between h-8 px-2 hover:bg-muted/50"
         >
           <div className="flex items-center gap-2">
-            <Badge
-              variant={statusMap[status]?.variant || 'outline'}
-              className="px-1.5 py-0 text-[10px] h-5"
-            >
-              {statusMap[status]?.label || status}
-            </Badge>
+            <ProjectStatusBadge status={status} className="px-1.5 py-0 text-[0.625rem] h-5" />
             <span className="text-xs text-muted-foreground">({projects.length})</span>
           </div>
           <ChevronDown className={cn("h-4 w-4 transition-transform", isOpen && "rotate-180")} />
@@ -300,10 +293,14 @@ export default function ProjectsPage() {
           <div className="relative w-full sm:w-64">
             <Search className="absolute left-2 top-2 h-3 w-3 text-muted-foreground" />
             <Input
+              type="search"
+              name="search"
+              aria-label="Поиск проектов"
               placeholder="Поиск проектов..."
               className="h-7 pl-7 text-xs"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
+              autoFocus
             />
           </div>
 
@@ -395,7 +392,7 @@ export default function ProjectsPage() {
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">Все статусы</SelectItem>
-              {Object.entries(statusMap).map(([key, val]) => (
+              {Object.entries(projectStatusPresentation).map(([key, val]) => (
                 <SelectItem key={key} value={key}>{val.label}</SelectItem>
               ))}
             </SelectContent>
@@ -410,7 +407,7 @@ export default function ProjectsPage() {
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">Вся оплата</SelectItem>
-              {Object.entries(paymentStatusMap).map(([key, val]) => (
+              {Object.entries(projectPaymentStatusPresentation).map(([key, val]) => (
                 <SelectItem key={key} value={key}>{val.label}</SelectItem>
               ))}
             </SelectContent>
@@ -470,27 +467,23 @@ export default function ProjectsPage() {
                 >
                   <TableCell className="py-1 font-medium">
                     {item.name}
-                    {item.description && <div className="text-[10px] text-muted-foreground truncate max-w-[200px]">{item.description}</div>}
+                    {item.description && <div className="text-[0.625rem] text-muted-foreground truncate max-w-[200px]">{item.description}</div>}
                   </TableCell>
                   <TableCell className="py-1">
                     {item.client_name || '-'}
                   </TableCell>
                   <TableCell className="py-1">
-                    <div className="text-[10px] whitespace-nowrap">
+                    <div className="text-[0.625rem] whitespace-nowrap">
                       {format(parseISO(item.start_date), DATE_FORMAT)} - {format(parseISO(item.end_date), DATE_FORMAT)}
                     </div>
                   </TableCell>
                   <TableCell className="py-1">
                     <div className="flex gap-1">
-                      <Badge variant={statusMap[item.status]?.variant || 'outline'} className="px-1.5 py-0 text-[10px] h-5 min-w-[70px] justify-center">
-                        {statusMap[item.status]?.label || item.status}
-                      </Badge>
-                      {item.payment_status && paymentStatusMap[item.payment_status] && (
-                        <span
-                          className={cn("h-3 w-3 rounded-full", paymentStatusMap[item.payment_status].color)}
-                          title={paymentStatusMap[item.payment_status].label}
-                        />
-                      )}
+                      <ProjectStatusBadge
+                        status={item.status}
+                        className="px-1.5 py-0 text-[0.625rem] h-5 min-w-[70px] justify-center"
+                      />
+                      {item.payment_status && <PaymentStatusDot status={item.payment_status} />}
                     </div>
                   </TableCell>
                   <TableCell className="py-1 text-right">

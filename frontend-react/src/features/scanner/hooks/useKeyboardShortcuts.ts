@@ -3,7 +3,7 @@
  * Provides global keyboard shortcuts with proper event handling
  */
 
-import { useEffect, useCallback } from 'react';
+import { useEffect, useCallback, useMemo, useRef } from 'react';
 import { KeyboardShortcut } from '../types/scanner.types';
 
 interface UseKeyboardShortcutsOptions {
@@ -38,14 +38,32 @@ function isInputElement(target: EventTarget | null): boolean {
 }
 
 /**
+ * Check the physical key for letter shortcuts so they work on any keyboard
+ * layout (Cmd+F stays Cmd+F on the Russian layout), falling back to key.
+ */
+function matchesKey(event: KeyboardEvent, key: string): boolean {
+  if (key.length === 1 && /[a-z]/i.test(key)) {
+    return (
+      event.code === `Key${key.toUpperCase()}` ||
+      event.key.toLowerCase() === key.toLowerCase()
+    );
+  }
+  return event.key.toLowerCase() === key.toLowerCase();
+}
+
+function isFindShortcut(event: KeyboardEvent): boolean {
+  return (event.ctrlKey || event.metaKey) && matchesKey(event, 'f');
+}
+
+/**
  * Check if event matches shortcut configuration
  */
 function matchesShortcut(
   event: KeyboardEvent,
   shortcut: KeyboardShortcut
 ): boolean {
-  // Check key match (case-insensitive)
-  if (event.key.toLowerCase() !== shortcut.key.toLowerCase()) {
+  // Check key match (layout-independent for letters)
+  if (!matchesKey(event, shortcut.key)) {
     return false;
   }
 
@@ -83,54 +101,52 @@ function matchesShortcut(
 export function useKeyboardShortcuts(
   options: UseKeyboardShortcutsOptions
 ): UseKeyboardShortcuts {
-  const {
-    onNewSession,
-    onLoadSession,
-    onSync,
-    onCreateProject,
-    onClearResult,
-    onFocusSearch,
-    enabled = true,
-  } = options;
+  const { enabled = true } = options;
+  const handlersRef = useRef(options);
+  handlersRef.current = options;
 
-  // Define shortcuts configuration
-  const shortcuts: KeyboardShortcut[] = [
-    {
-      key: 'n',
-      ctrlKey: true,
-      description: 'Создать новую сессию',
-      action: onNewSession,
-    },
-    {
-      key: 'l',
-      ctrlKey: true,
-      description: 'Загрузить сессию',
-      action: onLoadSession,
-    },
-    {
-      key: 's',
-      ctrlKey: true,
-      description: 'Синхронизировать с сервером',
-      action: onSync,
-    },
-    {
-      key: 'p',
-      ctrlKey: true,
-      description: 'Создать проект из сессии',
-      action: onCreateProject,
-    },
-    {
-      key: 'Escape',
-      description: 'Очистить результат / Закрыть панель',
-      action: onClearResult,
-    },
-    {
-      key: 'f',
-      ctrlKey: true,
-      description: 'Перейти к поиску',
-      action: onFocusSearch,
-    },
-  ];
+  // Stable shortcuts: the callbacks read the latest handlers through the ref,
+  // so the keydown subscription is not recreated on every render.
+  const shortcuts = useMemo<KeyboardShortcut[]>(
+    () => [
+      {
+        key: 'n',
+        ctrlKey: true,
+        description: 'Создать новую сессию',
+        action: () => handlersRef.current.onNewSession(),
+      },
+      {
+        key: 'l',
+        ctrlKey: true,
+        description: 'Загрузить сессию',
+        action: () => handlersRef.current.onLoadSession(),
+      },
+      {
+        key: 's',
+        ctrlKey: true,
+        description: 'Синхронизировать с сервером',
+        action: () => handlersRef.current.onSync(),
+      },
+      {
+        key: 'p',
+        ctrlKey: true,
+        description: 'Создать проект из сессии',
+        action: () => handlersRef.current.onCreateProject(),
+      },
+      {
+        key: 'Escape',
+        description: 'Очистить результат / Закрыть панель',
+        action: () => handlersRef.current.onClearResult(),
+      },
+      {
+        key: 'f',
+        ctrlKey: true,
+        description: 'Перейти к поиску',
+        action: () => handlersRef.current.onFocusSearch(),
+      },
+    ],
+    []
+  );
 
   /**
    * Handle keyboard events
@@ -145,7 +161,7 @@ export function useKeyboardShortcuts(
       if (
         isInputElement(event.target) &&
         event.key !== 'Escape' &&
-        !(event.key.toLowerCase() === 'f' && (event.ctrlKey || event.metaKey))
+        !isFindShortcut(event)
       ) {
         return;
       }
@@ -156,12 +172,15 @@ export function useKeyboardShortcuts(
       );
 
       if (matchedShortcut) {
+        // The action may decline the shortcut (e.g. no search field on screen)
+        // so the browser keeps its native behaviour.
+        if (matchedShortcut.action() === false) {
+          return;
+        }
+
         // Prevent default browser behavior
         event.preventDefault();
         event.stopPropagation();
-
-        // Execute shortcut action
-        matchedShortcut.action();
       }
     },
     [enabled, shortcuts]
