@@ -1,5 +1,5 @@
 import { renderHook, act } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useSearchParams } from 'react-router-dom';
 import { createElement, type ReactNode } from 'react';
 import { useUrlState } from '../useUrlState';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
@@ -254,6 +254,52 @@ describe('useUrlState', () => {
 
       // URL wins
       expect(result.current.values.status).toBe('CONFIRMED');
+    });
+
+    it('12a. restores from localStorage without dropping foreign query params', () => {
+      localStorageMock.setItem(STORAGE_KEY, JSON.stringify({ status: 'DRAFT' }));
+
+      const { result } = renderHook(
+        () => ({
+          state: useUrlState(testSchema, { storageKey: STORAGE_KEY }),
+          params: useSearchParams()[0],
+        }),
+        { wrapper: createWrapper('/?utm_source=google') },
+      );
+
+      expect(result.current.state.values.status).toBe('DRAFT');
+      expect(result.current.params.get('utm_source')).toBe('google');
+    });
+
+    it('12b. falls back to defaults when storage access throws', () => {
+      localStorageMock.getItem.mockImplementationOnce(() => {
+        throw new Error('SecurityError');
+      });
+
+      const { result } = renderHook(
+        () => useUrlState(testSchema, { storageKey: STORAGE_KEY }),
+        { wrapper: createWrapper('/') },
+      );
+
+      expect(result.current.values.status).toBe('');
+      expect(result.current.values.size).toBe(20);
+    });
+
+    it('12c. does not throw when writing to storage fails', () => {
+      const { result } = renderHook(
+        () => useUrlState(testSchema, { storageKey: STORAGE_KEY }),
+        { wrapper: createWrapper('/') },
+      );
+
+      localStorageMock.setItem.mockImplementationOnce(() => {
+        throw new Error('QuotaExceededError');
+      });
+
+      act(() => {
+        result.current.setParams({ status: 'ACTIVE' });
+      });
+
+      expect(result.current.values.status).toBe('ACTIVE');
     });
 
     it('13. removes the localStorage entry when all values are reset to defaults', () => {

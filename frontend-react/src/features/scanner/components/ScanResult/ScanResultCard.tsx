@@ -1,8 +1,8 @@
 import { motion, AnimatePresence } from 'framer-motion';
 import { ScanBarcode, History, Settings } from 'lucide-react';
-import { Equipment, EquipmentStatus } from '@/types/equipment';
+import { Equipment } from '@/types/equipment';
 import { ScanFeedbackType } from '../../types/scanner.types';
-import { Badge } from '@/components/ui/badge';
+import { EquipmentStatusBadge } from '@/features/equipment/components/EquipmentStatusBadge';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
@@ -13,46 +13,6 @@ interface ScanResultCardProps {
   onViewHistory?: () => void;
   onUpdateStatus?: () => void;
 }
-
-/**
- * Status badge color mapping
- */
-const getStatusBadgeVariant = (status: EquipmentStatus): 'success' | 'default' | 'warning' | 'destructive' => {
-  switch (status) {
-    case EquipmentStatus.AVAILABLE:
-      return 'success';
-    case EquipmentStatus.RENTED:
-      return 'default';
-    case EquipmentStatus.MAINTENANCE:
-      return 'warning';
-    case EquipmentStatus.BROKEN:
-      return 'destructive';
-    case EquipmentStatus.RETIRED:
-      return 'destructive';
-    default:
-      return 'default';
-  }
-};
-
-/**
- * Status display text mapping
- */
-const getStatusDisplayText = (status: EquipmentStatus): string => {
-  switch (status) {
-    case EquipmentStatus.AVAILABLE:
-      return 'Доступно';
-    case EquipmentStatus.RENTED:
-      return 'Арендовано';
-    case EquipmentStatus.MAINTENANCE:
-      return 'На обслуживании';
-    case EquipmentStatus.BROKEN:
-      return 'Сломано';
-    case EquipmentStatus.RETIRED:
-      return 'Списано';
-    default:
-      return status;
-  }
-};
 
 /**
  * Card animation variants based on feedback type
@@ -186,9 +146,7 @@ export function ScanResultCard({
                     {equipment.category_name || 'Без категории'}
                   </p>
                 </div>
-                <Badge variant={getStatusBadgeVariant(equipment.status)} className="ml-2">
-                  {getStatusDisplayText(equipment.status)}
-                </Badge>
+                <EquipmentStatusBadge status={equipment.status} className="ml-2" />
               </div>
             </div>
 
@@ -237,7 +195,7 @@ export function ScanResultCard({
               {equipment.notes && (
                 <div className="mt-4 pt-4 border-t space-y-1">
                   <p className="text-sm text-muted-foreground">Примечания</p>
-                  <p className="text-sm text-yellow-600 dark:text-yellow-500">{equipment.notes}</p>
+                  <p className="text-sm text-warning">{equipment.notes}</p>
                 </div>
               )}
             </div>

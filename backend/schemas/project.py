@@ -8,8 +8,9 @@ from datetime import datetime
 from enum import Enum
 from typing import List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
+from backend.core.timezone_utils import MOSCOW_TZ, ensure_timezone_aware
 from backend.models import ProjectPaymentStatus, ProjectStatus
 
 
@@ -171,6 +172,14 @@ class BookingInProject(BaseModel):
     )
     start_date: datetime
     end_date: datetime
+    actual_return_date: Optional[datetime] = Field(
+        default=None,
+        title='Actual Return Date',
+        description=(
+            'Date the position was accepted back with the equipment; null '
+            'until acceptance or after acceptance is reverted'
+        ),
+    )
     booking_status: str
     payment_status: str
     quantity: int = 1
@@ -333,6 +342,93 @@ class ProjectPaymentStatusUpdate(BaseModel):
         max_length=4,
         pattern=r'^\d{4}$',
     )
+
+    model_config = ConfigDict(
+        from_attributes=True,
+        ser_json_bytes='utf8',
+        validate_default=True,
+    )
+
+
+class ProjectAcceptanceApply(BaseModel):
+    """Request schema for applying equipment acceptance to project bookings.
+
+    Both booking ID groups are applied atomically in a single transaction:
+    ``accepted_booking_ids`` marks bookings as returned, while
+    ``reverted_booking_ids`` cancels a previously applied acceptance.
+    """
+
+    acceptance_date: datetime = Field(
+        ...,
+        title='Acceptance Date',
+        description='Date recorded as actual_return_date for accepted bookings',
+    )
+    accepted_booking_ids: List[int] = Field(
+        default_factory=list,
+        title='Accepted Booking IDs',
+        description='Bookings to mark as accepted (COMPLETED)',
+    )
+    reverted_booking_ids: List[int] = Field(
+        default_factory=list,
+        title='Reverted Booking IDs',
+        description='Bookings whose acceptance should be reverted (ACTIVE)',
+    )
+
+    accepted_booking_dates: Optional[dict[int, datetime]] = Field(
+        default=None,
+        description='Dates by accepted booking ID. When provided, every accepted ID '
+        'must appear exactly once. Otherwise acceptance_date applies to all.',
+    )
+
+    @field_validator('accepted_booking_dates', mode='before')
+    @classmethod
+    def _validate_date_keys(cls, dates: object) -> object:
+        # Reject aliases such as "01" before Pydantic converts them to integers.
+        if isinstance(dates, dict) and any(
+            not str(key).isascii()
+            or not str(key).isdecimal()
+            or str(key).startswith('0')
+            for key in dates
+        ):
+            raise ValueError('Booking date keys must be canonical positive IDs')
+        return dates
+
+    @field_validator('accepted_booking_dates')
+    @classmethod
+    def _validate_mark_dates(
+        cls, dates: Optional[dict[int, datetime]], info: ValidationInfo
+    ) -> Optional[dict[int, datetime]]:
+        if dates is not None:
+            ids = info.data.get('accepted_booking_ids', [])
+            if len(ids) != len(dates) or set(ids) != set(dates):
+                raise ValueError(
+                    'accepted_booking_dates must match accepted_booking_ids'
+                )
+            for date in dates.values():
+                _validate_year(ensure_timezone_aware(date).astimezone(MOSCOW_TZ))
+        return dates
+
+    @field_validator('acceptance_date')
+    @classmethod
+    def _validate_acceptance_date_year(cls, v: datetime) -> datetime:
+        """Reject acceptance dates outside the 2020-2100 DB CHECK range."""
+        _validate_year(ensure_timezone_aware(v).astimezone(MOSCOW_TZ))
+        return v
+
+    @field_validator('reverted_booking_ids')
+    @classmethod
+    def _validate_disjoint_booking_ids(
+        cls, v: List[int], info: ValidationInfo
+    ) -> List[int]:
+        """Reject a booking that appears in both acceptance groups."""
+        accepted_ids = info.data.get('accepted_booking_ids', [])
+        overlap = sorted(set(accepted_ids) & set(v))
+        if overlap:
+            raise ValueError(
+                'accepted_booking_ids and reverted_booking_ids must not '
+                f'overlap, got {overlap}'
+            )
+        return v
 
     model_config = ConfigDict(
         from_attributes=True,
