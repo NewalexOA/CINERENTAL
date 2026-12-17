@@ -125,21 +125,32 @@ class CrudOperations:
             raise
 
     async def get_project(
-        self, project_id: int, with_bookings: bool = False
+        self,
+        project_id: int,
+        with_bookings: bool = False,
+        include_deleted_client: bool = False,
     ) -> Project:
         """Get project by ID.
 
         Args:
             project_id: Project ID
             with_bookings: Whether to include bookings
+            include_deleted_client: Whether a soft-deleted client still counts
+                as found. Used after a mutation whose response must not depend
+                on the client's deletion state.
 
         Returns:
             Project
 
         Raises:
-            NotFoundError: If project not found
+            NotFoundError: If project not found, or if the client is missing
+                and ``include_deleted_client`` is False
         """
-        log = logger.bind(project_id=project_id, with_bookings=with_bookings)
+        log = logger.bind(
+            project_id=project_id,
+            with_bookings=with_bookings,
+            include_deleted_client=include_deleted_client,
+        )
 
         # Get project
         if with_bookings:
@@ -156,14 +167,22 @@ class CrudOperations:
             )
 
         # Get client name for response
-        client = await self.client_repository.get(project.client_id)
+        client = await self.client_repository.get(
+            project.client_id, include_deleted=include_deleted_client
+        )
         if client is None:
-            log.warning('Client not found (ID: {})', project.client_id)
-            raise NotFoundError(
-                ProjectErrorMessages.CLIENT_NOT_FOUND.format(project.client_id),
-                details={'client_id': project.client_id},
-            )
-        setattr(project, 'client_name', client.name)
+            log.warning(ClientLogMessages.CLIENT_NOT_FOUND, project.client_id)
+            if not include_deleted_client:
+                raise NotFoundError(
+                    ProjectErrorMessages.CLIENT_NOT_FOUND.format(project.client_id),
+                    details={'client_id': project.client_id},
+                )
+            # The client row is gone even when soft deletions are included.
+            # A response about an already applied mutation must still be built,
+            # so fall back to a placeholder name instead of failing.
+            setattr(project, 'client_name', f'Client {project.client_id}')
+        else:
+            setattr(project, 'client_name', client.name)
 
         # Get equipment names for bookings if needed
         if with_bookings and project.bookings:

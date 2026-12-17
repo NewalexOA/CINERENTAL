@@ -86,11 +86,13 @@ class BaseRepository(Generic[ModelType]):
             await self.session.rollback()
             raise e
 
-    async def update(self, instance: ModelType) -> ModelType:
+    async def update(self, instance: ModelType, commit: bool = True) -> ModelType:
         """Update record.
 
         Args:
             instance: Model instance to update
+            commit: Commit the transaction. When False the change is only
+                flushed, so a caller can commit several updates atomically.
 
         Returns:
             Updated record
@@ -102,7 +104,8 @@ class BaseRepository(Generic[ModelType]):
             self.session.add(instance)
             await self.session.flush()
             await self.session.refresh(instance)
-            await self.session.commit()
+            if commit:
+                await self.session.commit()
             return instance
         except Exception as e:
             await self.session.rollback()

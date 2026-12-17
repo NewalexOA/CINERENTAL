@@ -19,10 +19,10 @@ const buttonVariants = cva(
         link: "text-primary underline-offset-4 hover:underline",
       },
       size: {
-        default: "h-10 px-4 py-2",
-        sm: "h-9 rounded-md px-3",
-        lg: "h-11 rounded-md px-8",
-        icon: "h-10 w-10",
+        default: "h-[var(--density-control-height)] px-[var(--density-control-padding-x)] py-2",
+        sm: "h-[var(--density-control-height-sm)] rounded-md px-[var(--density-control-padding-x-sm)]",
+        lg: "h-[var(--density-control-height-lg)] rounded-md px-[var(--density-control-padding-x-lg)]",
+        icon: "h-[var(--density-control-height)] w-[var(--density-control-height)]",
       },
     },
     defaultVariants: {

@@ -264,16 +264,20 @@ export default function NewProjectPage() {
                       />
                     </TableCell>
                     <TableCell>
-                      <Input
-                        type="number"
-                        min="1"
-                        className="h-8 w-16"
-                        value={item.quantity}
-                        onChange={(e) => {
-                          const val = parseInt(e.target.value, 10);
-                          if (!isNaN(val) && val > 0) updateQuantity(item.id, val);
-                        }}
-                      />
+                      {item.serial_number ? (
+                        <span className="text-xs text-muted-foreground">1 шт.</span>
+                      ) : (
+                        <Input
+                          type="number"
+                          min="1"
+                          className="h-8 w-16"
+                          value={item.quantity}
+                          onChange={(e) => {
+                            const val = parseInt(e.target.value, 10);
+                            if (!isNaN(val) && val > 0) updateQuantity(item.id, val);
+                          }}
+                        />
+                      )}
                     </TableCell>
                     <TableCell className="text-right">{item.replacement_cost * item.quantity} ₽</TableCell>
                     <TableCell>

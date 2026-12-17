@@ -2,6 +2,47 @@
 
 This document lists notable changes to the ACT-Rental application.
 
+## [0.18.0-beta.1] - 2026-12-18
+
+Equipment return becomes an editable acceptance page backed by a transactional
+endpoint and a per-booking return date, alongside an in-app design system and a
+rework of the project pages.
+
+### Features
+
+- **Equipment Return and Acceptance:** `bookings.actual_return_date` returns as a nullable `timestamptz` (the column dropped in March 2025), backfilled for bookings of completed projects with the project end date and guarded by a 2020–2100 year CHECK. `POST /api/v1/projects/{id}/acceptance` applies accepted and reverted booking deltas in one transaction: accepted bookings become `COMPLETED` with `actual_return_date` and free their equipment; reverted bookings return to `ACTIVE` and rent the equipment again. Per-booking dates travel in `accepted_booking_dates`, each mark records the session date at the moment of the click, and a rejected revert rolls back every accepted mark. `GET /projects/{id}` exposes `actual_return_date`, and the project table gains a position status badge with the approved priority: returned date, cancelled, completed without a date, otherwise in rent.
+- **Acceptance Page:** acceptance leaves the modal for `/projects/:id/acceptance`: a scan bar shared with the add-equipment page, HID and focused-input scanning, a preview card with the full equipment composition, per-row mark buttons that carry the state in the button itself, a session summary with a submit forecast and a date chip. The session date starts on today's Moscow business day and the calendar applies a clicked day immediately with no «Готово» button. A localStorage draft per project lives 24 hours, restores fresh drafts silently, offers stale ones with «Восстановить»/«Начать заново», and drops marks the database no longer agrees with.
+- **Add-Equipment Page and Cart:** adding equipment becomes `/projects/:id/add-equipment` with project context instead of an 85vh dialog. The catalogue drops the price column, shows serialized equipment at one unit, keeps new or incremented positions at the top of the cart, marks quantity > 1 with an amber tint and an «×N» badge, and leaves failed positions in the cart with their reason while successful ones leave it, so a repeated submit cannot double non-serial quantities. Below 1280 px the cart docks at the bottom with the summary and submit always visible.
+- **In-App Design System:** `/design-system` documents and exercises the primitives the app actually imports: HSL tokens with `.dark` theming and a system-aware default, a comfortable/compact density switch, `StatusBadge`, `StatCard`, `PageHeader`, `Toolbar`, `DataTableShell`, `FormField`, `EmptyState` and `Skeleton`. Status text and tone for projects, equipment, bookings and acceptance now come from shared presentation maps instead of per-page copies.
+- **Project Details and Navigation:** the dates and payment cards on the project page are replaced by one meta row with client, period and an inline payment status select with a four-digit confirmation code; the description sits below it and notes span the full width. The sidebar collapses to a 64 px rail and expands over the content on hover or keyboard focus, with the unused «Бронирования» item and the non-working bottom «Скан» button removed. Toasts move to the top-right so they no longer cover submit controls.
+- **List Pages and Favicons:** equipment and bookings pages persist search and filters in the URL/localStorage, autofocus search, show explicit API error states with retry, and keep keyboard handling correct for Cmd+F, Enter on focused buttons and open dialogs. The React app adopts the legacy favicon set (`favicon.ico`, 180/192/512 PNGs, `site.webmanifest`) linked from `index.html`, with nginx serving the manifest as `application/manifest+json` and caching icons for a day.
+
+### Bug Fixes
+
+- **Concurrent Equipment Release:** `EquipmentService.change_status` checked whether other bookings still hold the equipment without locking the row, so two parallel completions could both skip the release and leave the item rented after the last commit. The equipment row is now locked and re-read before the occupancy check, and the current booking is excluded from it. Deleting an `OVERDUE` booking now releases equipment as deleting an `ACTIVE` one does.
+- **Booking Updates Were Not Atomic:** `PUT /bookings/{id}` committed dates, quantity and status in separate steps, so a change rejected at the status or payment step still persisted the earlier fields. A `commit` flag is threaded through the repository and service updates; the endpoint commits once at the end and rolls back explicitly on any rejection. `StateError` now maps to 400 on PUT, matching PATCH `/status`.
+- **Lost Update and Deadlock in the Mixed PUT:** two parallel PUTs could lose one requested value because the booking was loaded before the equipment lock and stayed stale in the identity map after the wait; acceptance plus a PUT could also deadlock on the equipment and booking rows. PUT now resolves `equipment_id` with a column-only read, takes the equipment row lock, and only then loads and validates the booking — the same equipment → booking order acceptance uses. Tests pin the lock order, the parallel accept/PUT scenario and the lost-update scenario.
+- **Acceptance Conflicts and Revert Guards:** activating a booking is blocked while an overlapping booking is `OVERDUE`, and activating an accepted position requires reverting its acceptance first. Acceptance refuses to free equipment still held by another active or overdue booking, serializes equipment rows in id order inside the batch, and rejects foreign, cancelled, pending or conflicting bookings before mutating.
+- **Moscow Business Day for Return Dates:** the year CHECK on `actual_return_date` was evaluated in UTC while the API validates the Moscow calendar day, so `2019-12-31T21:00:00Z` — 2020-01-01 00:00 in Moscow — passed one layer and failed the other. API validation and the database constraint now both use `AT TIME ZONE 'Europe/Moscow'`; the migration replaces the constraint and aborts with row counts and dates when existing rows are out of range.
+- **Launcher Subprocess Encoding and DMG Build:** `DockerManager.run_command` decoded subprocess output with the py2app bundle's ASCII locale and crashed on em dashes in docker compose output; `subprocess.run`, the log monitor and the log file handler now use UTF-8. `build_app.sh` removed `build/` and `dist/` at the repository root instead of `src/build` and `src/dist`, so a stale DMG made `create-dmg` fail, and neither `setup.py py2app` nor `create-dmg` had its exit code checked.
+- **Frontend Healthcheck Never Passed:** `wget` resolved `localhost` to `[::1]`, where nginx does not listen, so the compose frontend container reported unhealthy while serving HTTP 200 over IPv4. The probe now targets `127.0.0.1:5173`.
+- **Scan, Draft and Preview Details:** a barcode lookup completing after a batch submit no longer alters the cart, scan bursts in the focused input follow the same rule as the global capture, drafts keep dates in id order and reject non-integer ids or years outside 2020–2100, and navigating between the project and acceptance pages no longer loses an unsaved project note.
+
+### Database Migrations
+
+- **`c4f1a7d92e60` — Return Date Restored and Backfilled:** adds nullable `bookings.actual_return_date` and fills it for `COMPLETED` bookings of `COMPLETED` (including soft-deleted) projects from `projects.end_date`, skipping cancelled bookings and projects; the backfill is idempotent via `actual_return_date IS NULL`. DDL runs under a 10-second `lock_timeout`, while the backfill switches to a 60-second `statement_timeout` with no lock wait cap.
+- **`a2d73ec15b94` — Moscow Year Constraint:** replaces the UTC year CHECK on `actual_return_date` with the Moscow business-day expression after a preflight that reports violating rows; the same preflight guards the downgrade, and both are skipped when Alembic renders SQL offline (`--sql`).
+
+### Testing
+
+- Backend: 422 passed, 1 skipped, including the acceptance matrix, concurrent release, atomic PUT, parallel acceptance/PUT, lost-update and migration guard tests; the Chromium warehouse-return scenario is a pytest module that skips unless `WAREHOUSE_BROWSER_TEST=1`.
+- Frontend: 30 files, 295 Vitest tests, plus `tsc && vite build`; the acceptance panel, add-equipment page, project details, design-system primitives, status maps, URL state and scanner shortcuts are covered.
+
+### Chores
+
+- **Codex Project Config and Feature Specs:** 11 Codex subagent definitions under `.codex/agents/`, `AGENTS.md` with repository guidance, and `.codex/config.toml` listing MCP servers with API keys passed through environment variables rather than literals. Five feature specs under `docs/features/` cover cascading booking dates, the category sort-path service, and the equipment-return design with the warehouse manager guide.
+- **New Frontend Dev Dependency:** `@tailwindcss/container-queries` `^0.1.1` backs the container-aware layout in the design-system primitives.
+
 ## [0.17.0-beta.8] - 2026-09-28
 
 A dependency batch, unblocked by fixing the test that had been failing it.
