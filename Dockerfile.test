@@ -71,11 +71,11 @@ COPY tests/ ./tests/
 # Install Python dependencies
 RUN uv pip install --system .
 RUN uv pip install --system \
-    pytest==7.4.0 \
-    pytest-asyncio==0.21.1 \
-    pytest-cov==4.1.0 \
-    pytest-mock==3.11.1 \
-    pytest-playwright==0.7.0 \
+    pytest==9.2.0 \
+    pytest-asyncio==1.5.0 \
+    pytest-cov==7.1.0 \
+    pytest-mock==3.17.0 \
+    pytest-playwright==0.10.0 \
     httpx \
     coverage \
     requests \
