@@ -2,6 +2,24 @@
 
 This document lists notable changes to the ACT-Rental application.
 
+## [0.18.0-beta.3] - 2026-12-18
+
+Restores the asynchronous SQLAlchemy dependency in the production image.
+
+### Bug Fixes
+
+- **Web Image Failed to Start on SQLAlchemy 2.1:** SQLAlchemy 2.1 moved `greenlet` behind the `sqlalchemy[asyncio]` extra (`greenlet>=1; extra == "asyncio"`). The `web` image installs the project from `pyproject.toml` with `uv pip install .`, so a freshly rebuilt image raised `ImportError: The SQLAlchemy asyncio module requires that the Python 'greenlet' library is installed` during startup and never became healthy. The Docker test image masked the gap because Playwright depends on `greenlet`, and `requirements.txt` already resolved `greenlet` 3.5.6 through SQLAlchemy. `pyproject.toml` now declares `sqlalchemy = {extras = ["asyncio"], version = "2.1.1"}`; `requirements.txt` is unchanged.
+
+### Deployment
+
+Rebuild the `web` image (`docker compose -f docker-compose.prod.yml up -d --build web`) — images built from `v0.18.0-beta.2` fail on a rebuild. No database migrations in this release.
+
+### Testing
+
+- Rebuilt `act-rental-web` and `act-rental-frontend` are healthy; `GET /api/v1/health` and the React app respond 200.
+- Live Chromium check: client, category and equipment form validation; the acceptance page opens with the default date.
+- Backend suites were green on beta.2 (422 passed, 1 skipped; 7 e2e); this release changes only the SQLAlchemy extras metadata.
+
 ## [0.18.0-beta.2] - 2026-12-18
 
 A dependency refresh that moves the synchronous database driver from
