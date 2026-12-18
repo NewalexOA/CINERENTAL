@@ -130,7 +130,7 @@ export default function EquipmentDetailsPage() {
       try {
         await navigator.clipboard.writeText(equipment.barcode);
         toast.success('Штрихкод скопирован в буфер обмена');
-      } catch (err) {
+      } catch {
         toast.error('Ошибка при копировании штрихкода');
       }
     }
