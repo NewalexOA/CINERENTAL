@@ -36,7 +36,7 @@ export function saveSessions(sessions: ScanSession[]): void {
     localStorage.setItem(STORAGE_KEYS.SESSIONS, JSON.stringify(sessions));
   } catch (error) {
     console.error('Failed to save sessions to localStorage:', error);
-    throw new Error('Failed to save sessions');
+    throw new Error('Failed to save sessions', { cause: error });
   }
 }
 

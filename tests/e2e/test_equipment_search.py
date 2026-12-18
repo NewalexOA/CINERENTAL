@@ -3,7 +3,7 @@
 import pytest
 from playwright.async_api import Page, expect
 
-pytestmark = pytest.mark.asyncio(scope='function')
+pytestmark = pytest.mark.asyncio(loop_scope='session')
 
 
 async def test_search_input_exists(test_page: Page) -> None:
