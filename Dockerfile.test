@@ -79,7 +79,6 @@ RUN uv pip install --system \
     httpx \
     coverage \
     requests \
-    psycopg2-binary \
     faker \
     factory-boy \
     playwright

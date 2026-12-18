@@ -48,6 +48,10 @@ pillow==13.0.0
     # via
     #   python-barcode
     #   treepoem
+psycopg==3.3.10
+    # via act-rental (pyproject.toml)
+psycopg-binary==3.3.10
+    # via psycopg
 pydantic==2.13.5
     # via
     #   act-rental (pyproject.toml)
@@ -86,6 +90,7 @@ typing-extensions==4.16.0
     #   anyio
     #   fastapi
     #   fastapi-pagination
+    #   psycopg
     #   pydantic
     #   pydantic-core
     #   sqlalchemy

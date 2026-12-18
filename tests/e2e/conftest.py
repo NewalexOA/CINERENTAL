@@ -111,7 +111,7 @@ def init_test_db() -> None:
     db_name = settings.POSTGRES_DB
     # Construct the database URL without the database name for initial connection
     db_url_nodatabase = (
-        f'postgresql+psycopg2://{settings.POSTGRES_USER}:{settings.POSTGRES_PASSWORD}@'
+        f'postgresql+psycopg://{settings.POSTGRES_USER}:{settings.POSTGRES_PASSWORD}@'
         f'{settings.POSTGRES_SERVER}:{settings.POSTGRES_PORT}/'
     )
     db_url = f'{db_url_nodatabase}{db_name}'
