@@ -204,9 +204,11 @@ def extract_extended_data(custom_database_url: str | None = None) -> None:
 
     # Use custom database URL if provided, otherwise use settings
     database_url = custom_database_url or settings.DATABASE_URL
-    # Convert asyncpg URL to psycopg2 URL if needed
+    # Convert asyncpg URL to psycopg URL if needed
     if 'postgresql+asyncpg://' in database_url:
-        database_url = database_url.replace('postgresql+asyncpg://', 'postgresql://')
+        database_url = database_url.replace(
+            'postgresql+asyncpg://', 'postgresql+psycopg://'
+        )
     masked_url = (
         database_url.replace('postgres://', 'postgresql://').split('@')[0] + '@...'
     )

@@ -2,6 +2,29 @@
 
 This document lists notable changes to the ACT-Rental application.
 
+## [0.18.0-beta.2] - 2026-12-18
+
+A dependency refresh that moves the synchronous database driver from
+psycopg2 to psycopg 3 and adopts SQLAlchemy 2.1.
+
+### Dependencies
+
+- **SQLAlchemy 2.0.51 → 2.1.1:** in 2.1 the default driver for a bare `postgresql://` URL became `psycopg` (v3), which the image did not install, so Alembic and the e2e database setup failed with `ModuleNotFoundError: No module named 'psycopg'` while every application test passed on `asyncpg`. The project now installs psycopg 3 instead of `psycopg2-binary` and no longer relies on the dialect default.
+- **psycopg 2 → psycopg 3:** `psycopg = {extras = ["binary"], version = "^3.2"}` is a runtime dependency in `pyproject.toml` (resolved to 3.3.10 in `requirements.txt`); `psycopg2-binary` is removed from the dev group and both Dockerfiles. Synchronous URLs name the driver explicitly as `postgresql+psycopg://` in `backend/core/database.py`, `backend/core/config.py`, `tests/e2e/conftest.py` and the data extraction scripts.
+- **Runtime:** `fastapi` 0.140.0 → 0.141.1, `anyio` 4.14.2 → 4.15.1, `websockets` 16.1.1 → 17.1, `watchfiles` 1.2.0 → 1.3.0, `hiredis` 3.4.1 → 3.4.2, `idna` 3.18 → 3.20, `mako` 1.3.12 → 1.4.3, `pillow` 12.3.0 → 13.0.0, `python-dotenv` 1.2.2 → 1.2.3, `setuptools` 84.0.0 → 84.1.0 (root and launcher). `websockets` is never imported by the application — it arrives only as a `uvicorn[standard]` extra — and the Pillow upgrade is exercised by the barcode image tests.
+- **Tooling ranges widened:** `black` `^24.1.0` → `>=24.1,<27.0`, `faker` `^22.6.0` → `>=22.6,<41.0`.
+- **npm:** `fast-uri` 3.1.6 → 3.1.8 and 4.1.3 → 4.2.1 in `package-lock.json`, covering the high-severity advisories fixed in 3.1.7 and the medium one fixed in 3.1.8.
+
+### Deployment
+
+The `web` image gains `psycopg[binary]` and drops `psycopg2-binary`, so the container must be rebuilt (`docker compose -f docker-compose.prod.yml up -d --build web`); a restart alone keeps the old dependencies. There are no database migrations in this release.
+
+### Testing
+
+- Backend in Docker on SQLAlchemy 2.1.1 and psycopg 3.3.10: 422 passed, 1 skipped (unit and integration) plus 7 e2e passed; the rebuilt web image imports both versions.
+- CI on `develop` `431032ea`: Run Tests (unit, integration, e2e), Code Quality and Build Docker Image green.
+- Frontend is unchanged since beta.1 apart from the `fast-uri` lockfile bump; Vitest 295 passed and `tsc && vite build` succeeded.
+
 ## [0.18.0-beta.1] - 2026-12-18
 
 Equipment return becomes an editable acceptance page backed by a transactional

@@ -172,7 +172,7 @@ main() {
     # Step 4: Extract data to JSON using our Python script
     log_info "Step 4: Extracting data to JSON..."
     # SQL dump creates and switches to 'act-rental' database
-    TEMP_DATABASE_URL="postgresql://postgres:postgres@localhost:$TEMP_DB_PORT/act-rental"
+    TEMP_DATABASE_URL="postgresql+psycopg://postgres:postgres@localhost:$TEMP_DB_PORT/act-rental"
 
     # Use Python from venv if available, otherwise system Python
     PYTHON_CMD="python"
