@@ -40,7 +40,6 @@ RUN pip install --no-cache-dir uv
 
 # Install dependencies based on environment type
 RUN uv pip install --system . && \
-    uv pip install --system psycopg2-binary && \
     if [ "$ENV_TYPE" = "dev" ]; then \
         echo "Installing development-specific dependencies (e.g., faker for seeding)..." && \
         uv pip install --system faker; \

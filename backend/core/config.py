@@ -159,7 +159,7 @@ class Settings(BaseSettings):
     def SYNC_DATABASE_URL(self) -> str:
         """Get sync database URL."""
         return (
-            f'postgresql://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}'
+            f'postgresql+psycopg://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}'
             f'@{self.POSTGRES_SERVER}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}'
         )
 

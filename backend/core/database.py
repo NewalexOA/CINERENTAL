@@ -25,7 +25,7 @@ DATABASE_URL = (
 
 # Also create a synchronous URL for migrations
 SYNC_DATABASE_URL = (
-    f'postgresql://{POSTGRES_USER}:{POSTGRES_PASSWORD}'
+    f'postgresql+psycopg://{POSTGRES_USER}:{POSTGRES_PASSWORD}'
     f'@{POSTGRES_SERVER}:{POSTGRES_PORT}/{POSTGRES_DB}'
 )
 
