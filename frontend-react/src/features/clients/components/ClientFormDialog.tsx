@@ -18,7 +18,7 @@ import { Textarea } from '../../../components/ui/textarea';
 const strictSchema = z.object({
   name: z.string().min(1, "ФИО обязательно"),
   company: z.string().optional(),
-  email: z.string().email("Некорректный email").or(z.literal('')),
+  email: z.email("Некорректный email").or(z.literal('')),
   phone: z.string().optional(),
   notes: z.string().optional(),
 });

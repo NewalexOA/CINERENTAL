@@ -16,12 +16,12 @@ import { Button } from '../../../components/ui/button';
 import { Input } from '../../../components/ui/input';
 import { Label } from '../../../components/ui/label';
 import { Textarea } from '../../../components/ui/textarea';
-import { 
-  Select, 
-  SelectContent, 
-  SelectItem, 
-  SelectTrigger, 
-  SelectValue 
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue
 } from '../../../components/ui/select';
 
 const statusMap: Record<string, string> = {
@@ -38,12 +38,13 @@ const schema = z.object({
   serial_number: z.string().optional(),
   barcode: z.string().optional(),
   replacement_cost: z.coerce.number().min(0, "Стоимость не может быть отрицательной"),
-  status: z.nativeEnum(EquipmentStatus).optional(),
+  status: z.enum(EquipmentStatus).optional(),
   description: z.string().optional(),
   notes: z.string().optional(),
 });
 
-type FormValues = z.infer<typeof schema>;
+type FormInput = z.input<typeof schema>;
+type FormValues = z.output<typeof schema>;
 
 interface EquipmentFormDialogProps {
   open: boolean;
@@ -54,13 +55,13 @@ interface EquipmentFormDialogProps {
   isLoading?: boolean;
 }
 
-export function EquipmentFormDialog({ 
-  open, 
-  onOpenChange, 
-  equipment, 
+export function EquipmentFormDialog({
+  open,
+  onOpenChange,
+  equipment,
   categories,
   onSubmit,
-  isLoading 
+  isLoading
 }: EquipmentFormDialogProps) {
   const {
     register,
@@ -69,7 +70,7 @@ export function EquipmentFormDialog({
     control,
     formState: { errors },
     setValue
-  } = useForm<FormValues>({
+  } = useForm<FormInput, unknown, FormValues>({
     resolver: zodResolver(schema),
     defaultValues: {
       name: '',
@@ -101,7 +102,7 @@ export function EquipmentFormDialog({
           name: '',
           category_id: '',
           serial_number: '',
-          barcode: '', 
+          barcode: '',
           replacement_cost: 0,
           description: '',
           notes: '',
@@ -121,7 +122,7 @@ export function EquipmentFormDialog({
       description: data.description,
       notes: data.notes,
       status: data.status,
-    }); 
+    });
   };
 
   return (
@@ -137,7 +138,7 @@ export function EquipmentFormDialog({
               <Input id="name" {...register('name')} />
               {errors.name && <p className="text-sm text-destructive">{errors.name.message}</p>}
             </div>
-            
+
             <div className="space-y-2">
               <Label htmlFor="category">Категория *</Label>
               <Controller
@@ -169,7 +170,7 @@ export function EquipmentFormDialog({
               <Label htmlFor="serial_number">Серийный номер</Label>
               <Input id="serial_number" {...register('serial_number')} />
             </div>
-            
+
             <div className="space-y-2">
               <Label htmlFor="barcode">Штрихкод (пусто = авто)</Label>
               <Input id="barcode" {...register('barcode')} placeholder="Автоматически" />
@@ -207,7 +208,7 @@ export function EquipmentFormDialog({
               </div>
             )}
           </div>
-          
+
           <div className="space-y-2">
             <Label htmlFor="description">Описание</Label>
             <Textarea id="description" {...register('description')} />

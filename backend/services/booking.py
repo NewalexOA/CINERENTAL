@@ -125,7 +125,7 @@ class BookingService:
             if start_date < now:
                 log.info(
                     'Retroactive booking (starting today but earlier than now): '
-                    'start={} (now={})',
+                    'start=%s (now=%s)',
                     start_date.isoformat(),
                     now.isoformat(),
                 )
