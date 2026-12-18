@@ -4,6 +4,7 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
 from backend.api.v1.decorators import typed_get
+from backend.core.config import settings
 
 health_router: APIRouter = APIRouter()
 
@@ -19,6 +20,6 @@ async def health_check() -> dict[str, str]:
     """Health check endpoint.
 
     Returns:
-        Status message indicating service is running
+        Status message and the application version
     """
-    return {'status': 'Service is running'}
+    return {'status': 'Service is running', 'version': settings.PROJECT_VERSION}
