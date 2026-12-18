@@ -1,10 +1,32 @@
 """Application configuration module."""
 
 import os
+import tomllib
+from pathlib import Path
 from typing import ClassVar, List
 
 from pydantic import Field, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def read_project_version() -> str:
+    """Read the application version declared in the root pyproject.toml.
+
+    The release process bumps `[tool.poetry].version` there, so reading it
+    keeps the API metadata and the UI footer in step with the release tag.
+
+    Returns:
+        The version string without normalisation (for example
+        ``v0.18.0-beta.4``), or ``unknown`` when the file cannot be read.
+    """
+    pyproject = Path(__file__).resolve().parents[2] / 'pyproject.toml'
+    try:
+        with pyproject.open('rb') as handle:
+            data = tomllib.load(handle)
+    except (OSError, tomllib.TOMLDecodeError):
+        return 'unknown'
+    version = data.get('tool', {}).get('poetry', {}).get('version')
+    return version if isinstance(version, str) and version else 'unknown'
 
 
 def parse_comma_separated_list(value: str | List[str]) -> List[str]:
@@ -51,7 +73,7 @@ class Settings(BaseSettings):
     REDOC_URL: str = f'{API_V1_STR}/redoc'
     PROJECT_NAME: str = 'ACT-Rental API'
     PROJECT_DESCRIPTION: str = 'Equipment Rental Management System API'
-    PROJECT_VERSION: str = '1.0.0'
+    PROJECT_VERSION: str = read_project_version()
 
     # Database
     POSTGRES_SERVER: str = os.environ.get('POSTGRES_SERVER', 'localhost')

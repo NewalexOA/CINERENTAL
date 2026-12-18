@@ -8,8 +8,10 @@ import {
   Menu,
   Palette
 } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
 import { cn } from '../../lib/utils';
 import { ThemeToggle } from '../../design-system/theme/ThemeToggle';
+import { healthService } from '../../services/health';
 import { useState, useMemo } from 'react';
 
 // Navigation items configuration
@@ -25,6 +27,20 @@ export function MainLayout() {
   // Desktop: pinned open. Mobile: the drawer is visible. Collapsed by default.
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const location = useLocation();
+
+  const { data: health } = useQuery({
+    queryKey: ['app-health'],
+    queryFn: healthService.get,
+    staleTime: Infinity,
+    retry: false,
+  });
+  const rawVersion = health?.version;
+  const versionLabel =
+    rawVersion && rawVersion !== 'unknown'
+      ? rawVersion.startsWith('v')
+        ? `v ${rawVersion.slice(1)}`
+        : `v ${rawVersion}`
+      : null;
 
   const closeOnMobile = () => {
     if (typeof window.matchMedia !== 'function') return;
@@ -139,6 +155,17 @@ export function MainLayout() {
         </nav>
 
         <div className="space-y-1 border-t p-2">
+          {versionLabel && (
+            <div
+              data-testid="app-version"
+              className={cn(
+                'px-3 py-1 text-xs font-medium text-muted-foreground',
+                labelVisibility
+              )}
+            >
+              {versionLabel}
+            </div>
+          )}
           <NavLink
             to="/design-system"
             aria-label="Дизайн-система"
