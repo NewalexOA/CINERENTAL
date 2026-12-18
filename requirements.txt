@@ -76,7 +76,7 @@ redis==8.1.0
     # via act-rental (pyproject.toml)
 segno==1.6.6
     # via act-rental (pyproject.toml)
-sqlalchemy==2.0.51
+sqlalchemy==2.1.1
     # via
     #   act-rental (pyproject.toml)
     #   alembic
