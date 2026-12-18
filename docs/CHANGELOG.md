@@ -2,6 +2,30 @@
 
 This document lists notable changes to the ACT-Rental application.
 
+## [0.18.0-beta.4] - 2026-12-18
+
+Security maintenance: closes the 118 open Dependabot alerts — runtime and
+build dependencies of the React frontend, the unused root npm tooling and
+the Python test toolchain.
+
+### Dependencies
+
+- **Frontend security updates (`npm audit fix` within the existing semver ranges):** `axios` 1.18.0 → 1.22.0 with `follow-redirects` 1.16.0 → 1.16.3, `react-router-dom` / `react-router` 7.18.4 → 7.18.8, `vite` 8.2.2 → 8.4.4, `vitest` and `@vitest/*` 4.1.11 → 4.1.12, `undici` 7.29.0 → 7.30.5, `cross-spawn` 7.0.6 → 7.1.2, `brace-expansion` 1.1.18/2.1.4 → 1.1.22/2.1.8, `postcss-selector-parser` 6.1.4 → 6.1.6, `source-map-js` 1.2.1 → 1.3.0, plus accompanying patch updates (`postcss` 8.5.35, `ajv` 6.15.0, `semver` 7.8.6 and others). This closes 43 of the 47 `frontend-react` alerts while the `package.json` ranges stay as they were.
+- **zod 3.25.76 → 4.6.7 and `@hookform/resolvers` 3.10.0 → 7.0.22:** the oversized-collection memory advisory has no v3 fix. `EquipmentFormDialog` types `useForm` with the schema input and output generics so `z.coerce.number()` matches the resolver contract; deprecated `z.string().email()` and `z.nativeEnum()` became `z.email()` and `z.enum()` in `ClientFormDialog` and `EquipmentFormDialog`. Together with the ESLint upgrade below this closes the remaining zod, glob and two minimatch alerts.
+- **ESLint 8.57 → 10.17 with flat config:** `@typescript-eslint/parser` and `eslint-plugin` 7.3 → 8.76, `eslint-plugin-react-hooks` 4.6 → 7.1.1, `eslint-plugin-react-refresh` 0.4.6 → 0.5.8, plus `@eslint/js` and `globals`. `.eslintrc.cjs` is replaced by `eslint.config.js` with the previous rule set; `--ext` is dropped from the `lint` script. New findings cleared: empty interfaces became type aliases in `ui/command.tsx`, `ui/input.tsx`, `ui/textarea.tsx`, `sessionStorage.ts` preserves the caught error as `cause` (with `ES2022.Error` added to `tsconfig.json` lib), and the unused catch binding in `EquipmentDetailsPage` is gone. `npm audit` in `frontend-react` reports 0 vulnerabilities.
+- **Root npm tooling removed:** `package.json` and `package-lock.json` at the repository root only listed `@musistudio/claude-code-router`, a local LLM router CLI not used by the app, scripts, CI or Docker; its transitive tree produced 70 alerts. The frontend keeps its own `frontend-react/package.json` and lockfile.
+- **pytest 8 → 9.2.0 and test plugins:** `pytest` `^9.2.0` (the tmpdir handling advisory is fixed in 9.0.3), `pytest-asyncio` `^1.5.0`, `pytest-cov` `^7.1.0`, `pytest-mock` 3.17.0 and `pytest-playwright` 0.10.0 in `pyproject.toml` and `Dockerfile.test`. pytest-asyncio 1.x ignores custom `event_loop` fixtures, so `asyncio_default_fixture_loop_scope` and `asyncio_default_test_loop_scope` are set to `session` and the e2e marker uses `loop_scope="session"`.
+
+### Bug Fixes
+
+- **Booking Logging Broke Under pytest 9:** pytest 9 formats caught log records eagerly and exposed a stdlib logging call in `backend/services/booking.py` that used loguru-style `{}` placeholders with positional arguments (`TypeError: not all arguments converted during string formatting`). It now uses `%s` formatting.
+
+### Testing
+
+- `frontend-react`: `tsc --noEmit`, Vitest 295 passed, `vite build` clean, eslint 0 errors (2 pre-existing warnings in untouched files), `npm audit` 0 vulnerabilities.
+- Backend in Docker: 422 passed, 1 skipped (unit and integration) plus 7 e2e passed; CI on PR #228 green (Lint and Type Check, Run Tests in Docker).
+- Live stack rebuilt from the branch: web and frontend healthy; client, category and equipment form validation and the acceptance page checked in Chromium.
+
 ## [0.18.0-beta.3] - 2026-12-18
 
 Restores the asynchronous SQLAlchemy dependency in the production image.
