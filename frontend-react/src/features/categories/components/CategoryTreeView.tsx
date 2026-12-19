@@ -149,13 +149,31 @@ export const CategoryTreeView = memo(function CategoryTreeView({
 
   const treeRef = useRef<HTMLDivElement>(null);
 
-  // Keyboard navigation handler
+  // Roving tabindex target: selected node, or the first visible node when nothing is selected
+  const rovingId = selectedId ?? visibleNodeIds[0] ?? null;
+
+  const focusNode = useCallback((id: number) => {
+    treeRef.current
+      ?.querySelector<HTMLElement>(`[data-category-node-id="${id}"]`)
+      ?.focus();
+  }, []);
+
+  const selectAndFocus = useCallback((id: number) => {
+    onSelect(id);
+    focusNode(id);
+  }, [onSelect, focusNode]);
+
+  // Keyboard navigation handler.
+  // preventDefault is called ONLY when a focus/state transition actually happens,
+  // so native viewport/list scrolling is preserved at the boundaries (WCAG 1.4.10).
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+
     if (!selectedId) {
       // If nothing selected and there are nodes, select first
       if (visibleNodeIds.length > 0 && (e.key === 'ArrowDown' || e.key === 'Home')) {
         e.preventDefault();
-        onSelect(visibleNodeIds[0]);
+        selectAndFocus(visibleNodeIds[0]);
       }
       return;
     }
@@ -165,60 +183,80 @@ export const CategoryTreeView = memo(function CategoryTreeView({
 
     switch (e.key) {
       case 'ArrowDown':
-        e.preventDefault();
         if (currentIndex < visibleNodeIds.length - 1) {
-          onSelect(visibleNodeIds[currentIndex + 1]);
+          e.preventDefault();
+          selectAndFocus(visibleNodeIds[currentIndex + 1]);
         }
         break;
 
       case 'ArrowUp':
-        e.preventDefault();
         if (currentIndex > 0) {
-          onSelect(visibleNodeIds[currentIndex - 1]);
+          e.preventDefault();
+          selectAndFocus(visibleNodeIds[currentIndex - 1]);
         }
         break;
 
       case 'ArrowRight':
-        e.preventDefault();
         if (currentNode?.hasChildren && !expandedIds.has(selectedId)) {
+          e.preventDefault();
           toggleExpanded(selectedId);
         } else if (currentNode?.hasChildren && expandedIds.has(selectedId) && currentNode.children.length > 0) {
-          onSelect(currentNode.children[0].id);
+          e.preventDefault();
+          selectAndFocus(currentNode.children[0].id);
         }
         break;
 
       case 'ArrowLeft':
-        e.preventDefault();
         if (currentNode?.hasChildren && expandedIds.has(selectedId)) {
+          e.preventDefault();
           toggleExpanded(selectedId);
         } else if (currentNode?.parent_id) {
-          onSelect(currentNode.parent_id);
+          e.preventDefault();
+          selectAndFocus(currentNode.parent_id);
         }
         break;
 
       case 'Home':
-        e.preventDefault();
         if (visibleNodeIds.length > 0) {
-          onSelect(visibleNodeIds[0]);
+          e.preventDefault();
+          selectAndFocus(visibleNodeIds[0]);
         }
         break;
 
       case 'End':
-        e.preventDefault();
         if (visibleNodeIds.length > 0) {
-          onSelect(visibleNodeIds[visibleNodeIds.length - 1]);
+          e.preventDefault();
+          selectAndFocus(visibleNodeIds[visibleNodeIds.length - 1]);
         }
         break;
 
       case 'Enter':
-      case ' ':
-        e.preventDefault();
+        // Enter toggles on keydown; preventDefault suppresses the native
+        // button activation (click) so the node is not also selected
         if (currentNode?.hasChildren) {
+          e.preventDefault();
           toggleExpanded(selectedId);
         }
         break;
+
+      case ' ':
+        // Space toggles on keyup (native button behavior); preventDefault on
+        // keydown suppresses page scrolling and the native click activation
+        if (currentNode?.hasChildren) {
+          e.preventDefault();
+        }
+        break;
     }
-  }, [selectedId, visibleNodeIds, filteredTree, expandedIds, onSelect, toggleExpanded]);
+  }, [selectedId, visibleNodeIds, filteredTree, expandedIds, selectAndFocus, toggleExpanded]);
+
+  const handleKeyUp = useCallback((e: KeyboardEvent) => {
+    if (e.key !== ' ' || !selectedId) return;
+    const currentNode = findNodeInTree(filteredTree, selectedId);
+    if (currentNode?.hasChildren) {
+      e.preventDefault();
+      toggleExpanded(selectedId);
+    }
+  }, [selectedId, filteredTree, toggleExpanded]);
 
   return (
     <div className="flex flex-col h-full">
@@ -255,8 +293,8 @@ export const CategoryTreeView = memo(function CategoryTreeView({
           className="p-2"
           role="tree"
           aria-label="Дерево категорий"
-          tabIndex={0}
           onKeyDown={handleKeyDown}
+          onKeyUp={handleKeyUp}
         >
           {filteredTree.length === 0 ? (
             <div className="text-center text-muted-foreground py-8">
@@ -269,6 +307,7 @@ export const CategoryTreeView = memo(function CategoryTreeView({
                 node={node}
                 depth={0}
                 selectedId={selectedId}
+                rovingId={rovingId}
                 expandedIds={expandedIds}
                 onSelect={onSelect}
                 onToggle={toggleExpanded}

@@ -20,6 +20,7 @@ interface CategoryTreeNodeProps {
   node: CategoryTreeNodeType;
   depth: number;
   selectedId: number | null;
+  rovingId: number | null;
   expandedIds: Set<number>;
   onSelect: (id: number) => void;
   onToggle: (id: number) => void;
@@ -38,6 +39,7 @@ const arePropsEqual = (prev: CategoryTreeNodeProps, next: CategoryTreeNodeProps)
     prev.node.children.length === next.node.children.length &&
     prev.depth === next.depth &&
     prev.selectedId === next.selectedId &&
+    prev.rovingId === next.rovingId &&
     prev.setSize === next.setSize &&
     prev.posInSet === next.posInSet &&
     prev.expandedIds.has(prev.node.id) === next.expandedIds.has(next.node.id)
@@ -48,6 +50,7 @@ export const CategoryTreeNode = memo(function CategoryTreeNode({
   node,
   depth,
   selectedId,
+  rovingId,
   expandedIds,
   onSelect,
   onToggle,
@@ -83,6 +86,7 @@ export const CategoryTreeNode = memo(function CategoryTreeNode({
                 size="icon"
                 className="h-6 w-6 p-0 hover:bg-transparent"
                 aria-label={isExpanded ? "Свернуть" : "Развернуть"}
+                tabIndex={-1}
               >
                 {isExpanded ? (
                   <ChevronDown className="h-4 w-4" />
@@ -98,6 +102,8 @@ export const CategoryTreeNode = memo(function CategoryTreeNode({
           {/* Clickable row content */}
           <button
             type="button"
+            data-category-node-id={node.id}
+            tabIndex={rovingId === node.id ? 0 : -1}
             onClick={(e) => {
               e.stopPropagation();
               e.preventDefault();
@@ -136,6 +142,7 @@ export const CategoryTreeNode = memo(function CategoryTreeNode({
             size="icon"
             className="h-6 w-6 p-0 opacity-0 group-hover:opacity-100"
             aria-label="Добавить подкатегорию"
+            tabIndex={selectedId === node.id ? 0 : -1}
             onClick={() => onAddChild(node.id)}
           >
             <Plus className="h-3 w-3" />
@@ -152,6 +159,7 @@ export const CategoryTreeNode = memo(function CategoryTreeNode({
                   node={child}
                   depth={depth + 1}
                   selectedId={selectedId}
+                  rovingId={rovingId}
                   expandedIds={expandedIds}
                   onSelect={onSelect}
                   onToggle={onToggle}
