@@ -643,6 +643,18 @@ describe('CategoryTreeView add-child button keyboard activation', () => {
 
     expect(onAddChild).toHaveBeenCalledWith(null);
   });
+
+  it('ignores navigation keys from the add-child button when nothing is selected', () => {
+    const onSelect = vi.fn();
+    render(
+      <CategoryTreeView categories={CATEGORIES} selectedId={null} onSelect={onSelect} onAddChild={vi.fn()} />,
+    );
+
+    // ArrowDown on a nested control must not bootstrap a tree selection
+    fireEvent.keyDown(addButtonOf(1), { key: 'ArrowDown' });
+
+    expect(onSelect).not.toHaveBeenCalled();
+  });
 });
 
 describe('CategoryTreeView modifier-safe Space activation', () => {
@@ -692,6 +704,27 @@ describe('CategoryTreeView modifier-safe Space activation', () => {
     // Space must toggle, not activate the row's native click (double activation)
     expect(onSelect).not.toHaveBeenCalled();
     expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('keeps the pending press when Shift is tapped between press and release', () => {
+    render(<Harness selectedId={1} />);
+
+    fireEvent.keyDown(nodeButton(1), { key: ' ' });
+    fireEvent.keyDown(nodeButton(1), { key: 'Shift', shiftKey: true });
+    fireEvent.keyUp(nodeButton(1), { key: ' ' });
+
+    // Shift is not an interrupting modifier: the press still activates
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('does not toggle with Space when nothing is selected', () => {
+    render(<Harness />);
+
+    fireEvent.keyDown(nodeButton(1), { key: ' ' });
+    fireEvent.keyUp(nodeButton(1), { key: ' ' });
+
+    // Without a selection, Space defers to the row's native click (select)
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'false');
   });
 });
 
@@ -1192,5 +1225,86 @@ describe('CategoryTreeView Space activation is bound to one row', () => {
     // cancelable event; that is what suppresses the native Space activation
     expect(fireEvent.keyUp(nodeButton(1), { key: ' ' })).toBe(false);
     expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('does not toggle when the row loses its children between press and release', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1]));
+    const { rerender } = render(
+      <CategoryTreeView categories={REPRO_CATEGORIES} selectedId={1} onSelect={vi.fn()} onAddChild={vi.fn()} />,
+    );
+
+    fireEvent.keyDown(nodeButton(1), { key: ' ' });
+
+    // Data update turns row 1 into a leaf while the press is pending
+    rerender(
+      <CategoryTreeView
+        categories={[REPRO_CATEGORIES[0], REPRO_CATEGORIES[3]]}
+        selectedId={1}
+        onSelect={vi.fn()}
+        onAddChild={vi.fn()}
+      />,
+    );
+
+    fireEvent.keyUp(nodeButton(1), { key: ' ' });
+
+    // The fresh handler sees a leaf: there is nothing to toggle
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual([1]);
+  });
+});
+
+describe('CategoryTreeView localStorage failure handling', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+
+  it('falls back to a collapsed tree and warns when reading fails', () => {
+    vi.stubEnv('NODE_ENV', 'development');
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('storage unavailable');
+    });
+
+    render(<Harness />);
+
+    expect(screen.getByText('Оптика')).toBeInTheDocument();
+    expect(tabStops()).toHaveLength(1);
+    expect(console.warn).toHaveBeenCalledWith(
+      'Failed to load expanded nodes from localStorage:',
+      expect.any(Error),
+    );
+  });
+
+  it('keeps toggling and warns when writing fails', () => {
+    vi.stubEnv('NODE_ENV', 'development');
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('storage unavailable');
+    });
+
+    render(<Harness selectedId={1} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Развернуть' }));
+
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
+    expect(console.warn).toHaveBeenCalledWith(
+      'Failed to save expanded nodes to localStorage:',
+      expect.any(Error),
+    );
+  });
+
+  it('stays silent when storage fails outside development mode', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('storage unavailable');
+    });
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('storage unavailable');
+    });
+
+    render(<Harness />);
+
+    expect(screen.getByText('Оптика')).toBeInTheDocument();
+    expect(console.warn).not.toHaveBeenCalled();
   });
 });

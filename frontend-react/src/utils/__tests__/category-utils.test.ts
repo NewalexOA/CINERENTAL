@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   buildCategoryTree,
@@ -104,6 +104,37 @@ describe('findCategoryInTree', () => {
     a.children.push(b);
 
     expect(findCategoryInTree([b], 3)).toBeNull();
+  });
+});
+
+describe('findCategoryInTree cycle logging', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+
+  function cyclicTree(): CategoryTreeNode[] {
+    // 2 -> 1 -> 2: buildCategoryTree cannot produce cycles, so hand-build one
+    const a: CategoryTreeNode = { ...cat(1, null), children: [], hasChildren: true };
+    const b: CategoryTreeNode = { ...cat(2, null), children: [a], hasChildren: true };
+    a.children.push(b);
+    return [b];
+  }
+
+  it('logs the cycle via console.error in development mode', () => {
+    vi.stubEnv('NODE_ENV', 'development');
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    expect(findCategoryInTree(cyclicTree(), 99)).toBeNull();
+    expect(console.error).toHaveBeenCalledWith('Cycle detected in category tree:', 2);
+  });
+
+  it('stays silent outside development mode', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    expect(findCategoryInTree(cyclicTree(), 99)).toBeNull();
+    expect(console.error).not.toHaveBeenCalled();
   });
 });
 
