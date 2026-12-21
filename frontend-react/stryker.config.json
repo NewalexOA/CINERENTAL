@@ -15,7 +15,7 @@
   },
   "concurrency": 4,
   "tempDirName": "stryker-tmp",
-  "reporters": ["clear-text"],
+  "reporters": ["clear-text", "json"],
   "logConsole": true,
   "testConsole": false
 }

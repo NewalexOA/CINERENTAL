@@ -1,6 +1,6 @@
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, act } from '@testing-library/react';
 import { useState } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { CategoryTreeView } from '../CategoryTreeView';
 import { Category } from '../../../../types/category';
@@ -137,5 +137,124 @@ describe('CategoryTreeView keyboard navigation', () => {
     // The handler lives on the tree container; the event bubbles from a node button
     fireEvent.keyDown(nodeButton(4), { key: 'ArrowDown' });
     expect(treeItem(1)).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('ignores arrow keys pressed with a modifier key held', () => {
+    render(<Harness selectedId={1} />);
+
+    const notPrevented = fireEvent.keyDown(nodeButton(1), { key: 'ArrowDown', altKey: true });
+
+    expect(notPrevented).toBe(true);
+    expect(treeItem(1)).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('navigates into children after expanding with ArrowRight', () => {
+    render(<Harness selectedId={1} />);
+
+    fireEvent.keyDown(nodeButton(1), { key: 'ArrowRight' }); // expand: visible becomes [1, 2, 3, 4]
+    fireEvent.keyDown(nodeButton(1), { key: 'ArrowDown' });
+
+    expect(treeItem(2)).toHaveAttribute('aria-selected', 'true');
+  });
+});
+
+describe('CategoryTreeView expanded state persistence', () => {
+  it('restores expanded nodes from localStorage', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1]));
+    render(<Harness />);
+
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText('Объективы')).toBeInTheDocument();
+  });
+
+  it('persists expanded state when a node is toggled', () => {
+    render(<Harness />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Развернуть' }));
+
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toContain(1);
+  });
+});
+
+describe('CategoryTreeView search', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function search(value: string) {
+    fireEvent.change(screen.getByLabelText('Поиск категорий'), { target: { value } });
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+  }
+
+  it('filters the tree, keeps matching ancestors, and auto-expands matches', () => {
+    vi.useFakeTimers();
+    render(<Harness />);
+
+    search('Фильт');
+
+    expect(screen.getByText('Фильтры')).toBeInTheDocument();
+    // Ancestor kept as a container for the match
+    expect(screen.getByText('Оптика')).toBeInTheDocument();
+    // Non-matching siblings and roots are hidden
+    expect(screen.queryByText('Свет')).not.toBeInTheDocument();
+    expect(screen.queryByText('Объективы')).not.toBeInTheDocument();
+  });
+
+  it('shows the empty state when nothing matches', () => {
+    vi.useFakeTimers();
+    render(<Harness />);
+
+    search('xyz');
+
+    expect(screen.getByText('Категории не найдены')).toBeInTheDocument();
+    expect(tabStops()).toHaveLength(0);
+  });
+
+  it('matches against descriptions case-insensitively', () => {
+    vi.useFakeTimers();
+    render(
+      <CategoryTreeView
+        categories={[
+          { id: 1, name: 'Оптика', parent_id: null, description: 'Светонепроницаемые материалы' },
+        ]}
+        selectedId={null}
+        onSelect={vi.fn()}
+        onAddChild={vi.fn()}
+      />,
+    );
+
+    search('светонепроницаемые');
+
+    expect(screen.getByText('Оптика')).toBeInTheDocument();
+  });
+
+  it('leaves filtered leaves without an expand affordance', () => {
+    vi.useFakeTimers();
+    render(<Harness />);
+
+    search('Фильт');
+
+    const leafItem = document
+      .querySelector('[data-category-node-id="3"]')!
+      .closest('[role="treeitem"]')!;
+    expect(leafItem.querySelector('button[aria-label="Развернуть"]')).toBeNull();
+  });
+});
+
+describe('CategoryTreeView empty tree', () => {
+  it('renders the empty state and no tab stops', () => {
+    render(
+      <CategoryTreeView
+        categories={[]}
+        selectedId={null}
+        onSelect={vi.fn()}
+        onAddChild={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('Нет категорий')).toBeInTheDocument();
+    expect(tabStops()).toHaveLength(0);
   });
 });
