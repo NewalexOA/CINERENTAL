@@ -181,9 +181,10 @@ export const CategoryTreeView = memo(function CategoryTreeView({
     focusNode(id);
   }, [onSelect, focusNode]);
 
-  // Tracks a Space press on a tree row so that keyup only activates when the
-  // keydown was a clean (modifier-free) Space on the same target.
-  const spaceArmedRef = useRef(false);
+  // Tracks which row has a pending clean Space press (null when nothing is
+  // armed). The release activates that row only while it is still the focused
+  // row; any other key, a modifier or a row change cancels the press.
+  const spaceArmedRef = useRef<number | null>(null);
 
   // Keyboard navigation handler.
   // preventDefault is called ONLY when a focus/state transition actually happens,
@@ -198,8 +199,9 @@ export const CategoryTreeView = memo(function CategoryTreeView({
     if (e.key === ' ') {
       // Arm Space activation only on a modifier-free keydown, so Ctrl/Alt/Meta
       // combinations (and modifiers released before keyup) never toggle.
-      spaceArmedRef.current = !(e.altKey || e.ctrlKey || e.metaKey);
-      if (spaceArmedRef.current) {
+      const clean = !(e.altKey || e.ctrlKey || e.metaKey);
+      spaceArmedRef.current = clean ? rowId : null;
+      if (clean) {
         const node = findNodeInTree(filteredTree, rowId);
         if (node && node.hasChildren) {
           e.preventDefault();
@@ -207,6 +209,10 @@ export const CategoryTreeView = memo(function CategoryTreeView({
       }
       return;
     }
+
+    // Any other key interrupts a pending Space press. Shift is not an
+    // interrupting modifier, so Shift+Space behaves like a plain Space press.
+    if (e.key !== 'Shift') spaceArmedRef.current = null;
 
     if (e.altKey || e.ctrlKey || e.metaKey) return;
 
@@ -288,13 +294,17 @@ export const CategoryTreeView = memo(function CategoryTreeView({
   }, [selectedId, visibleNodeIds, filteredTree, expandedIds, selectAndFocus, toggleExpanded]);
 
   const handleKeyUp = useCallback((e: KeyboardEvent) => {
-    if (e.key !== ' ') return;
+    if (e.key !== ' ') {
+      // Interrupt a pending press on any other key release (Shift excluded)
+      if (e.key !== 'Shift') spaceArmedRef.current = null;
+      return;
+    }
     const armed = spaceArmedRef.current;
-    spaceArmedRef.current = false;
-    if (!armed) return;
-    // The release activates the row that holds focus, mirroring the keydown anchor
+    spaceArmedRef.current = null;
+    if (armed === null) return;
+    // Activate only when the clean press and the release happened on the same row
     const rowId = rowIdFromEvent(e);
-    if (rowId === null) return;
+    if (rowId === null || rowId !== armed) return;
     // Mirrors the keydown guard: a modifier held at any point (including one
     // released before keyup) cancels the activation.
     if (e.altKey || e.ctrlKey || e.metaKey || selectedId === null) return;

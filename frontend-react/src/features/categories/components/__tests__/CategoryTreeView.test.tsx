@@ -1030,3 +1030,167 @@ describe('CategoryTreeView keyboard acts on the focused row', () => {
     expect(document.activeElement).toBe(nodeButton(2));
   });
 });
+
+describe('CategoryTreeView Space activation is bound to one row', () => {
+  it('does not toggle when Space is held while the row changes via ArrowDown', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1]));
+    render(<ReproHarness selectedId={1} />);
+
+    const row1 = nodeButton(1);
+    row1.focus();
+    // Press and hold Space on "Оптика", move down to "Линзы", release there
+    fireEvent.keyDown(row1, { key: ' ' });
+    fireEvent.keyDown(row1, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(nodeButton(2));
+    fireEvent.keyUp(nodeButton(2), { key: ' ' });
+
+    // Neither the armed row nor the newly focused row may toggle
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual([1]);
+    expect(treeItem(2)).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('does not toggle when focus leaves and returns to the armed row before release', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1]));
+    render(<ReproHarness selectedId={1} />);
+
+    fireEvent.keyDown(nodeButton(1), { key: ' ' });
+    fireEvent.keyDown(nodeButton(1), { key: 'ArrowDown' });
+    fireEvent.keyDown(nodeButton(2), { key: 'ArrowUp' });
+    expect(document.activeElement).toBe(nodeButton(1));
+    fireEvent.keyUp(nodeButton(1), { key: ' ' });
+
+    // The press was interrupted; the release must not activate anything
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual([1]);
+  });
+
+  it('does not toggle when focus moves to another row between press and release', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1]));
+    render(<ReproHarness selectedId={1} />);
+
+    fireEvent.keyDown(nodeButton(1), { key: ' ' });
+    nodeButton(2).focus();
+    fireEvent.keyUp(nodeButton(2), { key: ' ' });
+
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual([1]);
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
+    expect(treeItem(2)).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('cancels the pending press when a modifier is pressed mid-sequence', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1]));
+    render(<ReproHarness selectedId={1} />);
+
+    fireEvent.keyDown(nodeButton(1), { key: ' ' });
+    fireEvent.keyDown(nodeButton(1), { key: 'Control' });
+    fireEvent.keyUp(nodeButton(1), { key: 'Control' });
+    fireEvent.keyUp(nodeButton(1), { key: ' ' });
+
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('does not toggle when the sequence is interrupted by another key release', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1]));
+    render(<ReproHarness selectedId={1} />);
+
+    fireEvent.keyDown(nodeButton(1), { key: ' ' });
+    fireEvent.keyUp(nodeButton(1), { key: 'ArrowDown' });
+    fireEvent.keyUp(nodeButton(1), { key: ' ' });
+
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('toggles exactly once on repeated keydown while Space is held', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1]));
+    render(<ReproHarness selectedId={1} />);
+
+    fireEvent.keyDown(nodeButton(1), { key: ' ' });
+    fireEvent.keyDown(nodeButton(1), { key: ' ', repeat: true });
+    fireEvent.keyDown(nodeButton(1), { key: ' ', repeat: true });
+    fireEvent.keyUp(nodeButton(1), { key: ' ' });
+
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'false');
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual([]);
+  });
+
+  it('treats Shift+Space like a plain Space press', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1]));
+    render(<ReproHarness selectedId={1} />);
+
+    fireEvent.keyDown(nodeButton(1), { key: 'Shift' });
+    fireEvent.keyDown(nodeButton(1), { key: ' ' });
+    fireEvent.keyUp(nodeButton(1), { key: 'Shift' });
+    fireEvent.keyUp(nodeButton(1), { key: ' ' });
+
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('does not toggle when the armed row is removed while the press is pending', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1]));
+    const onSelect = vi.fn();
+    const { rerender } = render(
+      <CategoryTreeView categories={REPRO_CATEGORIES} selectedId={1} onSelect={onSelect} onAddChild={vi.fn()} />,
+    );
+
+    nodeButton(2).focus();
+    fireEvent.keyDown(nodeButton(2), { key: ' ' });
+
+    // Data update removes "Линзы" while the Space press is pending
+    rerender(
+      <CategoryTreeView
+        categories={[REPRO_CATEGORIES[0], REPRO_CATEGORIES[3]]}
+        selectedId={1}
+        onSelect={onSelect}
+        onAddChild={vi.fn()}
+      />,
+    );
+
+    // Focus fell back to the body; the release must not activate anything
+    fireEvent.keyUp(document.body, { key: ' ' });
+
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual([1]);
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('does not toggle when focus leaves the tree between press and release', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1]));
+    render(<ReproHarness selectedId={1} />);
+
+    fireEvent.keyDown(nodeButton(1), { key: ' ' });
+    screen.getByLabelText('Поиск категорий').focus();
+    fireEvent.keyUp(screen.getByLabelText('Поиск категорий'), { key: ' ' });
+
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('activates the focused row once through a real Tab sequence with Space', async () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([]));
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    render(
+      <CategoryTreeView categories={REPRO_CATEGORIES} selectedId={1} onSelect={onSelect} onAddChild={vi.fn()} />,
+    );
+
+    screen.getByRole('button', { name: 'Добавить категорию' }).focus();
+    await user.tab();
+    expect(nodeButton(1)).toHaveFocus();
+
+    await user.keyboard(' ');
+
+    // One activation only: the row expanded, and the native button click
+    // must not re-activate (select) it
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual([1]);
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('cancels the Space keyup default so the native click cannot re-activate', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([]));
+    render(<ReproHarness selectedId={1} />);
+
+    fireEvent.keyDown(nodeButton(1), { key: ' ' });
+    // fireEvent returns false only when preventDefault was called on the
+    // cancelable event; that is what suppresses the native Space activation
+    expect(fireEvent.keyUp(nodeButton(1), { key: ' ' })).toBe(false);
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
+  });
+});
