@@ -484,3 +484,114 @@ describe('CategoryTreeView Home/End boundaries', () => {
     expect(document.activeElement).toBe(nodeButton(4));
   });
 });
+
+const NESTED_CATEGORIES: Category[] = [
+  { id: 1, name: 'Категория 1', parent_id: null },
+  { id: 2, name: 'Категория 2', parent_id: 1 },
+  { id: 5, name: 'Категория 5', parent_id: 2 },
+];
+
+function NestedHarness({ selectedId = null }: { selectedId?: number | null }) {
+  const [selected, setSelected] = useState<number | null>(selectedId);
+  return (
+    <CategoryTreeView
+      categories={NESTED_CATEGORIES}
+      selectedId={selected}
+      onSelect={setSelected}
+      onAddChild={vi.fn()}
+    />
+  );
+}
+
+describe('CategoryTreeView nested expansion (3 levels)', () => {
+  it('expands a nested node with ArrowRight: DOM, aria-expanded and localStorage stay consistent', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1]));
+    render(<NestedHarness selectedId={2} />);
+
+    fireEvent.keyDown(nodeButton(2), { key: 'ArrowRight' });
+
+    expect(treeItem(2)).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText('Категория 5')).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual([1, 2]);
+  });
+
+  it('collapses a nested node with ArrowLeft and hides its children', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1, 2]));
+    render(<NestedHarness selectedId={2} />);
+
+    expect(screen.getByText('Категория 5')).toBeInTheDocument();
+
+    fireEvent.keyDown(nodeButton(2), { key: 'ArrowLeft' });
+
+    expect(treeItem(2)).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('Категория 5')).not.toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual([1]);
+  });
+
+  it('expands and collapses a nested node with mouse clicks', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1]));
+    render(<NestedHarness selectedId={2} />);
+
+    const expandButton = treeItem(2).querySelector<HTMLElement>('button[aria-label="Развернуть"]')!;
+    fireEvent.click(expandButton);
+    expect(treeItem(2)).toHaveAttribute('aria-expanded', 'true');
+
+    const collapseButton = treeItem(2).querySelector<HTMLElement>('button[aria-label="Свернуть"]')!;
+    fireEvent.click(collapseButton);
+    expect(treeItem(2)).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('moves selection from a nested child to its parent with ArrowLeft', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1, 2]));
+    render(<NestedHarness selectedId={5} />);
+
+    expect(screen.getByText('Категория 5')).toBeInTheDocument();
+
+    fireEvent.keyDown(nodeButton(5), { key: 'ArrowLeft' });
+
+    expect(treeItem(2)).toHaveAttribute('aria-selected', 'true');
+    expect(document.activeElement).toBe(nodeButton(2));
+  });
+
+  it('shows a renamed descendant without re-counting children', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1]));
+
+    const { rerender } = render(
+      <CategoryTreeView
+        categories={NESTED_CATEGORIES}
+        selectedId={null}
+        onSelect={vi.fn()}
+        onAddChild={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('Категория 2')).toBeInTheDocument();
+
+    const renamed = NESTED_CATEGORIES.map((c) =>
+      c.id === 2 ? { ...c, name: 'Переименованная' } : c,
+    );
+    rerender(
+      <CategoryTreeView
+        categories={renamed}
+        selectedId={null}
+        onSelect={vi.fn()}
+        onAddChild={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('Переименованная')).toBeInTheDocument();
+    expect(screen.queryByText('Категория 2')).not.toBeInTheDocument();
+  });
+
+  it('restores nested expansion state after a remount', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1, 2]));
+
+    const first = render(<NestedHarness selectedId={5} />);
+    expect(screen.getByText('Категория 5')).toBeInTheDocument();
+    first.unmount();
+
+    render(<NestedHarness selectedId={5} />);
+    expect(screen.getByText('Категория 5')).toBeInTheDocument();
+    expect(treeItem(2)).toHaveAttribute('aria-expanded', 'true');
+  });
+});
