@@ -18,11 +18,23 @@
  * coverage data at all) are reported with coverage N/A and scored assuming
  * 0% coverage, so untested complex code cannot pass the gate silently.
  *
- * Usage:
- *   npm run coverage && node scripts/crap.mjs [--strict] [--threshold=10]
+ * Scope: by default every production TypeScript source under src/ is
+ * analyzed. Test infrastructure is excluded:
+ *   - directories __tests__ and test (vitest suites and setup files)
+ *   - files matching .test. / .spec. (co-located tests)
+ *   - .d.ts files (type declarations carry no runtime code)
+ * `--scope=categories` restricts the analysis to the legacy category scope
+ * (src/features/categories + src/utils/category-utils.ts); any other value
+ * is treated as a path. Results of different scopes cover different file
+ * sets and are not directly comparable.
  *
- * Exit code: 0 normally, 1 with --strict when any function exceeds the
- * threshold (including N/A-coverage functions scored at 0%).
+ * Usage:
+ *   npm run coverage && npm run crap [--strict] [--threshold=10] [--scope=categories]
+ *
+ * Exit codes: 0 success; 1 with --strict when the analysis is incomplete
+ * (parse errors, empty file set) or any function exceeds the threshold
+ * (including N/A-coverage functions scored at 0%); 2 on invalid arguments
+ * or a missing scope path.
  */
 import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs';
 import { resolve, relative, join } from 'node:path';
@@ -32,8 +44,22 @@ import { parseForESLint } from '@typescript-eslint/parser';
 export const THRESHOLD_DEFAULT = 10;
 export const LINE_TOLERANCE = 3;
 
-/** Directories/files analyzed; mirrors the stryker.config.json mutate scope. */
-export const SOURCE_SCOPES = ['src/features/categories', 'src/utils/category-utils.ts'];
+/** Default scope: every production source under src/. */
+export const DEFAULT_SCOPE = ['src'];
+
+/** Legacy scope mirroring the stryker.config.json mutate set. */
+export const CATEGORY_SCOPE = ['src/features/categories', 'src/utils/category-utils.ts'];
+
+export const SCOPE_PRESETS = { categories: CATEGORY_SCOPE };
+
+/**
+ * Excluded from the default scope. __tests__/test hold vitest suites and the
+ * setup file (src/test/setup.ts) — test infrastructure, not production code;
+ * .test./.spec. files are co-located tests; .d.ts declarations have no
+ * runtime code to cover.
+ */
+const EXCLUDED_DIRS = new Set(['__tests__', 'test']);
+const EXCLUDED_FILE_PATTERNS = [/\.test\./, /\.spec\./, /\.d\.ts$/];
 
 export const FUNCTION_TYPES = new Set([
   'FunctionDeclaration',
@@ -155,25 +181,43 @@ export function computeStatementCoverage(entry) {
 }
 
 /**
- * One-to-one matching of AST functions to istanbul fnMap entries: candidates
- * are ranked by line distance and consumed greedily, so two different
- * functions can never receive the same coverage entry's metrics. Named
- * functions match by name at any distance (istanbul may report the body
- * start of a memo/useCallback-wrapped function instead of the declaration
- * line); anonymous functions rely on line proximity alone.
+ * One-to-one matching of AST functions to istanbul fnMap entries, ranked by
+ * position and name and consumed greedily, so one coverage entry can never
+ * be assigned to two functions.
+ *
+ * Candidate rules:
+ *   - anonymous functions: positional match within LINE_TOLERANCE lines;
+ *   - named functions: exact name match at any distance (istanbul may report
+ *     the body start of a memo/useCallback-wrapped function instead of the
+ *     declaration line);
+ *   - fallback for named functions: a coverage entry whose name is
+ *     "<fn.name>_<n>" (ast-v8-to-istanbul disambiguates duplicate names in
+ *     one file with numeric suffixes, e.g. a second `same` becomes `same_2`).
+ *     Suffix candidates rank below exact matches, so a real `same_2`
+ *     function still wins its own entry over a suffixed duplicate.
  */
 export function matchFunctions(functions, metas) {
   const pairs = [];
   functions.forEach((fn, fi) => {
     for (const m of metas) {
-      const nameOk = fn.isAnon ? m.name.startsWith('(anonymous') : m.name === fn.name;
-      if (!nameOk) continue;
       const dist = Math.abs(fn.line - m.line);
-      if (fn.isAnon && dist > LINE_TOLERANCE) continue;
-      pairs.push({ fi, mi: m.id, dist });
+      if (fn.isAnon) {
+        if (!m.name.startsWith('(anonymous')) continue;
+        if (dist > LINE_TOLERANCE) continue;
+        pairs.push({ fi, mi: m.id, dist, exact: true });
+        continue;
+      }
+      if (m.name === fn.name) {
+        pairs.push({ fi, mi: m.id, dist, exact: true });
+        continue;
+      }
+      const suffixed = /^(.*)_(\d+)$/.exec(m.name);
+      if (suffixed && suffixed[1] === fn.name) {
+        pairs.push({ fi, mi: m.id, dist, exact: false });
+      }
     }
   });
-  pairs.sort((a, b) => a.dist - b.dist);
+  pairs.sort((a, b) => Number(b.exact) - Number(a.exact) || a.dist - b.dist);
 
   const result = new Array(functions.length).fill(null);
   const usedMetas = new Set();
@@ -188,13 +232,14 @@ export function matchFunctions(functions, metas) {
 export const crap = (complexity, coverageRatio) =>
   complexity ** 2 * (1 - coverageRatio) ** 3 + complexity;
 
-/** Analyze one parsed source against its coverage entry (entry may be null). */
+/** Analyze one parsed source against its coverage entry (entry may be null).
+ *  Throws when the source cannot be parsed. */
 export function analyzeSource(source, entry, filePath) {
   let ast;
   try {
     ({ ast } = parseForESLint(source, { filePath }));
-  } catch {
-    return null; // unparsable file
+  } catch (e) {
+    throw new Error(`Failed to parse source: ${e.message}`);
   }
   const functions = analyzeFunctions(ast);
   if (!entry) {
@@ -230,21 +275,21 @@ export function analyzeSource(source, entry, filePath) {
   });
 }
 
-/** Recursively collect analyzed source files (tests excluded). */
-export function collectSourceFiles(root) {
+/** Recursively collect production source files of the given scope (tests excluded). */
+export function collectSourceFiles(root, scopePaths = DEFAULT_SCOPE) {
   const files = [];
   const visitDir = (dir) => {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
       const child = join(dir, e.name);
       if (e.isDirectory()) {
-        if (e.name === '__tests__') continue;
+        if (EXCLUDED_DIRS.has(e.name)) continue;
         visitDir(child);
-      } else if (/\.(ts|tsx)$/.test(child) && !child.includes('.test.')) {
+      } else if (/\.(ts|tsx)$/.test(child) && !EXCLUDED_FILE_PATTERNS.some((p) => p.test(e.name))) {
         files.push(child);
       }
     }
   };
-  for (const scope of SOURCE_SCOPES) {
+  for (const scope of scopePaths) {
     const abs = resolve(root, scope);
     if (!existsSync(abs)) continue;
     if (statSync(abs).isDirectory()) visitDir(abs);
@@ -253,11 +298,47 @@ export function collectSourceFiles(root) {
   return [...new Set(files)].sort();
 }
 
-/** Run the report; returns the process exit code. */
+/** Parse --threshold; missing -> default. Invalid values return an error message. */
+export function parseThreshold(argv) {
+  const arg = argv.find((a) => a.startsWith('--threshold='));
+  if (arg === undefined) return { threshold: THRESHOLD_DEFAULT };
+  const raw = arg.slice('--threshold='.length).trim();
+  if (raw === '') {
+    return { error: '--threshold requires a numeric value, e.g. --threshold=10' };
+  }
+  const value = Number(raw);
+  if (Number.isNaN(value) || !Number.isFinite(value) || value < 0) {
+    return { error: `invalid --threshold value "${raw}": expected a non-negative finite number` };
+  }
+  return { threshold: value };
+}
+
+/** Parse --scope; missing -> default src scope. Presets expand; anything else is a path. */
+export function parseScope(argv) {
+  const arg = argv.find((a) => a.startsWith('--scope='));
+  if (arg === undefined) return { label: 'src', paths: DEFAULT_SCOPE };
+  const raw = arg.slice('--scope='.length).trim();
+  if (raw === '') {
+    return { error: '--scope requires a value: "categories" or a path' };
+  }
+  if (SCOPE_PRESETS[raw]) return { label: raw, paths: SCOPE_PRESETS[raw] };
+  return { label: raw, paths: [raw] };
+}
+
+/** Locate a coverage entry for an absolute source path (absolute or relative keys). */
+export function findCoverageEntry(coverage, absPath, cwd) {
+  if (coverage[absPath]) return coverage[absPath];
+  const rel = relative(cwd, absPath);
+  if (coverage[rel]) return coverage[rel];
+  for (const key of Object.keys(coverage)) {
+    if (resolve(cwd, key) === absPath) return coverage[key];
+  }
+  return null;
+}
+
+/** Run the report; returns the process exit code (0 ok, 1 strict gate, 2 usage error). */
 export function run(argv = [], cwd = process.cwd()) {
   const strict = argv.includes('--strict');
-  const thresholdArg = argv.find((a) => a.startsWith('--threshold='));
-  const threshold = thresholdArg ? Number(thresholdArg.split('=')[1]) : THRESHOLD_DEFAULT;
 
   const coveragePath = resolve(cwd, 'coverage/coverage-final.json');
   if (!existsSync(coveragePath)) {
@@ -265,14 +346,43 @@ export function run(argv = [], cwd = process.cwd()) {
     return 1;
   }
 
-  const coverage = JSON.parse(readFileSync(coveragePath, 'utf8'));
-  const rows = [];
+  const thresholdResult = parseThreshold(argv);
+  if (thresholdResult.error) {
+    console.error(thresholdResult.error);
+    return 2;
+  }
+  const threshold = thresholdResult.threshold;
 
-  for (const absPath of collectSourceFiles(cwd)) {
-    const entry = coverage[absPath] ?? null;
+  const scope = parseScope(argv);
+  if (scope.error) {
+    console.error(scope.error);
+    return 2;
+  }
+  const missingScopePaths = scope.paths
+    .map((p) => resolve(cwd, p))
+    .filter((p) => !existsSync(p));
+  if (missingScopePaths.length > 0) {
+    console.error(`--scope path not found: ${missingScopePaths.join(', ')}`);
+    return 2;
+  }
+
+  const coverage = JSON.parse(readFileSync(coveragePath, 'utf8'));
+  const files = collectSourceFiles(cwd, scope.paths);
+  const rows = [];
+  const parseErrors = [];
+
+  for (const absPath of files) {
+    const entry = findCoverageEntry(coverage, absPath, cwd);
     const source = readFileSync(absPath, 'utf8');
-    const fileRows = analyzeSource(source, entry, absPath);
-    if (!fileRows) continue; // unparsable file
+    let fileRows;
+    try {
+      fileRows = analyzeSource(source, entry, absPath);
+    } catch (e) {
+      const relPath = relative(cwd, absPath);
+      parseErrors.push({ file: relPath, reason: e.message });
+      console.error(`SKIPPED (parse error): ${relPath}: ${e.message}`);
+      continue;
+    }
     const relPath = relative(cwd, absPath);
     for (const r of fileRows) rows.push({ ...r, file: relPath });
   }
@@ -280,7 +390,7 @@ export function run(argv = [], cwd = process.cwd()) {
   rows.sort((a, b) => b.crap - a.crap);
 
   const fmt = (n, w) => String(n).padStart(w);
-  console.log('CRAP report (threshold ' + threshold + ')\n');
+  console.log(`CRAP report (scope: ${scope.label}, threshold ${threshold})\n`);
   console.log(
     `${fmt('CRAP', 7)}  ${fmt('C', 3)}  ${fmt('Cov%', 5)}  ${'Function'.padEnd(28)}  Location`,
   );
@@ -294,13 +404,19 @@ export function run(argv = [], cwd = process.cwd()) {
   }
 
   const unmeasured = rows.filter((r) => r.coverage === null).length;
+  const measured = rows.length - unmeasured;
   const over = rows.filter((r) => r.crap > threshold);
+  const filesWithoutCoverage = files.filter((f) => findCoverageEntry(coverage, f, cwd) === null).length;
+
   console.log(
-    `\n${rows.length} functions analyzed, ${over.length} above CRAP ${threshold}, ${unmeasured} without measured coverage.`,
+    `\nScope "${scope.label}": ${files.length} source files (${filesWithoutCoverage} without coverage entries), ` +
+      `${rows.length} functions: ${measured} with measured coverage, ${unmeasured} coverage N/A, ` +
+      `${over.length} above CRAP ${threshold}.`,
   );
   console.log('Functions with coverage N/A are scored assuming 0% coverage.');
+  console.log('Different scopes analyze different file sets and are not directly comparable.');
 
-  if (strict && over.length > 0) return 1;
+  if (strict && (over.length > 0 || parseErrors.length > 0 || files.length === 0)) return 1;
   return 0;
 }
 
