@@ -140,17 +140,25 @@ class BaseRepository(Generic[ModelType]):
         result = await self.session.execute(query)
         return result.scalar_one_or_none() is not None
 
-    async def soft_delete(self, id: Union[int, UUID]) -> Optional[ModelType]:
+    async def soft_delete(
+        self, id: Union[int, UUID], commit: bool = True
+    ) -> Optional[ModelType]:
         """Soft delete record.
 
         Args:
             id: Record ID
+            commit: Commit the transaction. When False the change is only
+                flushed, so a caller can commit several deletes atomically.
+                On exception with commit=False no internal rollback is
+                performed and the caller owns the transaction.
 
         Returns:
             Deleted record if found, None otherwise
 
         Raises:
-            SQLAlchemyError: If database operation fails
+            SQLAlchemyError: If database operation fails. With commit=False
+                the exception propagates without an internal rollback and the
+                caller owns the transaction.
         """
         try:
             instance = await self.get(id)
@@ -158,10 +166,12 @@ class BaseRepository(Generic[ModelType]):
                 instance.deleted_at = datetime.now(timezone.utc)
                 await self.session.flush()
                 await self.session.refresh(instance)
-                await self.session.commit()
+                if commit:
+                    await self.session.commit()
             return instance
         except Exception as e:
-            await self.session.rollback()
+            if commit:
+                await self.session.rollback()
             raise e
 
     async def search(

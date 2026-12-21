@@ -310,7 +310,10 @@ class CrudOperations:
                     details={'project_id': project_id},
                 )
 
-            # Cascade completion and soft deletion of bookings if project is completed
+            # Cascade completion/cancellation and soft deletion of bookings
+            # when the project moves to COMPLETED or CANCELLED. Every cascade
+            # call uses commit=False; the single commit below owns the
+            # transaction.
             if status in [ProjectStatus.COMPLETED, ProjectStatus.CANCELLED]:
                 project_with_bookings = await self.repository.get_by_id_with_bookings(
                     project_id
@@ -322,9 +325,10 @@ class CrudOperations:
                             BookingStatus.CANCELLED,
                         ]:
                             booking.booking_status = BookingStatus.COMPLETED
-                            await self.booking_repository.update(booking)
-                        await self.booking_repository.soft_delete(booking.id)
-                await self.db_session.flush()
+                            await self.booking_repository.update(booking, commit=False)
+                        await self.booking_repository.soft_delete(
+                            booking.id, commit=False
+                        )
 
             # Get client name for response
             client = await self.client_repository.get(updated_project.client_id)
