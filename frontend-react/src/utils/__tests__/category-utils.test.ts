@@ -88,6 +88,14 @@ describe('findCategoryInTree', () => {
     expect(findCategoryInTree(tree, 99)).toBeNull();
   });
 
+  it('finds a node inside a later sibling subtree', () => {
+    // Regression: an early `return` on the first missed branch must not skip
+    // the remaining siblings (searching node 4 must not stop at node 1's subtree).
+    const tree = buildCategoryTree([cat(1, null), cat(2, 1), cat(3, null), cat(4, 3)]);
+
+    expect(findCategoryInTree(tree, 4)?.name).toBe('cat-4');
+  });
+
   it('terminates on cyclic data instead of recursing forever', () => {
     // Hand-built tree with a cycle: 1 -> 2 -> 1 (buildCategoryTree cannot
     // produce reachable cycles, so construct one directly)

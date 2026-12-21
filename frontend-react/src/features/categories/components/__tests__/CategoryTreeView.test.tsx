@@ -74,7 +74,7 @@ describe('CategoryTreeView keyboard navigation', () => {
     render(<Harness selectedId={1} />);
 
     // Visible nodes: [1, 4] (node 1 is collapsed)
-    fireEvent.keyDown(nodeButton(1), { key: 'ArrowDown' });
+    expect(fireEvent.keyDown(nodeButton(1), { key: 'ArrowDown' })).toBe(false);
 
     expect(treeItem(4)).toHaveAttribute('aria-selected', 'true');
     expect(document.activeElement).toBe(nodeButton(4));
@@ -115,7 +115,8 @@ describe('CategoryTreeView keyboard navigation', () => {
     render(<Harness selectedId={1} />);
 
     const treeItem = nodeButton(1).closest('[role="treeitem"]');
-    fireEvent.keyDown(nodeButton(1), { key: 'Enter' });
+    // preventDefault suppresses the native button activation (no double select)
+    expect(fireEvent.keyDown(nodeButton(1), { key: 'Enter' })).toBe(false);
 
     expect(treeItem).toHaveAttribute('aria-expanded', 'true');
   });
@@ -156,6 +157,146 @@ describe('CategoryTreeView keyboard navigation', () => {
     fireEvent.keyDown(nodeButton(1), { key: 'ArrowDown' });
 
     expect(treeItem(2)).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('moves into the first child with ArrowRight on an already-expanded parent', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1]));
+    render(<Harness selectedId={1} />);
+
+    expect(fireEvent.keyDown(nodeButton(1), { key: 'ArrowRight' })).toBe(false);
+    expect(treeItem(2)).toHaveAttribute('aria-selected', 'true');
+    expect(document.activeElement).toBe(nodeButton(2));
+  });
+
+  it('moves selection up with ArrowUp', () => {
+    render(<Harness selectedId={4} />);
+
+    expect(fireEvent.keyDown(nodeButton(4), { key: 'ArrowUp' })).toBe(false);
+    expect(treeItem(1)).toHaveAttribute('aria-selected', 'true');
+    expect(document.activeElement).toBe(nodeButton(1));
+  });
+
+  it('does not select anything with End or ArrowUp when nothing is selected', () => {
+    render(<Harness />);
+
+    expect(fireEvent.keyDown(nodeButton(1), { key: 'End' })).toBe(true);
+    expect(fireEvent.keyDown(nodeButton(1), { key: 'ArrowUp' })).toBe(true);
+    expect(document.querySelectorAll('[aria-selected="true"]')).toHaveLength(0);
+  });
+
+  it('prevents default when bootstrapping the first selection with ArrowDown', () => {
+    render(<Harness />);
+
+    expect(fireEvent.keyDown(nodeButton(4), { key: 'ArrowDown' })).toBe(false);
+    expect(treeItem(1)).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('selects the first node with Home when nothing is selected', () => {
+    render(<Harness />);
+
+    expect(fireEvent.keyDown(nodeButton(4), { key: 'Home' })).toBe(false);
+    expect(treeItem(1)).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('does not preventDefault on ArrowUp at the first node (native scroll preserved)', () => {
+    render(<Harness selectedId={1} />);
+
+    expect(fireEvent.keyDown(nodeButton(1), { key: 'ArrowUp' })).toBe(true);
+    expect(treeItem(1)).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('prevents default on Space keydown for a parent, but not with a modifier', () => {
+    render(<Harness selectedId={1} />);
+
+    expect(fireEvent.keyDown(nodeButton(1), { key: ' ' })).toBe(false);
+    expect(fireEvent.keyDown(nodeButton(1), { key: ' ', ctrlKey: true })).toBe(true);
+  });
+
+  it('does not prevent default on Space keydown for a leaf', () => {
+    render(<Harness selectedId={4} />);
+
+    expect(fireEvent.keyDown(nodeButton(4), { key: ' ' })).toBe(true);
+  });
+
+  it('does not toggle expansion with Enter on a leaf', () => {
+    render(<Harness selectedId={4} />);
+
+    fireEvent.keyDown(nodeButton(4), { key: 'Enter' });
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]')).toEqual([]);
+  });
+
+  it('does not toggle when another key is released after a Space press', () => {
+    render(<Harness selectedId={1} />);
+
+    fireEvent.keyDown(nodeButton(1), { key: ' ' });
+    fireEvent.keyUp(nodeButton(1), { key: 'ArrowDown' });
+
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('does not toggle when a modifier is held at Space keyup', () => {
+    render(<Harness selectedId={1} />);
+
+    fireEvent.keyDown(nodeButton(1), { key: ' ' });
+    fireEvent.keyUp(nodeButton(1), { key: ' ', altKey: true });
+
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('does not toggle expansion with a clean Space press on a leaf', () => {
+    render(<Harness selectedId={4} />);
+
+    fireEvent.keyDown(nodeButton(4), { key: ' ' });
+    fireEvent.keyUp(nodeButton(4), { key: ' ' });
+
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]')).toEqual([]);
+  });
+
+  it('does not toggle on Space keyup without a preceding keydown', () => {
+    render(<Harness selectedId={1} />);
+
+    fireEvent.keyUp(nodeButton(1), { key: ' ' });
+
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('does nothing with ArrowLeft on a collapsed root', () => {
+    render(<Harness selectedId={1} />);
+
+    expect(fireEvent.keyDown(nodeButton(1), { key: 'ArrowLeft' })).toBe(true);
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'false');
+    expect(treeItem(1)).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('uses the latest onSelect prop for keyboard navigation', () => {
+    const first = vi.fn();
+    const second = vi.fn();
+    const { rerender } = render(
+      <CategoryTreeView categories={CATEGORIES} selectedId={1} onSelect={first} onAddChild={vi.fn()} />,
+    );
+
+    rerender(
+      <CategoryTreeView categories={CATEGORIES} selectedId={1} onSelect={second} onAddChild={vi.fn()} />,
+    );
+
+    fireEvent.keyDown(nodeButton(1), { key: 'ArrowDown' });
+    expect(second).toHaveBeenCalledWith(4);
+  });
+
+  it('resolves nodes in later sibling subtrees for keyboard actions', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([3]));
+    const onSelect = vi.fn();
+    const cats: Category[] = [
+      { id: 1, name: 'A', parent_id: null },
+      { id: 2, name: 'A1', parent_id: 1 },
+      { id: 3, name: 'B', parent_id: null },
+      { id: 4, name: 'B1', parent_id: 3 },
+    ];
+    render(<CategoryTreeView categories={cats} selectedId={4} onSelect={onSelect} onAddChild={vi.fn()} />);
+
+    // Node 4 lives under the second root: ArrowLeft must resolve it and move to its parent
+    fireEvent.keyDown(nodeButton(4), { key: 'ArrowLeft' });
+    expect(onSelect).toHaveBeenCalledWith(3);
   });
 });
 
@@ -240,7 +381,62 @@ describe('CategoryTreeView search', () => {
     const leafItem = document
       .querySelector('[data-category-node-id="3"]')!
       .closest('[role="treeitem"]')!;
-    expect(leafItem.querySelector('button[aria-label="Развернуть"]')).toBeNull();
+    // Any expand affordance at all (label depends on auto-expanded state)
+    expect(
+      leafItem.querySelector('button[aria-label="Развернуть"], button[aria-label="Свернуть"]'),
+    ).toBeNull();
+  });
+
+  it('treats a whitespace-only search as no search', () => {
+    vi.useFakeTimers();
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1]));
+    render(<Harness />);
+
+    search('   ');
+
+    expect(screen.getByText('Свет')).toBeInTheDocument();
+    // Pre-existing expansion must survive a whitespace query
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('persists only real category ids when auto-expanding for search', () => {
+    vi.useFakeTimers();
+    render(<Harness />);
+
+    search('Фильт');
+
+    const stored: number[] = JSON.parse(localStorage.getItem(STORAGE_KEY)!);
+    expect(stored.length).toBeGreaterThan(0);
+    expect(stored.every((id) => CATEGORIES.some((c) => c.id === id))).toBe(true);
+  });
+
+  it('ignores navigation keys while the selected node is filtered out', () => {
+    vi.useFakeTimers();
+    render(<Harness selectedId={1} />);
+
+    search('Свет');
+
+    // The selected node no longer resolves in the filtered tree: every handler
+    // must tolerate the missing node without throwing
+    expect(() => {
+      fireEvent.keyDown(nodeButton(4), { key: 'ArrowRight' });
+      fireEvent.keyDown(nodeButton(4), { key: 'ArrowLeft' });
+      fireEvent.keyDown(nodeButton(4), { key: 'Enter' });
+      fireEvent.keyDown(nodeButton(4), { key: ' ' });
+      fireEvent.keyUp(nodeButton(4), { key: ' ' });
+    }).not.toThrow();
+  });
+
+  it('does not crash or move when ArrowRight is pressed on a search-auto-expanded leaf', () => {
+    vi.useFakeTimers();
+    render(<Harness selectedId={3} />);
+
+    search('Фильт');
+
+    // Search auto-expands every matched id, including leaves; ArrowRight on an
+    // expanded leaf must stay a no-op (no children to navigate into)
+    expect(() => fireEvent.keyDown(nodeButton(3), { key: 'ArrowRight' })).not.toThrow();
+    expect(treeItem(3)).toHaveAttribute('aria-selected', 'true');
   });
 });
 
@@ -347,6 +543,15 @@ describe('CategoryTreeView roving tabindex consistency', () => {
 
     expect(tabStops()).toHaveLength(0);
   });
+
+  it('exposes correct aria-posinset and aria-setsize for root nodes', () => {
+    render(<Harness />);
+
+    expect(treeItem(1)).toHaveAttribute('aria-posinset', '1');
+    expect(treeItem(1)).toHaveAttribute('aria-setsize', '2');
+    expect(treeItem(4)).toHaveAttribute('aria-posinset', '2');
+    expect(treeItem(4)).toHaveAttribute('aria-setsize', '2');
+  });
 });
 
 describe('CategoryTreeView add-child button keyboard activation', () => {
@@ -418,6 +623,17 @@ describe('CategoryTreeView add-child button keyboard activation', () => {
     await user.tab();
     expect(addButtonOf(1)).toHaveFocus();
   });
+
+  it('adds a root category from the toolbar button', () => {
+    const onAddChild = vi.fn();
+    render(
+      <CategoryTreeView categories={CATEGORIES} selectedId={null} onSelect={vi.fn()} onAddChild={onAddChild} />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Добавить категорию' }));
+
+    expect(onAddChild).toHaveBeenCalledWith(null);
+  });
 });
 
 describe('CategoryTreeView modifier-safe Space activation', () => {
@@ -451,6 +667,21 @@ describe('CategoryTreeView modifier-safe Space activation', () => {
     fireEvent.keyUp(nodeButton(1), { key: ' ' });
     fireEvent.keyUp(nodeButton(1), { key: ' ' });
 
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('does not also select the row when Space toggles expansion', async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    render(
+      <CategoryTreeView categories={CATEGORIES} selectedId={1} onSelect={onSelect} onAddChild={vi.fn()} />,
+    );
+
+    nodeButton(1).focus();
+    await user.keyboard(' ');
+
+    // Space must toggle, not activate the row's native click (double activation)
+    expect(onSelect).not.toHaveBeenCalled();
     expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
   });
 });
@@ -504,6 +735,10 @@ function NestedHarness({ selectedId = null }: { selectedId?: number | null }) {
 }
 
 describe('CategoryTreeView nested expansion (3 levels)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('expands a nested node with ArrowRight: DOM, aria-expanded and localStorage stay consistent', () => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify([1]));
     render(<NestedHarness selectedId={2} />);
@@ -547,7 +782,7 @@ describe('CategoryTreeView nested expansion (3 levels)', () => {
 
     expect(screen.getByText('Категория 5')).toBeInTheDocument();
 
-    fireEvent.keyDown(nodeButton(5), { key: 'ArrowLeft' });
+    expect(fireEvent.keyDown(nodeButton(5), { key: 'ArrowLeft' })).toBe(false);
 
     expect(treeItem(2)).toHaveAttribute('aria-selected', 'true');
     expect(document.activeElement).toBe(nodeButton(2));
@@ -593,5 +828,35 @@ describe('CategoryTreeView nested expansion (3 levels)', () => {
     render(<NestedHarness selectedId={5} />);
     expect(screen.getByText('Категория 5')).toBeInTheDocument();
     expect(treeItem(2)).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('auto-expands ancestors at every depth when searching', () => {
+    vi.useFakeTimers();
+    render(<NestedHarness />);
+
+    fireEvent.change(screen.getByLabelText('Поиск категорий'), { target: { value: 'Категория 5' } });
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+
+    // The grandchild is only visible if both ancestors were auto-expanded
+    expect(screen.getByText('Категория 5')).toBeInTheDocument();
+  });
+
+  it('toggles the current selection on Space keyup after the selection changes', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1]));
+
+    const { rerender } = render(
+      <CategoryTreeView categories={NESTED_CATEGORIES} selectedId={1} onSelect={vi.fn()} onAddChild={vi.fn()} />,
+    );
+    rerender(
+      <CategoryTreeView categories={NESTED_CATEGORIES} selectedId={2} onSelect={vi.fn()} onAddChild={vi.fn()} />,
+    );
+
+    fireEvent.keyDown(nodeButton(2), { key: ' ' });
+    fireEvent.keyUp(nodeButton(2), { key: ' ' });
+
+    expect(treeItem(2)).toHaveAttribute('aria-expanded', 'true');
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
   });
 });
