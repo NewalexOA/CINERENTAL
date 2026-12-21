@@ -1,4 +1,5 @@
 import { render, screen, fireEvent, act } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -256,5 +257,230 @@ describe('CategoryTreeView empty tree', () => {
 
     expect(screen.getByText('Нет категорий')).toBeInTheDocument();
     expect(tabStops()).toHaveLength(0);
+  });
+});
+
+describe('CategoryTreeView roving tabindex consistency', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function search(value: string) {
+    fireEvent.change(screen.getByLabelText('Поиск категорий'), { target: { value } });
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+  }
+
+  it('keeps exactly one tab stop on a visible node when the selected node is filtered out', () => {
+    vi.useFakeTimers();
+    render(<Harness selectedId={1} />);
+
+    search('Свет');
+
+    expect(screen.queryByText('Оптика')).not.toBeInTheDocument();
+    expect(tabStops()).toHaveLength(1);
+    expect(tabStops()[0]).toBe(nodeButton(4));
+  });
+
+  it('moves the tab stop when a collapsed branch hides the selected node', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1]));
+    render(<Harness selectedId={2} />);
+
+    expect(tabStops()).toHaveLength(1);
+    expect(tabStops()[0]).toBe(nodeButton(2));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Свернуть' }));
+
+    expect(tabStops()).toHaveLength(1);
+    expect(tabStops()[0]).toBe(nodeButton(1));
+  });
+
+  it('restores the selected node as the tab stop when the search is cleared', () => {
+    vi.useFakeTimers();
+    render(<Harness selectedId={1} />);
+
+    search('Свет');
+    expect(tabStops()[0]).toBe(nodeButton(4));
+
+    search('');
+    expect(tabStops()).toHaveLength(1);
+    expect(tabStops()[0]).toBe(nodeButton(1));
+  });
+
+  it('does not change the selection while filtering', () => {
+    vi.useFakeTimers();
+    const onSelect = vi.fn();
+    render(
+      <CategoryTreeView
+        categories={CATEGORIES}
+        selectedId={1}
+        onSelect={onSelect}
+        onAddChild={vi.fn()}
+      />,
+    );
+
+    search('Свет');
+
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('does not steal focus from the search input while typing', () => {
+    vi.useFakeTimers();
+    render(<Harness selectedId={1} />);
+
+    const input = screen.getByLabelText('Поиск категорий');
+    input.focus();
+    fireEvent.change(input, { target: { value: 'Свет' } });
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+
+    expect(input).toHaveFocus();
+  });
+
+  it('has no tab stops when the search matches nothing', () => {
+    vi.useFakeTimers();
+    render(<Harness selectedId={1} />);
+
+    search('xyz');
+
+    expect(tabStops()).toHaveLength(0);
+  });
+});
+
+describe('CategoryTreeView add-child button keyboard activation', () => {
+  function addButtonOf(id: number): HTMLElement {
+    return treeItem(id).querySelector<HTMLElement>('button[aria-label="Добавить подкатегорию"]')!;
+  }
+
+  it('activates onAddChild with Enter without toggling the tree', async () => {
+    const user = userEvent.setup();
+    const onAddChild = vi.fn();
+    render(
+      <CategoryTreeView
+        categories={CATEGORIES}
+        selectedId={1}
+        onSelect={vi.fn()}
+        onAddChild={onAddChild}
+      />,
+    );
+
+    nodeButton(1).focus();
+    await user.tab();
+    const addButton = addButtonOf(1);
+    expect(addButton).toHaveFocus();
+
+    await user.keyboard('{Enter}');
+
+    expect(onAddChild).toHaveBeenCalledTimes(1);
+    expect(onAddChild).toHaveBeenCalledWith(1);
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('activates onAddChild with Space without toggling the tree', async () => {
+    const user = userEvent.setup();
+    const onAddChild = vi.fn();
+    render(
+      <CategoryTreeView
+        categories={CATEGORIES}
+        selectedId={1}
+        onSelect={vi.fn()}
+        onAddChild={onAddChild}
+      />,
+    );
+
+    nodeButton(1).focus();
+    await user.tab();
+    const addButton = addButtonOf(1);
+    expect(addButton).toHaveFocus();
+
+    await user.keyboard(' ');
+
+    expect(onAddChild).toHaveBeenCalledTimes(1);
+    expect(onAddChild).toHaveBeenCalledWith(1);
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('stays visible when focused via keyboard', () => {
+    render(<Harness selectedId={1} />);
+
+    const addButton = addButtonOf(1);
+    expect(addButton.className).toContain('focus-visible:opacity-100');
+  });
+
+  it('reaches the add-child button of the selected row via a real Tab sequence', async () => {
+    const user = userEvent.setup();
+    render(<Harness selectedId={1} />);
+
+    // Tab order inside the tree: selected row button, then its add-child button
+    nodeButton(1).focus();
+    await user.tab();
+    expect(addButtonOf(1)).toHaveFocus();
+  });
+});
+
+describe('CategoryTreeView modifier-safe Space activation', () => {
+  it.each([
+    ['Ctrl', { ctrlKey: true }],
+    ['Alt', { altKey: true }],
+    ['Meta', { metaKey: true }],
+  ])('%s+Space does not toggle expansion on keyup', (_label, modifiers) => {
+    render(<Harness selectedId={1} />);
+
+    fireEvent.keyDown(nodeButton(1), { key: ' ', ...modifiers });
+    fireEvent.keyUp(nodeButton(1), { key: ' ', ...modifiers });
+
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('does not toggle when the modifier is released before Space keyup', () => {
+    render(<Harness selectedId={1} />);
+
+    fireEvent.keyDown(nodeButton(1), { key: ' ', ctrlKey: true });
+    fireEvent.keyUp(nodeButton(1), { key: 'Control' });
+    fireEvent.keyUp(nodeButton(1), { key: ' ' });
+
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('toggles once on a clean Space press-release sequence', () => {
+    render(<Harness selectedId={1} />);
+
+    fireEvent.keyDown(nodeButton(1), { key: ' ' });
+    fireEvent.keyUp(nodeButton(1), { key: ' ' });
+    fireEvent.keyUp(nodeButton(1), { key: ' ' });
+
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
+  });
+});
+
+describe('CategoryTreeView Home/End boundaries', () => {
+  it('does not preventDefault on Home when the first node is already selected', () => {
+    render(<Harness selectedId={1} />);
+
+    expect(fireEvent.keyDown(nodeButton(1), { key: 'Home' })).toBe(true);
+  });
+
+  it('does not preventDefault on End when the last node is already selected', () => {
+    render(<Harness selectedId={4} />);
+
+    expect(fireEvent.keyDown(nodeButton(4), { key: 'End' })).toBe(true);
+  });
+
+  it('still moves to the first node with Home from elsewhere', () => {
+    render(<Harness selectedId={4} />);
+
+    expect(fireEvent.keyDown(nodeButton(4), { key: 'Home' })).toBe(false);
+    expect(treeItem(1)).toHaveAttribute('aria-selected', 'true');
+    expect(document.activeElement).toBe(nodeButton(1));
+  });
+
+  it('still moves to the last node with End from elsewhere', () => {
+    render(<Harness selectedId={1} />);
+
+    expect(fireEvent.keyDown(nodeButton(1), { key: 'End' })).toBe(false);
+    expect(treeItem(4)).toHaveAttribute('aria-selected', 'true');
+    expect(document.activeElement).toBe(nodeButton(4));
   });
 });

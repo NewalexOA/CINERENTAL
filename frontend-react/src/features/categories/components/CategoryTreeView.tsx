@@ -149,8 +149,13 @@ export const CategoryTreeView = memo(function CategoryTreeView({
 
   const treeRef = useRef<HTMLDivElement>(null);
 
-  // Roving tabindex target: selected node, or the first visible node when nothing is selected
-  const rovingId = selectedId ?? visibleNodeIds[0] ?? null;
+  // Roving tabindex target: the selected node when it is visible, otherwise
+  // the first visible node (the selected one may be filtered out or hidden
+  // inside a collapsed branch).
+  const rovingId =
+    selectedId !== null && visibleNodeIds.includes(selectedId)
+      ? selectedId
+      : visibleNodeIds[0] ?? null;
 
   const focusNode = useCallback((id: number) => {
     treeRef.current
@@ -163,10 +168,36 @@ export const CategoryTreeView = memo(function CategoryTreeView({
     focusNode(id);
   }, [onSelect, focusNode]);
 
+  // Tracks a Space press on a tree row so that keyup only activates when the
+  // keydown was a clean (modifier-free) Space on the same target.
+  const spaceArmedRef = useRef(false);
+
+  const isTreeRowEvent = (e: KeyboardEvent): boolean => {
+    const target = e.target as HTMLElement | null;
+    return target instanceof HTMLElement && target.hasAttribute('data-category-node-id');
+  };
+
   // Keyboard navigation handler.
   // preventDefault is called ONLY when a focus/state transition actually happens,
   // so native viewport/list scrolling is preserved at the boundaries (WCAG 1.4.10).
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
+    // Only react to keys pressed on a tree row: nested interactive elements
+    // (expand, add-child buttons) keep their native keyboard behavior.
+    if (!isTreeRowEvent(e)) return;
+
+    if (e.key === ' ') {
+      // Arm Space activation only on a modifier-free keydown, so Ctrl/Alt/Meta
+      // combinations (and modifiers released before keyup) never toggle.
+      spaceArmedRef.current = !(e.altKey || e.ctrlKey || e.metaKey);
+      if (spaceArmedRef.current && selectedId) {
+        const node = findNodeInTree(filteredTree, selectedId);
+        if (node?.hasChildren) {
+          e.preventDefault();
+        }
+      }
+      return;
+    }
+
     if (e.altKey || e.ctrlKey || e.metaKey) return;
 
     if (!selectedId) {
@@ -216,19 +247,23 @@ export const CategoryTreeView = memo(function CategoryTreeView({
         }
         break;
 
-      case 'Home':
-        if (visibleNodeIds.length > 0) {
+      case 'Home': {
+        const first = visibleNodeIds[0];
+        if (first !== undefined && first !== selectedId) {
           e.preventDefault();
-          selectAndFocus(visibleNodeIds[0]);
+          selectAndFocus(first);
         }
         break;
+      }
 
-      case 'End':
-        if (visibleNodeIds.length > 0) {
+      case 'End': {
+        const last = visibleNodeIds[visibleNodeIds.length - 1];
+        if (last !== undefined && last !== selectedId) {
           e.preventDefault();
-          selectAndFocus(visibleNodeIds[visibleNodeIds.length - 1]);
+          selectAndFocus(last);
         }
         break;
+      }
 
       case 'Enter':
         // Enter toggles on keydown; preventDefault suppresses the native
@@ -238,19 +273,17 @@ export const CategoryTreeView = memo(function CategoryTreeView({
           toggleExpanded(selectedId);
         }
         break;
-
-      case ' ':
-        // Space toggles on keyup (native button behavior); preventDefault on
-        // keydown suppresses page scrolling and the native click activation
-        if (currentNode?.hasChildren) {
-          e.preventDefault();
-        }
-        break;
     }
   }, [selectedId, visibleNodeIds, filteredTree, expandedIds, selectAndFocus, toggleExpanded]);
 
   const handleKeyUp = useCallback((e: KeyboardEvent) => {
-    if (e.key !== ' ' || !selectedId) return;
+    if (e.key !== ' ') return;
+    const armed = spaceArmedRef.current;
+    spaceArmedRef.current = false;
+    if (!armed || !isTreeRowEvent(e)) return;
+    // Mirrors the keydown guard: a modifier held at any point (including one
+    // released before keyup) cancels the activation.
+    if (e.altKey || e.ctrlKey || e.metaKey || !selectedId) return;
     const currentNode = findNodeInTree(filteredTree, selectedId);
     if (currentNode?.hasChildren) {
       e.preventDefault();
