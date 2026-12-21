@@ -726,6 +726,23 @@ describe('CategoryTreeView modifier-safe Space activation', () => {
     // Without a selection, Space defers to the row's native click (select)
     expect(treeItem(1)).toHaveAttribute('aria-expanded', 'false');
   });
+
+  it('does not suppress the native Space click when nothing is selected', () => {
+    render(<Harness />);
+
+    // The keyup activation is gated on the selection, so suppressing the
+    // default on keydown would make Space a dead key on branch rows:
+    // the native click (select) is suppressed and nothing toggles.
+    expect(fireEvent.keyDown(nodeButton(1), { key: ' ' })).toBe(true);
+  });
+
+  it('suppresses the native Space click on keydown when a row is selected', () => {
+    render(<Harness selectedId={1} />);
+
+    // With a selection the keyup toggles the branch, so the native click
+    // must be suppressed to avoid double activation (toggle + select).
+    expect(fireEvent.keyDown(nodeButton(1), { key: ' ' })).toBe(false);
+  });
 });
 
 describe('CategoryTreeView Home/End boundaries', () => {

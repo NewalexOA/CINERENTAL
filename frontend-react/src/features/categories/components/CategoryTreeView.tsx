@@ -201,7 +201,11 @@ export const CategoryTreeView = memo(function CategoryTreeView({
       // combinations (and modifiers released before keyup) never toggle.
       const clean = !(e.altKey || e.ctrlKey || e.metaKey);
       spaceArmedRef.current = clean ? rowId : null;
-      if (clean) {
+      // Suppress the native click only when the keyup activation will actually
+      // toggle: the activation is gated on the selection, so preventing the
+      // default with nothing selected would make Space a dead key on branch
+      // rows (native click suppressed, no toggle).
+      if (clean && selectedId !== null) {
         const node = findNodeInTree(filteredTree, rowId);
         if (node && node.hasChildren) {
           e.preventDefault();
