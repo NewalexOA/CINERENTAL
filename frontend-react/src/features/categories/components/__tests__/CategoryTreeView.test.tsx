@@ -410,21 +410,30 @@ describe('CategoryTreeView search', () => {
     expect(stored.every((id) => CATEGORIES.some((c) => c.id === id))).toBe(true);
   });
 
-  it('ignores navigation keys while the selected node is filtered out', () => {
+  it('acts on the visible row instead of the filtered-out selection', () => {
     vi.useFakeTimers();
-    render(<Harness selectedId={1} />);
+    const onSelect = vi.fn();
+    render(
+      <CategoryTreeView categories={CATEGORIES} selectedId={1} onSelect={onSelect} onAddChild={vi.fn()} />,
+    );
 
     search('Свет');
 
-    // The selected node no longer resolves in the filtered tree: every handler
-    // must tolerate the missing node without throwing
-    expect(() => {
-      fireEvent.keyDown(nodeButton(4), { key: 'ArrowRight' });
-      fireEvent.keyDown(nodeButton(4), { key: 'ArrowLeft' });
-      fireEvent.keyDown(nodeButton(4), { key: 'Enter' });
-      fireEvent.keyDown(nodeButton(4), { key: ' ' });
-      fireEvent.keyUp(nodeButton(4), { key: ' ' });
-    }).not.toThrow();
+    // Only the leaf "Свет" (id 4) is visible and carries the single tab stop
+    expect(tabStops()).toHaveLength(1);
+    expect(tabStops()[0]).toBe(nodeButton(4));
+
+    // ArrowDown at the last visible row is a boundary: no movement, native scroll preserved.
+    // Position must be counted from the focused row, not from the hidden selection.
+    expect(fireEvent.keyDown(nodeButton(4), { key: 'ArrowDown' })).toBe(true);
+    // Enter and a clean Space press-release on a leaf change nothing
+    const expansionBefore = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]');
+    fireEvent.keyDown(nodeButton(4), { key: 'Enter' });
+    fireEvent.keyDown(nodeButton(4), { key: ' ' });
+    fireEvent.keyUp(nodeButton(4), { key: ' ' });
+
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]')).toEqual(expansionBefore);
+    expect(onSelect).not.toHaveBeenCalled();
   });
 
   it('does not crash or move when ArrowRight is pressed on a search-auto-expanded leaf', () => {
@@ -858,5 +867,166 @@ describe('CategoryTreeView nested expansion (3 levels)', () => {
 
     expect(treeItem(2)).toHaveAttribute('aria-expanded', 'true');
     expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
+  });
+});
+
+// Reproduction dataset from the field report: roots [1, 4]; 1 -> 2 -> 3
+const REPRO_CATEGORIES: Category[] = [
+  { id: 1, name: 'Оптика', parent_id: null },
+  { id: 2, name: 'Линзы', parent_id: 1 },
+  { id: 3, name: 'Объективы', parent_id: 2 },
+  { id: 4, name: 'Свет', parent_id: null },
+];
+
+function ReproHarness({ selectedId = null }: { selectedId?: number | null }) {
+  const [selected, setSelected] = useState<number | null>(selectedId);
+  return (
+    <CategoryTreeView
+      categories={REPRO_CATEGORIES}
+      selectedId={selected}
+      onSelect={setSelected}
+      onAddChild={vi.fn()}
+    />
+  );
+}
+
+function collapseNode(id: number) {
+  fireEvent.click(treeItem(id).querySelector<HTMLElement>('button[aria-label="Свернуть"]')!);
+}
+
+describe('CategoryTreeView keyboard acts on the focused row', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function search(value: string) {
+    fireEvent.change(screen.getByLabelText('Поиск категорий'), { target: { value } });
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+  }
+
+  it('expands the focused row with Enter when the selection is hidden in a collapsed branch', async () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1, 2]));
+    const user = userEvent.setup();
+    render(
+      <CategoryTreeView categories={REPRO_CATEGORIES} selectedId={2} onSelect={vi.fn()} onAddChild={vi.fn()} />,
+    );
+
+    // Collapse "Оптика" with the mouse; "Линзы" stays expanded but hidden
+    collapseNode(1);
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'false');
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual([2]);
+
+    // Tab from the toolbar button lands on the first visible row ("Оптика")
+    screen.getByRole('button', { name: 'Добавить категорию' }).focus();
+    await user.tab();
+    expect(nodeButton(1)).toHaveFocus();
+
+    await user.keyboard('{Enter}');
+
+    // The focused row expands; the hidden descendant's expansion state survives
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
+    expect(treeItem(2)).toHaveAttribute('aria-expanded', 'true');
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!).sort()).toEqual([1, 2]);
+    expect(screen.getByText('Объективы')).toBeInTheDocument();
+  });
+
+  it('expands the focused row with ArrowRight when the selection is hidden', async () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1, 2]));
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    render(
+      <CategoryTreeView categories={REPRO_CATEGORIES} selectedId={2} onSelect={onSelect} onAddChild={vi.fn()} />,
+    );
+
+    collapseNode(1);
+    nodeButton(1).focus();
+    await user.keyboard('{ArrowRight}');
+
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!).sort()).toEqual([1, 2]);
+    // The selection must not jump to a node that is not rendered
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('expands the focused row with Space when the selection is hidden', async () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1, 2]));
+    const user = userEvent.setup();
+    render(
+      <CategoryTreeView categories={REPRO_CATEGORIES} selectedId={2} onSelect={vi.fn()} onAddChild={vi.fn()} />,
+    );
+
+    collapseNode(1);
+    nodeButton(1).focus();
+    await user.keyboard(' ');
+
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!).sort()).toEqual([1, 2]);
+  });
+
+  it('counts ArrowDown position from the focused row when the selection is hidden', async () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1, 2]));
+    const user = userEvent.setup();
+    render(<ReproHarness selectedId={2} />);
+
+    collapseNode(1);
+    // Visible rows: [1, 4]; the focused row is the counting anchor
+    nodeButton(1).focus();
+    await user.keyboard('{ArrowDown}');
+
+    expect(document.activeElement).toBe(nodeButton(4));
+    expect(treeItem(4)).toHaveAttribute('aria-selected', 'true');
+    // The hidden descendant's expansion state survives
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toContain(2);
+  });
+
+  it('navigates from the focused row when the selected id vanished from updated data', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1, 2]));
+    const onSelect = vi.fn();
+    const updated: Category[] = [
+      { id: 1, name: 'Оптика', parent_id: null },
+      { id: 5, name: 'Крепления', parent_id: 1 },
+      { id: 4, name: 'Свет', parent_id: null },
+    ];
+    const { rerender } = render(
+      <CategoryTreeView categories={REPRO_CATEGORIES} selectedId={2} onSelect={onSelect} onAddChild={vi.fn()} />,
+    );
+
+    rerender(
+      <CategoryTreeView categories={updated} selectedId={2} onSelect={onSelect} onAddChild={vi.fn()} />,
+    );
+
+    // selectedId=2 is gone from the data but still persisted in expandedIds
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toContain(2);
+
+    nodeButton(1).focus();
+    fireEvent.keyDown(nodeButton(1), { key: 'ArrowRight' });
+
+    // The focused row is expanded with children: move into the first child
+    expect(onSelect).toHaveBeenCalledWith(5);
+    expect(document.activeElement).toBe(nodeButton(5));
+    expect(onSelect).not.toHaveBeenCalledWith(2);
+  });
+
+  it('acts on the focused row while search keeps a different parent with children visible', () => {
+    vi.useFakeTimers();
+    const onSelect = vi.fn();
+    render(
+      <CategoryTreeView categories={REPRO_CATEGORIES} selectedId={4} onSelect={onSelect} onAddChild={vi.fn()} />,
+    );
+
+    search('Объективы');
+
+    // The match plus its ancestors stay visible and auto-expanded: [1, 2, 3]
+    expect(screen.getByText('Объективы')).toBeInTheDocument();
+    expect(tabStops()).toHaveLength(1);
+    expect(tabStops()[0]).toBe(nodeButton(1));
+
+    nodeButton(1).focus();
+    fireEvent.keyDown(nodeButton(1), { key: 'ArrowRight' });
+
+    expect(onSelect).toHaveBeenCalledWith(2);
+    expect(document.activeElement).toBe(nodeButton(2));
   });
 });
