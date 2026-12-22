@@ -1,6 +1,6 @@
 # План рефакторинга бэкенда CINERENTAL
 
-Статус: **шаг 0 выполнен; шаг 1 (A1) — `451daef1`; шаг 2 (A2) — `90940322`; шаг 3 (A3) — `e07f4c65`; шаг 4 (A4) — `1f491147`; шаг 5 (B2) — `1c8fdd72`; шаг 6 (B1) — `cb1c7253`**.
+Статус: **шаг 0 выполнен; шаг 1 (A1) — `451daef1`; шаг 2 (A2) — `90940322`; шаг 3 (A3) — `e07f4c65`; шаг 4 (A4) — `1f491147`; шаг 5 (B2) — `1c8fdd72`; шаг 6 (B1) — `cb1c7253`; шаг 7 (B3) — `1b5c8c96`**.
 Основание: внешний аудит `CINERENTAL-backend-audit-90d7e97` (архив вне репозитория,
 `/Users/anaskin/Downloads/temp/CINERENTAL-backend-audit-90d7e97.zip`), база аудита
 `90d7e97f894963d1897f3e13cd874d39ebe9069f`.
@@ -187,13 +187,17 @@ endpoint каталога (`/paginated` и `/paginated-with-rental-status`), п�
 - `backend/api/v1/endpoints/categories.py:56-64`
 - `backend/services/category.py:127-148,245-260,354-381`
 
-- [ ] Решение владельца: разрешён ли `parent_id: null`.
-- [ ] Различать «поле не передано» и «передано `null`» через
+- [x] Решение владельца: сброс `parent_id: null` разрешён (принято 2026-12-22).
+- [x] Различать «поле не передано» и «передано `null`» через
   `model_fields_set`/`exclude_unset` и sentinel в сервисе.
-- [ ] Проверять всю цепочку предков перед сменой родителя; защитить рекурсивный
+- [x] Проверять всю цепочку предков перед сменой родителя; защитить рекурсивный
   обход подкатегорий множеством посещённых узлов.
-- [ ] Тесты в `tests/integration/test_categories.py`,
+- [x] Тесты в `tests/integration/test_categories.py`,
   `tests/unit/test_category_subcategories.py`.
+
+Отчёт B3: `_bmad-output/specs/backend-refactoring-b3/`. Sentinel `PARENT_ID_UNSET`
+применён только к `parent_id`; `get_all_subcategory_ids` переведён на итеративный
+DFS с `visited`; SQL recursive CTE не менялись.
 
 ### Шаг 8. B4 — скан-сессии и планировщик
 
@@ -263,3 +267,4 @@ endpoint каталога (`/paginated` и `/paginated-with-rental-status`), п�
 | 2026-12-22 | Шаг 4 (A4): BMAD-спека и build, атомарное обновление документа, четыре слоя ревью | Коммит `1f491147`; `DocumentService.update_document` проверяет переход до записи, обновляет `file_path`/`notes`/`status` с `repository.update(commit=False)` и одним `commit`/`rollback`; endpoint `PUT` вызывает сервис один раз; 57 новых тестов; `tests/unit`: 248 passed; `tests/integration`: 277 passed, 1 skipped; сбоев нет | `1f491147` |
 | 2026-12-22 | Шаг 5 (B2): BMAD-спека и build, ошибка длины поиска в каталоге, четыре слоя ревью | Коммит `1c8fdd72`; проверка длины `query` вынесена до `try` в `/equipment/paginated` и `/equipment/paginated-with-rental-status`; 15 новых HTTP-кейсов; на исходном коде 2 failed/11 passed (500 вместо 400); `tests/unit`: 248 passed; `tests/integration`: 292 passed, 1 skipped; сбоев нет | `1c8fdd72` |
 | 2026-12-22 | Шаг 6 (B1): BMAD-спека и build, контракт `PATCH /bookings/{id}`, четыре слоя ревью | Коммит `cb1c7253`; `BookingPatch` с `extra='forbid'` без статусов и `project_id`; лишние поля → `400 extra_forbidden`; 19 новых тестов; до фикса 3 failed (500 вместо 400); `tests/unit`: 254 passed; `tests/integration`: 305 passed, 1 skipped; сбоев нет | `cb1c7253` |
+| 2026-12-22 | Шаг 7 (B3): BMAD-спека и build, дерево категорий, четыре слоя ревью | Коммит `1b5c8c96`; `PARENT_ID_UNSET` и проверка всей цепочки предков, `get_all_subcategory_ids` с `visited`; 38 новых тестов; до фикса 11 failed/31 passed; `tests/unit`: 268 passed; `tests/integration`: 329 passed, 1 skipped; сбоев нет | `1b5c8c96` |
