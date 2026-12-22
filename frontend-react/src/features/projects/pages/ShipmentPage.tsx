@@ -20,6 +20,13 @@ import {
 } from '../../../components/ui/dialog';
 import { Input } from '../../../components/ui/input';
 import { Label } from '../../../components/ui/label';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '../../../components/ui/select';
 import { Textarea } from '../../../components/ui/textarea';
 import {
   Table,
@@ -31,8 +38,12 @@ import {
 } from '../../../components/ui/table';
 import { PageHeader } from '../../../design-system/components/PageHeader';
 import { StatusBadge } from '../../../design-system/components/StatusBadge';
+import { clientsService } from '../../../services/clients';
 import { projectsService } from '../../../services/projects';
 import { shipmentsService } from '../../../services/shipments';
+import { ClientStatus } from '../../../types/client';
+import { ShipmentStatus } from '../../../types/project';
+import { ShipmentUpdate } from '../../../types/shipment';
 import { comparePrintOrder } from '../utils/bookingOrder';
 import { formatPeriod } from '../utils/addEquipmentSummary';
 import { getPositionStatus } from '../utils/positionStatus';
@@ -57,6 +68,8 @@ export default function ShipmentPage() {
     name: '',
     description: '',
     notes: '',
+    contact_client_id: '',
+    status: ShipmentStatus.DRAFT,
   });
 
   const {
@@ -75,6 +88,48 @@ export default function ShipmentPage() {
     enabled: Number.isFinite(projectId) && projectId > 0,
   });
 
+  const {
+    data: clients,
+    isLoading: isClientsLoading,
+    error: clientsError,
+  } = useQuery({
+    queryKey: ['clients', 'active'],
+    queryFn: async () => {
+      const all = await clientsService.getAll();
+      return all.filter((client) => client.status === ClientStatus.ACTIVE);
+    },
+    enabled: isEditOpen,
+  });
+
+  const contactOptions = useMemo(() => {
+    const options = (clients ?? []).map((client) => ({
+      id: client.id,
+      name: client.name,
+    }));
+    if (
+      shipment &&
+      shipment.contact_client_id &&
+      !options.some((client) => client.id === shipment.contact_client_id)
+    ) {
+      options.unshift({
+        id: shipment.contact_client_id,
+        name:
+          shipment.contact_client_name ||
+          `Клиент #${shipment.contact_client_id}`,
+      });
+    }
+    return options;
+  }, [clients, shipment]);
+
+  const statusOptions = useMemo(
+    () =>
+      Object.values(ShipmentStatus).map((value) => ({
+        value,
+        label: getShipmentStatusPresentation(value).label,
+      })),
+    [],
+  );
+
   useEffect(() => {
     if (!shipment) return;
     // Never overwrite unsaved edits while the dialog is open.
@@ -83,6 +138,10 @@ export default function ShipmentPage() {
       name: shipment.name,
       description: shipment.description ?? '',
       notes: shipment.notes ?? '',
+      contact_client_id: shipment.contact_client_id
+        ? String(shipment.contact_client_id)
+        : '',
+      status: shipment.status,
     });
     if (!isEditOpen) setEditFormDirty(false);
   }, [shipment, isEditOpen, editFormDirty]);
@@ -93,9 +152,16 @@ export default function ShipmentPage() {
   );
 
   const updateMutation = useMutation({
-    mutationFn: (data: { name: string; description: string; notes: string }) =>
+    mutationFn: (data: ShipmentUpdate) =>
       shipmentsService.update(projectId, numericShipmentId, data),
     onSuccess: async (updated) => {
+      const equipmentIds = new Set<number>();
+      for (const booking of updated.bookings ?? []) {
+        equipmentIds.add(booking.equipment_id);
+      }
+      for (const booking of shipment?.bookings ?? []) {
+        equipmentIds.add(booking.equipment_id);
+      }
       queryClient.setQueryData(
         ['shipment', projectId, numericShipmentId],
         updated,
@@ -110,6 +176,17 @@ export default function ShipmentPage() {
         queryKey: ['shipments', projectId],
       });
       await queryClient.invalidateQueries({ queryKey: ['project', projectId] });
+      await queryClient.invalidateQueries({ queryKey: ['projects'] });
+      await queryClient.invalidateQueries({ queryKey: ['bookings'] });
+      await queryClient.invalidateQueries({ queryKey: ['client-projects'] });
+      for (const equipmentId of equipmentIds) {
+        await queryClient.invalidateQueries({
+          queryKey: ['equipment-bookings', equipmentId],
+        });
+        await queryClient.invalidateQueries({
+          queryKey: ['equipment', equipmentId],
+        });
+      }
       toast.success('Отгрузка обновлена', { duration: 2000 });
       setIsEditOpen(false);
     },
@@ -126,13 +203,38 @@ export default function ShipmentPage() {
       toast.error('Введите название отгрузки');
       return;
     }
+    if (!editForm.contact_client_id) {
+      toast.error('Выберите контактное лицо');
+      return;
+    }
+
+    const trimmedName = editForm.name.trim();
+    const payload: ShipmentUpdate = {};
+    if (trimmedName !== shipment.name) {
+      payload.name = trimmedName;
+    }
+    if (editForm.description !== (shipment.description ?? '')) {
+      payload.description = editForm.description;
+    }
+    if (editForm.notes !== (shipment.notes ?? '')) {
+      payload.notes = editForm.notes;
+    }
+    if (Number(editForm.contact_client_id) !== shipment.contact_client_id) {
+      payload.contact_client_id = Number(editForm.contact_client_id);
+    }
+    if (editForm.status !== shipment.status) {
+      payload.status = editForm.status;
+    }
+
+    if (Object.keys(payload).length === 0) {
+      setIsEditOpen(false);
+      setEditFormDirty(false);
+      return;
+    }
+
     setIsSubmitting(true);
     try {
-      await updateMutation.mutateAsync({
-        name: editForm.name.trim(),
-        description: editForm.description,
-        notes: editForm.notes,
-      });
+      await updateMutation.mutateAsync(payload);
     } catch {
       // onError shows the toast; keep the dialog open with the failed payload.
     } finally {
@@ -149,7 +251,6 @@ export default function ShipmentPage() {
 
   const presentation = getShipmentStatusPresentation(shipment.status);
   const projectName = shipment.project_name ?? project?.name;
-  const projectStatus = project?.status ?? shipment.status;
   const printUrl = `/api/v1/projects/${projectId}/shipments/${numericShipmentId}/print`;
 
   return (
@@ -179,6 +280,10 @@ export default function ShipmentPage() {
                     name: shipment.name,
                     description: shipment.description ?? '',
                     notes: shipment.notes ?? '',
+                    contact_client_id: shipment.contact_client_id
+                      ? String(shipment.contact_client_id)
+                      : '',
+                    status: shipment.status,
                   });
                   setEditFormDirty(false);
                   setIsEditOpen(true);
@@ -198,17 +303,20 @@ export default function ShipmentPage() {
                 <Printer className="h-3 w-3 @5xl:mr-1" />
                 <span className="hidden @5xl:inline">Печать</span>
               </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-7 px-2 text-xs @5xl:px-3"
-                data-testid="acceptance-open"
-                onClick={() =>
-                  navigate(`/projects/${projectId}/shipments/${numericShipmentId}/acceptance`)
-                }
-              >
-                <Check className="mr-1 h-3 w-3" /> Принять
-              </Button>
+              {(shipment.status === ShipmentStatus.ACTIVE ||
+                shipment.status === ShipmentStatus.COMPLETED) && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7 px-2 text-xs @5xl:px-3"
+                  data-testid="acceptance-open"
+                  onClick={() =>
+                    navigate(`/projects/${projectId}/shipments/${numericShipmentId}/acceptance`)
+                  }
+                >
+                  <Check className="mr-1 h-3 w-3" /> Принять
+                </Button>
+              )}
               <Button
                 size="sm"
                 className="h-7 px-2 text-xs @5xl:px-3"
@@ -290,7 +398,7 @@ export default function ShipmentPage() {
               ) : (
                 sortedBookings.map((booking) => {
                   const positionStatus = getPositionStatus(
-                    projectStatus,
+                    shipment.status,
                     booking.booking_status,
                     booking.actual_return_date,
                   );
@@ -358,6 +466,67 @@ export default function ShipmentPage() {
                 }}
                 required
               />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="edit-shipment-contact">Контактное лицо</Label>
+              <Select
+                value={editForm.contact_client_id}
+                onValueChange={(value) => {
+                  setEditForm({ ...editForm, contact_client_id: value });
+                  setEditFormDirty(true);
+                }}
+              >
+                <SelectTrigger id="edit-shipment-contact">
+                  <SelectValue placeholder="Выберите контактное лицо" />
+                </SelectTrigger>
+                <SelectContent>
+                  {contactOptions.map((client) => (
+                    <SelectItem key={client.id} value={String(client.id)}>
+                      {client.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {isClientsLoading && (
+                <p
+                  className="text-[0.625rem] text-muted-foreground"
+                  data-testid="clients-loading"
+                >
+                  Загрузка клиентов...
+                </p>
+              )}
+              {clientsError && (
+                <p
+                  className="text-[0.625rem] text-destructive"
+                  data-testid="clients-error"
+                >
+                  Не удалось загрузить список клиентов
+                </p>
+              )}
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="edit-shipment-status">Статус</Label>
+              <Select
+                value={editForm.status}
+                onValueChange={(value) => {
+                  setEditForm({
+                    ...editForm,
+                    status: value as ShipmentStatus,
+                  });
+                  setEditFormDirty(true);
+                }}
+              >
+                <SelectTrigger id="edit-shipment-status">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {statusOptions.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
             <div className="space-y-2">
               <Label htmlFor="edit-shipment-description">Описание</Label>

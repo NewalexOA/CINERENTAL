@@ -182,12 +182,12 @@ async def update_shipment(
     payload: ShipmentUpdate,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> ShipmentWithBookings:
-    """Update shipment name, description and notes."""
+    """Update shipment fields, contact and status."""
     service = ShipmentService(db)
     try:
         update_data = payload.model_dump(exclude_unset=True)
         kwargs = {}
-        for field in ('name', 'description', 'notes'):
+        for field in ('name', 'description', 'notes', 'status', 'contact_client_id'):
             if field in update_data:
                 kwargs[field] = update_data[field]
         await service.update_shipment(project_id, shipment_id, **kwargs)

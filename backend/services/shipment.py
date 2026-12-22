@@ -13,7 +13,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.core.timezone_utils import ensure_timezone_aware, normalize_project_period
 from backend.exceptions import BusinessError, DateError, NotFoundError, ValidationError
 from backend.models import Client, Project, Shipment, ShipmentStatus
-from backend.repositories import ClientRepository, ProjectRepository, ShipmentRepository
+from backend.repositories import (
+    BookingRepository,
+    ClientRepository,
+    ProjectRepository,
+    ShipmentRepository,
+)
 from backend.services.booking import BookingService
 from backend.services.project.formatters import FormattersOperations
 from backend.services.project.operations.booking_operations import BookingOperations
@@ -34,6 +39,7 @@ class ShipmentService:
         self.repository = ShipmentRepository(db_session)
         self.project_repository = ProjectRepository(db_session)
         self.client_repository = ClientRepository(db_session)
+        self.booking_repository = BookingRepository(db_session)
         self.booking_service = BookingService(db_session)
         self.formatters_operations = FormattersOperations(db_session)
         self.query_operations = QueryOperations(db_session)
@@ -342,8 +348,18 @@ class ShipmentService:
         name: Any = UNSET,
         description: Any = UNSET,
         notes: Any = UNSET,
+        contact_client_id: Any = UNSET,
+        status: Any = UNSET,
     ) -> Shipment:
-        """Update shipment name/description/notes in this story."""
+        """Update shipment fields, contact, and status in one transaction.
+
+        The project row is locked first, then the shipment row. Contact change
+        updates the shipment and every live position of this shipment via a
+        set-based UPDATE (including returned and completed positions with
+        ``deleted_at`` set). A status change to COMPLETED/CANCELLED applies the
+        booking cascade only to positions of this shipment; repeating the same
+        status is a no-op. One commit or rollback ends the operation.
+        """
         log = logger.bind(project_id=project_id, shipment_id=shipment_id)
         try:
             project = await self.project_repository.get_by_id_for_update(project_id)
@@ -385,7 +401,67 @@ class ShipmentService:
             if notes is not UNSET:
                 shipment.notes = notes
 
+            if contact_client_id is not UNSET:
+                if contact_client_id is None:
+                    raise ValidationError(
+                        'Contact client cannot be empty',
+                        details={
+                            'project_id': project_id,
+                            'shipment_id': shipment_id,
+                        },
+                    )
+                contact_client = await self.client_repository.get(contact_client_id)
+                if contact_client is None:
+                    raise ValidationError(
+                        f'Contact client with ID {contact_client_id} not found',
+                        details={
+                            'contact_client_id': contact_client_id,
+                            'project_id': project_id,
+                            'shipment_id': shipment_id,
+                        },
+                    )
+                shipment.contact_client_id = contact_client_id
+                await self.booking_repository.update_contact_for_shipment(
+                    shipment_id, contact_client_id
+                )
+
+            if status is not UNSET:
+                if status is None:
+                    raise ValidationError(
+                        'Shipment status cannot be empty',
+                        details={
+                            'project_id': project_id,
+                            'shipment_id': shipment_id,
+                        },
+                    )
+                new_status = status
+                if not isinstance(new_status, ShipmentStatus):
+                    try:
+                        new_status = ShipmentStatus(new_status)
+                    except ValueError:
+                        raise ValidationError(
+                            f'Invalid shipment status: {status}',
+                            details={
+                                'project_id': project_id,
+                                'shipment_id': shipment_id,
+                            },
+                        )
+                if new_status != shipment.status:
+                    shipment.status = new_status
+                    if new_status in (
+                        ShipmentStatus.COMPLETED,
+                        ShipmentStatus.CANCELLED,
+                    ):
+                        await self.booking_repository.complete_positions_for_shipment(
+                            shipment_id
+                        )
+                        await self.booking_repository.soft_delete_positions_for_shipment(  # noqa: E501
+                            shipment_id
+                        )
+
             await self.db_session.flush()
+            if contact_client_id is not UNSET:
+                await self.db_session.refresh(shipment, ['contact_client'])
             await self.db_session.commit()
             refreshed = await self.repository.get_by_project_and_id(
                 project_id, shipment_id

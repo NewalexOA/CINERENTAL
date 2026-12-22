@@ -94,11 +94,13 @@ class ShipmentCreate(YearRangeMixin):
 
 
 class ShipmentUpdate(BaseModel):
-    """Update shipment request schema (story 2: name, description, notes)."""
+    """Update shipment request schema (partial update)."""
 
     name: Optional[str] = Field(None, max_length=255, title='Shipment Name')
     description: Optional[str] = Field(None, max_length=1000, title='Description')
     notes: Optional[str] = Field(None, max_length=1000, title='Notes')
+    contact_client_id: Optional[int] = Field(None, title='Contact Client ID')
+    status: Optional[ShipmentStatus] = Field(None, title='Shipment Status')
 
     @field_validator('name', mode='before')
     @classmethod

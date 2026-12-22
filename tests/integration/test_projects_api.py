@@ -4,10 +4,12 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.models.booking import Booking, BookingStatus
 from backend.models.client import Client
-from backend.models.equipment import Equipment
+from backend.models.equipment import Equipment, EquipmentStatus
 from backend.models.project import Project
 from backend.repositories import BookingRepository
 
@@ -802,65 +804,163 @@ class TestProjectBookingReturnDate:
         assert booking['actual_return_date'] is None
 
     @pytest.mark.asyncio
-    async def test_acceptance_date_survives_project_cancellation(
+    async def test_project_status_change_does_not_cascade_to_shipments_or_bookings(
         self,
         async_client: AsyncClient,
         db_session: AsyncSession,
         test_client: Client,
         test_equipment: Equipment,
     ) -> None:
-        """A completed booking of a cancelled project still reports its date.
+        """Project status leaves shipments, bookings and equipment untouched."""
+        client_id = test_client.id
+        first_equipment_id = test_equipment.id
+        second_equipment = Equipment(
+            name='Rented equipment for status isolation',
+            category_id=test_equipment.category_id,
+            barcode='98765432109',
+            serial_number='SN-ISO-RENTED',
+            replacement_cost=1000,
+            status=EquipmentStatus.RENTED,
+        )
+        db_session.add(second_equipment)
+        await db_session.commit()
+        await db_session.refresh(second_equipment)
+        second_equipment_id = second_equipment.id
 
-        Cancelling sets the bookings to COMPLETED and soft-deletes them in the
-        cascade; the position stays visible and keeps the acceptance fact.
-        """
         start_date = datetime.now(timezone.utc) + timedelta(days=1)
         end_date = start_date + timedelta(days=7)
-
         create_response = await async_client.post(
             '/api/v1/projects/',
             json={
-                'name': 'Project cancelled after acceptance',
-                'client_id': test_client.id,
+                'name': 'Project status isolation',
+                'client_id': client_id,
                 'start_date': start_date.isoformat(),
                 'end_date': end_date.isoformat(),
                 'bookings': [
                     {
-                        'equipment_id': test_equipment.id,
+                        'equipment_id': first_equipment_id,
                         'start_date': start_date.isoformat(),
                         'end_date': end_date.isoformat(),
                         'quantity': 1,
-                    }
+                    },
+                    {
+                        'equipment_id': second_equipment_id,
+                        'start_date': start_date.isoformat(),
+                        'end_date': end_date.isoformat(),
+                        'quantity': 1,
+                    },
                 ],
             },
         )
-        assert create_response.status_code == 201
+        assert create_response.status_code == 201, create_response.text
         project_id = create_response.json()['id']
 
         response = await async_client.get(f'/api/v1/projects/{project_id}')
-        booking_id = response.json()['bookings'][0]['id']
+        assert response.status_code == 200
+        bookings_by_equipment = {
+            item['equipment_id']: item for item in response.json()['bookings']
+        }
+        completed_booking_id = bookings_by_equipment[first_equipment_id]['id']
+        active_booking_id = bookings_by_equipment[second_equipment_id]['id']
+        completed_contact_id = bookings_by_equipment[first_equipment_id][
+            'contact_client_id'
+        ]
+        active_contact_id = bookings_by_equipment[second_equipment_id][
+            'contact_client_id'
+        ]
 
-        return_date = datetime(2026, 5, 17, 9, 0, tzinfo=timezone.utc)
-        booking_repository = BookingRepository(db_session)
-        stored_booking = await booking_repository.get(booking_id)
-        assert stored_booking is not None
-        stored_booking.actual_return_date = return_date
+        accepted_return_date = datetime(2026, 5, 17, 9, 0, tzinfo=timezone.utc)
+        accepted_deleted_at = datetime(2026, 5, 18, 10, 0, tzinfo=timezone.utc)
+
+        completed_result = await db_session.execute(
+            select(Booking)
+            .where(Booking.id == completed_booking_id)
+            .execution_options(populate_existing=True)
+        )
+        completed_booking = completed_result.scalar_one_or_none()
+        assert completed_booking is not None
+        completed_booking.booking_status = BookingStatus.COMPLETED
+        completed_booking.actual_return_date = accepted_return_date
+        completed_booking.deleted_at = accepted_deleted_at
+
+        active_result = await db_session.execute(
+            select(Booking)
+            .where(Booking.id == active_booking_id)
+            .execution_options(populate_existing=True)
+        )
+        active_booking = active_result.scalar_one_or_none()
+        assert active_booking is not None
+        assert active_booking.booking_status == BookingStatus.ACTIVE
+
+        for equipment_id in (first_equipment_id, second_equipment_id):
+            equipment_result = await db_session.execute(
+                select(Equipment)
+                .where(Equipment.id == equipment_id)
+                .execution_options(populate_existing=True)
+            )
+            equipment = equipment_result.scalar_one_or_none()
+            assert equipment is not None
+            equipment.status = EquipmentStatus.RENTED
         await db_session.commit()
 
-        cancel_response = await async_client.patch(
-            f'/api/v1/projects/{project_id}', json={'status': 'CANCELLED'}
+        shipments_response = await async_client.get(
+            f'/api/v1/projects/{project_id}/shipments'
         )
-        assert cancel_response.status_code == 200
+        assert shipments_response.status_code == 200
+        shipment_before = shipments_response.json()[0]
+
+        for new_status in ('CANCELLED', 'COMPLETED'):
+            project_response = await async_client.patch(
+                f'/api/v1/projects/{project_id}', json={'status': new_status}
+            )
+            assert project_response.status_code == 200
+            assert project_response.json()['status'] == new_status
+
+            shipments_after = await async_client.get(
+                f'/api/v1/projects/{project_id}/shipments'
+            )
+            assert shipments_after.status_code == 200
+            assert shipments_after.json()[0] == shipment_before
+
+            completed_result = await db_session.execute(
+                select(Booking)
+                .where(Booking.id == completed_booking_id)
+                .execution_options(populate_existing=True)
+            )
+            completed_after = completed_result.scalar_one_or_none()
+            assert completed_after is not None
+            assert completed_after.booking_status == BookingStatus.COMPLETED
+            assert completed_after.actual_return_date == accepted_return_date
+            assert completed_after.deleted_at == accepted_deleted_at
+            assert completed_after.contact_client_id == completed_contact_id
+            assert completed_after.client_id == client_id
+
+            active_result = await db_session.execute(
+                select(Booking)
+                .where(Booking.id == active_booking_id)
+                .execution_options(populate_existing=True)
+            )
+            active_after = active_result.scalar_one_or_none()
+            assert active_after is not None
+            assert active_after.booking_status == BookingStatus.ACTIVE
+            assert active_after.deleted_at is None
+            assert active_after.actual_return_date is None
+            assert active_after.contact_client_id == active_contact_id
+            assert active_after.client_id == client_id
+
+            equipment_result = await db_session.execute(
+                select(Equipment)
+                .where(Equipment.id.in_([first_equipment_id, second_equipment_id]))
+                .execution_options(populate_existing=True)
+            )
+            equipment_by_id = {
+                item.id: item for item in equipment_result.scalars().all()
+            }
+            assert equipment_by_id[first_equipment_id].status == EquipmentStatus.RENTED
+            assert equipment_by_id[second_equipment_id].status == EquipmentStatus.RENTED
 
         response = await async_client.get(f'/api/v1/projects/{project_id}')
         assert response.status_code == 200
         payload = response.json()
-        assert payload['status'] == 'CANCELLED'
-
-        positions = payload['bookings']
-        assert len(positions) == 1
-        booking = positions[0]
-        assert booking['id'] == booking_id
-        assert booking['booking_status'] == 'COMPLETED'
-        assert booking['actual_return_date'] is not None
-        assert datetime.fromisoformat(booking['actual_return_date']) == return_date
+        assert payload['status'] == 'COMPLETED'
+        assert payload['client_id'] == client_id

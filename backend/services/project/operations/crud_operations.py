@@ -18,7 +18,7 @@ from backend.core.config import settings
 from backend.core.timezone_utils import ensure_timezone_aware, normalize_project_period
 from backend.exceptions import CaptchaError, DateError, NotFoundError, ValidationError
 from backend.exceptions.messages import DateErrorMessages, ProjectErrorMessages
-from backend.models import BookingStatus, Project, ProjectPaymentStatus, ProjectStatus
+from backend.models import Project, ProjectPaymentStatus, ProjectStatus
 from backend.repositories import BookingRepository, ClientRepository, ProjectRepository
 
 UNSET: Any = object()
@@ -350,21 +350,8 @@ class CrudOperations:
                     details={'project_id': project_id},
                 )
 
-            # Cascade completion and soft deletion of bookings if project is completed
-            if status in [ProjectStatus.COMPLETED, ProjectStatus.CANCELLED]:
-                project_with_bookings = await self.repository.get_by_id_with_bookings(
-                    project_id
-                )
-                if project_with_bookings and project_with_bookings.bookings:
-                    for booking in project_with_bookings.bookings:
-                        if booking.booking_status not in [
-                            BookingStatus.COMPLETED,
-                            BookingStatus.CANCELLED,
-                        ]:
-                            booking.booking_status = BookingStatus.COMPLETED
-                            await self.booking_repository.update(booking)
-                        await self.booking_repository.soft_delete(booking.id)
-                await self.db_session.flush()
+            # Project status is independent of shipment and booking statuses:
+            # changing it does not cascade to shipments or bookings (AD-4).
 
             # Get client name for response
             client = await self.client_repository.get(updated_project.client_id)

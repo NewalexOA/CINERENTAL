@@ -4,8 +4,10 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from 'sonner';
 import ShipmentPage from '../ShipmentPage';
+import { clientsService } from '../../../../services/clients';
 import { projectsService } from '../../../../services/projects';
 import { shipmentsService } from '../../../../services/shipments';
+import { ClientStatus } from '../../../../types/client';
 import { ProjectStatus, ShipmentStatus } from '../../../../types/project';
 import { ShipmentWithBookings } from '../../../../types/shipment';
 
@@ -76,6 +78,14 @@ const shipmentFixture: ShipmentWithBookings = {
   ],
 };
 
+/** Radix Select needs the pointer-capture methods jsdom does not implement. */
+function openRadixSelect(trigger: HTMLElement) {
+  if (!trigger.hasPointerCapture) trigger.hasPointerCapture = () => false;
+  if (!trigger.releasePointerCapture) trigger.releasePointerCapture = () => undefined;
+  fireEvent.pointerDown(trigger);
+  fireEvent.click(trigger);
+}
+
 function renderPage(path = '/projects/10/shipments/101') {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -119,10 +129,26 @@ beforeEach(() => {
   );
   vi.spyOn(shipmentsService, 'update').mockImplementation(
     async (_projectId, _shipmentId, data) => {
-      currentShipment = { ...currentShipment, ...data };
+      const contactNames: Record<number, string> = {
+        1: 'Черных Максим',
+        2: 'Иванова Анна',
+      };
+      currentShipment = {
+        ...currentShipment,
+        ...data,
+        contact_client_name:
+          data.contact_client_id !== undefined
+            ? contactNames[data.contact_client_id] ?? currentShipment.contact_client_name
+            : currentShipment.contact_client_name,
+      };
       return currentShipment;
     },
   );
+  vi.spyOn(clientsService, 'getAll').mockResolvedValue([
+    { id: 1, name: 'Черных Максим', status: ClientStatus.ACTIVE },
+    { id: 2, name: 'Иванова Анна', status: ClientStatus.ACTIVE },
+    { id: 3, name: 'Архивный Клиент', status: ClientStatus.ARCHIVED },
+  ] as never);
   vi.spyOn(projectsService, 'getById').mockResolvedValue({
     id: 10,
     name: 'Шахты',
@@ -210,6 +236,26 @@ describe('ShipmentPage', () => {
     expect(await screen.findByText('Камера 1')).toBeInTheDocument();
   });
 
+  it('omits unchanged contact and status when only name and notes change', async () => {
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    fireEvent.click(screen.getByTestId('edit-shipment-open'));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('Название отгрузки'), {
+      target: { value: 'Камера 2' },
+    });
+    fireEvent.change(within(dialog).getByLabelText('Заметки'), {
+      target: { value: 'Только заметки' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
+
+    await waitFor(() => expect(shipmentsService.update).toHaveBeenCalledTimes(1));
+    expect(shipmentsService.update).toHaveBeenCalledWith(10, 101, {
+      name: 'Камера 2',
+      notes: 'Только заметки',
+    });
+  });
+
   it('does not submit an empty shipment name', async () => {
     renderPage();
     await screen.findByText('Отгрузка №1');
@@ -242,6 +288,212 @@ describe('ShipmentPage', () => {
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(within(dialog).getByLabelText('Название отгрузки')).toHaveValue(
       'Несохранённое имя',
+    );
+  });
+
+  it('updates contact and status through the edit dialog', async () => {
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    fireEvent.click(screen.getByTestId('edit-shipment-open'));
+    const dialog = await screen.findByRole('dialog');
+
+    const contactTrigger = within(dialog).getByLabelText('Контактное лицо');
+    openRadixSelect(contactTrigger);
+    fireEvent.click(await screen.findByRole('option', { name: 'Иванова Анна' }));
+
+    const statusTrigger = within(dialog).getByLabelText('Статус');
+    openRadixSelect(statusTrigger);
+    fireEvent.click(await screen.findByRole('option', { name: 'Завершен' }));
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
+
+    await waitFor(() => expect(shipmentsService.update).toHaveBeenCalledTimes(1));
+    expect(shipmentsService.update).toHaveBeenCalledWith(10, 101, {
+      contact_client_id: 2,
+      status: ShipmentStatus.COMPLETED,
+    });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(await screen.findByText('Иванова Анна')).toBeInTheDocument();
+    expect(screen.getByText('Завершен')).toBeInTheDocument();
+  });
+
+  it('offers only active clients in the contact select', async () => {
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    fireEvent.click(screen.getByTestId('edit-shipment-open'));
+    const dialog = await screen.findByRole('dialog');
+    openRadixSelect(within(dialog).getByLabelText('Контактное лицо'));
+
+    expect(await screen.findByRole('option', { name: 'Иванова Анна' })).toBeInTheDocument();
+    expect(
+      screen.queryByRole('option', { name: 'Архивный Клиент' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('keeps an archived current contact as fallback and omits it when unchanged', async () => {
+    currentShipment = {
+      ...currentShipment,
+      contact_client_id: 3,
+      contact_client_name: 'Архивный Клиент',
+    };
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    fireEvent.click(screen.getByTestId('edit-shipment-open'));
+    const dialog = await screen.findByRole('dialog');
+    const contactTrigger = within(dialog).getByLabelText('Контактное лицо');
+    expect(contactTrigger).toHaveTextContent('Архивный Клиент');
+    openRadixSelect(contactTrigger);
+
+    expect(
+      await screen.findByRole('option', { name: 'Архивный Клиент' }),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('option', { name: 'Архивный Клиент' }));
+    fireEvent.change(within(dialog).getByLabelText('Название отгрузки'), {
+      target: { value: 'Новое имя отгрузки' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
+
+    await waitFor(() => expect(shipmentsService.update).toHaveBeenCalledTimes(1));
+    expect(shipmentsService.update).toHaveBeenCalledWith(10, 101, {
+      name: 'Новое имя отгрузки',
+    });
+  });
+
+  it('validates that the contact is selected', async () => {
+    currentShipment = {
+      ...currentShipment,
+      contact_client_id: 0,
+      contact_client_name: '',
+    };
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    fireEvent.click(screen.getByTestId('edit-shipment-open'));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith('Выберите контактное лицо'),
+    );
+    expect(shipmentsService.update).not.toHaveBeenCalled();
+  });
+
+  it('shows a loading state while the client list is loading', async () => {
+    vi.spyOn(clientsService, 'getAll').mockImplementation(
+      () => new Promise(() => {}),
+    );
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    fireEvent.click(screen.getByTestId('edit-shipment-open'));
+    const dialog = await screen.findByRole('dialog');
+
+    expect(await within(dialog).findByTestId('clients-loading')).toBeInTheDocument();
+    expect(within(dialog).getByLabelText('Контактное лицо')).toHaveTextContent(
+      'Черных Максим',
+    );
+  });
+
+  it('shows an error state when the client list fails to load', async () => {
+    vi.spyOn(clientsService, 'getAll').mockRejectedValue(new Error('clients down'));
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    fireEvent.click(screen.getByTestId('edit-shipment-open'));
+    const dialog = await screen.findByRole('dialog');
+
+    expect(await within(dialog).findByTestId('clients-error')).toBeInTheDocument();
+    expect(within(dialog).getByLabelText('Контактное лицо')).toHaveTextContent(
+      'Черных Максим',
+    );
+  });
+
+  it('hides the acceptance button for DRAFT and CANCELLED shipments', async () => {
+    currentShipment = { ...currentShipment, status: ShipmentStatus.DRAFT };
+    const first = renderPage();
+    await screen.findByText('Отгрузка №1');
+    expect(screen.queryByTestId('acceptance-open')).not.toBeInTheDocument();
+    first.unmount();
+
+    currentShipment = { ...currentShipment, status: ShipmentStatus.CANCELLED };
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    expect(screen.queryByTestId('acceptance-open')).not.toBeInTheDocument();
+  });
+
+  it('shows the acceptance button for COMPLETED shipments', async () => {
+    currentShipment = { ...currentShipment, status: ShipmentStatus.COMPLETED };
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    expect(screen.getByTestId('acceptance-open')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['Черновик', ShipmentStatus.DRAFT],
+    ['Отменен', ShipmentStatus.CANCELLED],
+  ])('hides the acceptance button immediately after saving %s', async (label, status) => {
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    expect(screen.getByTestId('acceptance-open')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('edit-shipment-open'));
+    const dialog = await screen.findByRole('dialog');
+    openRadixSelect(within(dialog).getByLabelText('Статус'));
+    fireEvent.click(await screen.findByRole('option', { name: label }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
+
+    await waitFor(() => expect(shipmentsService.update).toHaveBeenCalledWith(
+      10,
+      101,
+      { status },
+    ));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.queryByTestId('acceptance-open')).not.toBeInTheDocument();
+  });
+
+  it('derives position status from the shipment status, not the project status', async () => {
+    vi.spyOn(projectsService, 'getById').mockResolvedValue({
+      id: 10,
+      name: 'Шахты',
+      client_id: 1,
+      status: ProjectStatus.CANCELLED,
+      bookings: [],
+    } as never);
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    expect(screen.getAllByText('В аренде').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Отменено')).not.toBeInTheDocument();
+  });
+
+  it('invalidates project list, client projects and position history caches', async () => {
+    const { queryClient } = renderPage();
+    await screen.findByText('Отгрузка №1');
+    queryClient.setQueryData(['projects'], []);
+    queryClient.setQueryData(['client-projects', 1], []);
+    queryClient.setQueryData(['equipment-bookings', 100], []);
+    queryClient.setQueryData(['equipment', 100, 'timeline'], []);
+    queryClient.setQueryData(['equipment-bookings', 101], []);
+    queryClient.setQueryData(['equipment-bookings', 999], []);
+
+    fireEvent.click(screen.getByTestId('edit-shipment-open'));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('Название отгрузки'), {
+      target: { value: 'Обновлённая отгрузка' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    await waitFor(() => {
+      expect(queryClient.getQueryState(['projects'])?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(['client-projects', 1])?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(['equipment-bookings', 100])?.isInvalidated).toBe(
+        true,
+      );
+      expect(queryClient.getQueryState(['equipment', 100, 'timeline'])?.isInvalidated).toBe(
+        true,
+      );
+      expect(queryClient.getQueryState(['equipment-bookings', 101])?.isInvalidated).toBe(
+        true,
+      );
+    });
+    expect(queryClient.getQueryState(['equipment-bookings', 999])?.isInvalidated).toBe(
+      false,
     );
   });
 

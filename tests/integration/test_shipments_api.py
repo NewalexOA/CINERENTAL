@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.models import (
     Booking,
+    BookingStatus,
     Category,
     Client,
     Equipment,
@@ -723,7 +724,8 @@ async def test_patch_shipment_title_fields(
     test_category: Category,
 ) -> None:
     """PATCH updates name/description/notes and rejects empty names."""
-    project = await _create_empty_project(async_client, test_client.id)
+    client_id = test_client.id
+    project = await _create_empty_project(async_client, client_id)
     equipment = await _make_equipment(db_session, test_category, 'Patch camera')
     created = await _create_shipment(
         async_client,
@@ -786,19 +788,687 @@ async def test_patch_shipment_title_fields(
         )
         assert response.status_code == 400, (list(payload), response.text)
 
-    # Story 2 supports only name/description/notes in PATCH.
-    unsupported = await async_client.patch(
+    invalid_status = await async_client.patch(
         f"/api/v1/projects/{project['id']}/shipments/{shipment_id}",
-        json={'status': 'ACTIVE'},
+        json={'status': 'UNKNOWN'},
     )
-    assert unsupported.status_code == 400
+    assert invalid_status.status_code == 400
 
-    wrong_project = await _create_empty_project(async_client, test_client.id)
+    null_status = await async_client.patch(
+        f"/api/v1/projects/{project['id']}/shipments/{shipment_id}",
+        json={'status': None},
+    )
+    assert null_status.status_code == 400
+
+    null_contact = await async_client.patch(
+        f"/api/v1/projects/{project['id']}/shipments/{shipment_id}",
+        json={'contact_client_id': None},
+    )
+    assert null_contact.status_code == 400
+
+    wrong_project = await _create_empty_project(async_client, client_id)
     mismatch = await async_client.patch(
         f"/api/v1/projects/{wrong_project['id']}/shipments/{shipment_id}",
         json={'name': 'Нет'},
     )
     assert mismatch.status_code == 404
+
+
+async def _load_booking(db_session: AsyncSession, booking_id: int) -> Booking:
+    result = await db_session.execute(
+        select(Booking)
+        .where(Booking.id == booking_id)
+        .execution_options(populate_existing=True)
+    )
+    booking = result.scalar_one_or_none()
+    assert booking is not None
+    return booking
+
+
+async def _load_bookings_for_shipment(
+    db_session: AsyncSession, shipment_id: int
+) -> list[Booking]:
+    result = await db_session.execute(
+        select(Booking)
+        .where(Booking.shipment_id == shipment_id)
+        .order_by(Booking.id)
+        .execution_options(populate_existing=True)
+    )
+    return list(result.scalars().all())
+
+
+@pytest.mark.asyncio
+async def test_patch_shipment_contact_syncs_all_live_positions(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+) -> None:
+    """Contact change updates the shipment and all its live positions."""
+    project = await _create_empty_project(async_client, test_client.id, with_plan=False)
+    equipment = [
+        await _make_equipment(db_session, test_category, f'Contact camera {i}')
+        for i in range(4)
+    ]
+    start, end = _future(24), _future(48)
+    shipments_payload = [
+        {
+            'equipment_id': item.id,
+            'start_date': start.isoformat(),
+            'end_date': end.isoformat(),
+        }
+        for item in equipment
+    ]
+    created = await _create_shipment(async_client, project['id'], shipments_payload)
+    assert created.status_code == 201, created.text
+    shipment_id = created.json()['id']
+
+    other_equipment = await _make_equipment(
+        db_session, test_category, 'Other shipment camera'
+    )
+    other_shipment = await _create_shipment(
+        async_client,
+        project['id'],
+        [
+            {
+                'equipment_id': other_equipment.id,
+                'start_date': start.isoformat(),
+                'end_date': end.isoformat(),
+            }
+        ],
+    )
+    assert other_shipment.status_code == 201, other_shipment.text
+    other_shipment_id = other_shipment.json()['id']
+
+    other_project = await _create_empty_project(
+        async_client, test_client.id, with_plan=False
+    )
+    other_project_shipment = await _create_shipment(
+        async_client,
+        other_project['id'],
+        [
+            {
+                'equipment_id': (
+                    await _make_equipment(
+                        db_session, test_category, 'Other project camera'
+                    )
+                ).id,
+                'start_date': start.isoformat(),
+                'end_date': end.isoformat(),
+            }
+        ],
+    )
+    assert other_project_shipment.status_code == 201, other_project_shipment.text
+
+    rows = await _load_bookings_for_shipment(db_session, shipment_id)
+    assert len(rows) == 4
+    returned_booking, completed_booking, removed_booking, plain_booking = rows
+    returned_id = returned_booking.id
+    completed_id = completed_booking.id
+    removed_id = removed_booking.id
+    plain_id = plain_booking.id
+    now = datetime.now(timezone.utc)
+    returned_booking.actual_return_date = now
+    completed_booking.booking_status = BookingStatus.COMPLETED
+    completed_booking.deleted_at = now
+    removed_booking.removed_from_shipment_at = now
+    await db_session.commit()
+
+    original_client_ids = {row.id: row.client_id for row in rows}
+    new_contact = await _make_client(db_session, 'New shipment contact')
+
+    patched = await async_client.patch(
+        f"/api/v1/projects/{project['id']}/shipments/{shipment_id}",
+        json={'contact_client_id': new_contact.id},
+    )
+    assert patched.status_code == 200, patched.text
+    data = patched.json()
+    assert data['contact_client_id'] == new_contact.id
+    assert data['contact_client_name'] == new_contact.name
+
+    for booking_id in (returned_id, completed_id, plain_id):
+        booking = await _load_booking(db_session, booking_id)
+        assert booking.contact_client_id == new_contact.id
+        assert booking.client_id == original_client_ids[booking_id]
+
+    removed_after = await _load_booking(db_session, removed_id)
+    assert removed_after.contact_client_id == test_client.id
+
+    other_shipment_positions = await _load_bookings_for_shipment(
+        db_session, other_shipment_id
+    )
+    assert other_shipment_positions
+    assert all(
+        booking.contact_client_id == test_client.id
+        for booking in other_shipment_positions
+    )
+
+    other_project_positions = await _load_bookings_for_shipment(
+        db_session, other_project_shipment.json()['id']
+    )
+    assert other_project_positions
+    assert all(
+        booking.contact_client_id == test_client.id
+        for booking in other_project_positions
+    )
+
+    project_detail = await async_client.get(f"/api/v1/projects/{project['id']}")
+    assert project_detail.status_code == 200
+    assert project_detail.json()['client_id'] == test_client.id
+
+    # PATCH with the same contact still synchronizes every live position.
+    stale = await _load_booking(db_session, plain_id)
+    stale.contact_client_id = test_client.id
+    await db_session.commit()
+
+    resynced = await async_client.patch(
+        f"/api/v1/projects/{project['id']}/shipments/{shipment_id}",
+        json={'contact_client_id': new_contact.id},
+    )
+    assert resynced.status_code == 200, resynced.text
+    assert resynced.json()['contact_client_id'] == new_contact.id
+    plain_after = await _load_booking(db_session, plain_id)
+    assert plain_after.contact_client_id == new_contact.id
+
+    removed_still = await _load_booking(db_session, removed_id)
+    assert removed_still.contact_client_id == test_client.id
+
+
+@pytest.mark.asyncio
+async def test_patch_shipment_rejects_invalid_contact_without_changes(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+) -> None:
+    """Deleted or missing contact is 400 and rolls back the whole PATCH."""
+    client_id = test_client.id
+    project = await _create_empty_project(async_client, client_id)
+    equipment = await _make_equipment(db_session, test_category, 'Bad contact cam')
+    created = await _create_shipment(
+        async_client,
+        project['id'],
+        [
+            {
+                'equipment_id': equipment.id,
+                'start_date': _future(24).isoformat(),
+                'end_date': _future(48).isoformat(),
+            }
+        ],
+    )
+    assert created.status_code == 201, created.text
+    shipment_id = created.json()['id']
+    booking_id = created.json()['bookings'][0]['id']
+
+    deleted_client = await _make_client(db_session, 'Deleted patch contact')
+    deleted_client.deleted_at = datetime.now(timezone.utc)
+    await db_session.commit()
+
+    for contact_id in (deleted_client.id, 999999):
+        response = await async_client.patch(
+            f"/api/v1/projects/{project['id']}/shipments/{shipment_id}",
+            json={'contact_client_id': contact_id, 'status': 'ACTIVE'},
+        )
+        assert response.status_code == 400, response.text
+
+    detail = await async_client.get(
+        f"/api/v1/projects/{project['id']}/shipments/{shipment_id}"
+    )
+    assert detail.status_code == 200, detail.text
+    data = detail.json()
+    assert data['contact_client_id'] == client_id
+    assert data['status'] == 'DRAFT'
+    booking = await _load_booking(db_session, booking_id)
+    assert booking.contact_client_id == client_id
+
+
+@pytest.mark.asyncio
+async def test_patch_shipment_status_cascades_only_to_its_positions(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+) -> None:
+    """COMPLETED/CANCELLED cascades only to live positions of this shipment."""
+    project = await _create_empty_project(async_client, test_client.id, with_plan=False)
+    equipment = [
+        await _make_equipment(db_session, test_category, f'Status camera {i}')
+        for i in range(5)
+    ]
+    start, end = _future(24), _future(48)
+    created = await _create_shipment(
+        async_client,
+        project['id'],
+        [
+            {
+                'equipment_id': item.id,
+                'start_date': start.isoformat(),
+                'end_date': end.isoformat(),
+            }
+            for item in equipment
+        ],
+    )
+    assert created.status_code == 201, created.text
+    shipment_id = created.json()['id']
+
+    other_equipment = await _make_equipment(
+        db_session, test_category, 'Other status camera'
+    )
+    other_shipment = await _create_shipment(
+        async_client,
+        project['id'],
+        [
+            {
+                'equipment_id': other_equipment.id,
+                'start_date': start.isoformat(),
+                'end_date': end.isoformat(),
+            }
+        ],
+    )
+    assert other_shipment.status_code == 201, other_shipment.text
+    other_booking_id = other_shipment.json()['bookings'][0]['id']
+
+    rows = await _load_bookings_for_shipment(db_session, shipment_id)
+    assert len(rows) == 5
+    (
+        active_booking,
+        returned_booking,
+        completed_booking,
+        cancelled_booking,
+        removed_booking,
+    ) = rows
+    active_id = active_booking.id
+    returned_id = returned_booking.id
+    completed_id = completed_booking.id
+    cancelled_id = cancelled_booking.id
+    removed_id = removed_booking.id
+    now = datetime.now(timezone.utc)
+    returned_booking.actual_return_date = now
+    completed_booking.booking_status = BookingStatus.COMPLETED
+    cancelled_booking.booking_status = BookingStatus.CANCELLED
+    removed_booking.removed_from_shipment_at = now
+    await db_session.commit()
+
+    equipment_ids = [item.id for item in equipment]
+
+    async def load_equipment_statuses() -> dict[int, EquipmentStatus]:
+        result = await db_session.execute(
+            select(Equipment)
+            .where(Equipment.id.in_(equipment_ids))
+            .execution_options(populate_existing=True)
+        )
+        return {item.id: item.status for item in result.scalars().all()}
+
+    before_equipment = await load_equipment_statuses()
+
+    completed = await async_client.patch(
+        f"/api/v1/projects/{project['id']}/shipments/{shipment_id}",
+        json={'status': 'COMPLETED'},
+    )
+    assert completed.status_code == 200, completed.text
+    assert completed.json()['status'] == 'COMPLETED'
+
+    active_after = await _load_booking(db_session, active_id)
+    assert active_after.booking_status == BookingStatus.COMPLETED
+    assert active_after.deleted_at is not None
+    assert active_after.removed_from_shipment_at is None
+
+    returned_after = await _load_booking(db_session, returned_id)
+    assert returned_after.booking_status == BookingStatus.COMPLETED
+    assert returned_after.deleted_at is not None
+    assert returned_after.actual_return_date is not None
+    assert returned_after.actual_return_date == now
+
+    completed_after = await _load_booking(db_session, completed_id)
+    assert completed_after.booking_status == BookingStatus.COMPLETED
+    assert completed_after.deleted_at is not None
+
+    cancelled_after = await _load_booking(db_session, cancelled_id)
+    assert cancelled_after.booking_status == BookingStatus.CANCELLED
+    assert cancelled_after.deleted_at is not None
+
+    removed_after = await _load_booking(db_session, removed_id)
+    assert removed_after.booking_status == BookingStatus.ACTIVE
+    assert removed_after.deleted_at is None
+    assert removed_after.removed_from_shipment_at is not None
+
+    other_after = await _load_booking(db_session, other_booking_id)
+    assert other_after.booking_status == BookingStatus.ACTIVE
+    assert other_after.deleted_at is None
+
+    after_equipment = await load_equipment_statuses()
+    assert after_equipment == before_equipment
+
+    first_deleted_at = {
+        booking_id: (await _load_booking(db_session, booking_id)).deleted_at
+        for booking_id in (active_id, returned_id, completed_id, cancelled_id)
+    }
+    repeat = await async_client.patch(
+        f"/api/v1/projects/{project['id']}/shipments/{shipment_id}",
+        json={'status': 'COMPLETED'},
+    )
+    assert repeat.status_code == 200, repeat.text
+    for booking_id, deleted_at in first_deleted_at.items():
+        assert (await _load_booking(db_session, booking_id)).deleted_at == deleted_at
+
+    # Returning to DRAFT/ACTIVE does not restore positions.
+    restored = await async_client.patch(
+        f"/api/v1/projects/{project['id']}/shipments/{shipment_id}",
+        json={'status': 'DRAFT'},
+    )
+    assert restored.status_code == 200, restored.text
+    assert restored.json()['status'] == 'DRAFT'
+    for booking_id in (active_id, returned_id, completed_id):
+        booking = await _load_booking(db_session, booking_id)
+        assert booking.booking_status == BookingStatus.COMPLETED
+        assert booking.deleted_at is not None
+    still_cancelled = await _load_booking(db_session, cancelled_id)
+    assert still_cancelled.booking_status == BookingStatus.CANCELLED
+    assert still_cancelled.deleted_at is not None
+
+    # CANCELLED uses the same cascade on its own shipment only.
+    cancelled_shipment = await _create_shipment(
+        async_client,
+        project['id'],
+        [
+            {
+                'equipment_id': (
+                    await _make_equipment(
+                        db_session, test_category, 'Cancel cascade camera'
+                    )
+                ).id,
+                'start_date': start.isoformat(),
+                'end_date': end.isoformat(),
+            }
+        ],
+    )
+    assert cancelled_shipment.status_code == 201, cancelled_shipment.text
+    cancel_shipment_id = cancelled_shipment.json()['id']
+    cancel_booking_id = cancelled_shipment.json()['bookings'][0]['id']
+
+    cancelled = await async_client.patch(
+        f"/api/v1/projects/{project['id']}/shipments/{cancel_shipment_id}",
+        json={'status': 'CANCELLED'},
+    )
+    assert cancelled.status_code == 200, cancelled.text
+    assert cancelled.json()['status'] == 'CANCELLED'
+    cancel_booking = await _load_booking(db_session, cancel_booking_id)
+    assert cancel_booking.booking_status == BookingStatus.COMPLETED
+    assert cancel_booking.deleted_at is not None
+    other_still = await _load_booking(db_session, other_booking_id)
+    assert other_still.booking_status == BookingStatus.ACTIVE
+    assert other_still.deleted_at is None
+
+
+@pytest.mark.asyncio
+async def test_patch_shipment_contact_and_status_in_one_request(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+) -> None:
+    """PATCH applies contact sync and status cascade in one request."""
+    client_id = test_client.id
+    project = await _create_empty_project(async_client, client_id, with_plan=False)
+    equipment = await _make_equipment(db_session, test_category, 'Combined camera')
+    created = await _create_shipment(
+        async_client,
+        project['id'],
+        [
+            {
+                'equipment_id': equipment.id,
+                'start_date': _future(24).isoformat(),
+                'end_date': _future(48).isoformat(),
+            }
+        ],
+    )
+    assert created.status_code == 201, created.text
+    shipment_id = created.json()['id']
+    booking_id = created.json()['bookings'][0]['id']
+    new_contact = await _make_client(db_session, 'Combined contact')
+    new_contact_id = new_contact.id
+
+    response = await async_client.patch(
+        f"/api/v1/projects/{project['id']}/shipments/{shipment_id}",
+        json={'contact_client_id': new_contact_id, 'status': 'COMPLETED'},
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data['contact_client_id'] == new_contact_id
+    assert data['contact_client_name'] == 'Combined contact'
+    assert data['status'] == 'COMPLETED'
+    assert data['bookings'][0]['contact_client_id'] == new_contact_id
+    assert data['bookings'][0]['booking_status'] == 'COMPLETED'
+
+    booking = await _load_booking(db_session, booking_id)
+    assert booking.contact_client_id == new_contact_id
+    assert booking.booking_status == BookingStatus.COMPLETED
+    assert booking.deleted_at is not None
+    assert booking.client_id == client_id
+    project_detail = await async_client.get(f"/api/v1/projects/{project['id']}")
+    assert project_detail.status_code == 200
+    assert project_detail.json()['client_id'] == client_id
+
+
+@pytest.mark.asyncio
+async def test_patch_shipment_status_active_keeps_live_positions(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+) -> None:
+    """PATCH status ACTIVE changes only the shipment status."""
+    client_id = test_client.id
+    project = await _create_empty_project(async_client, client_id, with_plan=False)
+    equipment = await _make_equipment(db_session, test_category, 'Active status camera')
+    created = await _create_shipment(
+        async_client,
+        project['id'],
+        [
+            {
+                'equipment_id': equipment.id,
+                'start_date': _future(24).isoformat(),
+                'end_date': _future(48).isoformat(),
+            }
+        ],
+    )
+    assert created.status_code == 201, created.text
+    shipment_id = created.json()['id']
+    booking_id = created.json()['bookings'][0]['id']
+    assert created.json()['status'] == 'DRAFT'
+
+    response = await async_client.patch(
+        f"/api/v1/projects/{project['id']}/shipments/{shipment_id}",
+        json={'status': 'ACTIVE'},
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data['status'] == 'ACTIVE'
+    assert data['contact_client_id'] == client_id
+    assert data['bookings'][0]['booking_status'] == 'ACTIVE'
+
+    booking = await _load_booking(db_session, booking_id)
+    assert booking.booking_status == BookingStatus.ACTIVE
+    assert booking.deleted_at is None
+    assert booking.actual_return_date is None
+    assert booking.contact_client_id == client_id
+
+    project_detail = await async_client.get(f"/api/v1/projects/{project['id']}")
+    assert project_detail.status_code == 200
+    assert project_detail.json()['status'] == 'DRAFT'
+    shipment_detail = await async_client.get(
+        f"/api/v1/projects/{project['id']}/shipments/{shipment_id}"
+    )
+    assert shipment_detail.status_code == 200
+    assert shipment_detail.json()['status'] == 'ACTIVE'
+
+
+@pytest.mark.asyncio
+async def test_patch_contact_rolls_back_when_status_is_invalid(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+) -> None:
+    """Bulk contact update rolls back when the same PATCH has an invalid status."""
+    client_id = test_client.id
+    project = await _create_empty_project(async_client, client_id, with_plan=False)
+    equipment = [
+        await _make_equipment(db_session, test_category, f'Rollback camera {i}')
+        for i in range(2)
+    ]
+    equipment_ids = [item.id for item in equipment]
+    start, end = _future(24), _future(48)
+    created = await _create_shipment(
+        async_client,
+        project['id'],
+        [
+            {
+                'equipment_id': equipment_id,
+                'start_date': start.isoformat(),
+                'end_date': end.isoformat(),
+            }
+            for equipment_id in equipment_ids
+        ],
+    )
+    assert created.status_code == 201, created.text
+    shipment_id = created.json()['id']
+    booking_ids = [item['id'] for item in created.json()['bookings']]
+    new_contact = await _make_client(db_session, 'Rollback contact')
+    new_contact_id = new_contact.id
+
+    for payload in (
+        {'contact_client_id': new_contact_id, 'status': None},
+        {'contact_client_id': new_contact_id, 'status': 'UNKNOWN'},
+    ):
+        response = await async_client.patch(
+            f"/api/v1/projects/{project['id']}/shipments/{shipment_id}",
+            json=payload,
+        )
+        assert response.status_code == 400, (payload, response.text)
+
+        detail = await async_client.get(
+            f"/api/v1/projects/{project['id']}/shipments/{shipment_id}"
+        )
+        assert detail.status_code == 200, detail.text
+        assert detail.json()['contact_client_id'] == client_id
+        assert detail.json()['status'] == 'DRAFT'
+        for booking_id in booking_ids:
+            booking = await _load_booking(db_session, booking_id)
+            assert booking.contact_client_id == client_id
+
+    valid = await async_client.patch(
+        f"/api/v1/projects/{project['id']}/shipments/{shipment_id}",
+        json={'contact_client_id': new_contact_id},
+    )
+    assert valid.status_code == 200, valid.text
+    assert valid.json()['contact_client_id'] == new_contact_id
+    for booking_id in booking_ids:
+        assert (
+            await _load_booking(db_session, booking_id)
+        ).contact_client_id == new_contact_id
+
+
+@pytest.mark.asyncio
+async def test_patch_shipment_status_cascades_pending_confirmed_overdue(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+) -> None:
+    """Cascade completes non-final statuses and leaves project/shipment context."""
+    client_id = test_client.id
+    project = await _create_empty_project(async_client, client_id, with_plan=False)
+    project_patch = await async_client.patch(
+        f"/api/v1/projects/{project['id']}", json={'status': 'ACTIVE'}
+    )
+    assert project_patch.status_code == 200, project_patch.text
+    assert project_patch.json()['status'] == 'ACTIVE'
+
+    equipment = [
+        await _make_equipment(db_session, test_category, f'Cascade status camera {i}')
+        for i in range(3)
+    ]
+    equipment_ids = [item.id for item in equipment]
+    start, end = _future(24), _future(48)
+    created = await _create_shipment(
+        async_client,
+        project['id'],
+        [
+            {
+                'equipment_id': equipment_id,
+                'start_date': start.isoformat(),
+                'end_date': end.isoformat(),
+            }
+            for equipment_id in equipment_ids
+        ],
+    )
+    assert created.status_code == 201, created.text
+    shipment_id = created.json()['id']
+
+    other_contact = await _make_client(db_session, 'Other shipment contact')
+    other_contact_id = other_contact.id
+    other_equipment = await _make_equipment(
+        db_session, test_category, 'Untouched cascade camera'
+    )
+    other_shipment = await _create_shipment(
+        async_client,
+        project['id'],
+        [
+            {
+                'equipment_id': other_equipment.id,
+                'start_date': start.isoformat(),
+                'end_date': end.isoformat(),
+            }
+        ],
+        contact_client_id=other_contact_id,
+    )
+    assert other_shipment.status_code == 201, other_shipment.text
+    other_shipment_id = other_shipment.json()['id']
+    other_booking_id = other_shipment.json()['bookings'][0]['id']
+
+    rows = await _load_bookings_for_shipment(db_session, shipment_id)
+    assert len(rows) == 3
+    booking_ids = [row.id for row in rows]
+    for row, new_booking_status in zip(
+        rows,
+        (BookingStatus.PENDING, BookingStatus.CONFIRMED, BookingStatus.OVERDUE),
+    ):
+        row.booking_status = new_booking_status
+    await db_session.commit()
+
+    response = await async_client.patch(
+        f"/api/v1/projects/{project['id']}/shipments/{shipment_id}",
+        json={'status': 'CANCELLED'},
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data['status'] == 'CANCELLED'
+    assert data['contact_client_id'] == client_id
+
+    for booking_id in booking_ids:
+        booking = await _load_booking(db_session, booking_id)
+        assert booking.booking_status == BookingStatus.COMPLETED
+        assert booking.deleted_at is not None
+        assert booking.contact_client_id == client_id
+        assert booking.client_id == client_id
+
+    other_booking = await _load_booking(db_session, other_booking_id)
+    assert other_booking.booking_status == BookingStatus.ACTIVE
+    assert other_booking.deleted_at is None
+    assert other_booking.contact_client_id == other_contact_id
+    other_detail = await async_client.get(
+        f"/api/v1/projects/{project['id']}/shipments/{other_shipment_id}"
+    )
+    assert other_detail.status_code == 200, other_detail.text
+    assert other_detail.json()['status'] == 'DRAFT'
+    assert other_detail.json()['contact_client_id'] == other_contact_id
+
+    project_detail = await async_client.get(f"/api/v1/projects/{project['id']}")
+    assert project_detail.status_code == 200
+    payload = project_detail.json()
+    assert payload['status'] == 'ACTIVE'
+    assert payload['client_id'] == client_id
 
 
 @pytest.mark.asyncio

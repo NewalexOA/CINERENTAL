@@ -9,7 +9,7 @@ from datetime import datetime
 from typing import List, Optional, Sequence
 
 from loguru import logger
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 from sqlalchemy.sql import Select
@@ -823,6 +823,70 @@ class BookingRepository(BaseRepository[Booking]):
             stmt = stmt.where(Booking.start_date <= end_date)
 
         return stmt
+
+    async def update_contact_for_shipment(
+        self, shipment_id: int, contact_client_id: int
+    ) -> int:
+        """Set-based contact update for live positions of one shipment.
+
+        Updates every position with ``removed_from_shipment_at IS NULL``,
+        including returned positions and positions of a completed/cancelled
+        shipment whose ``deleted_at`` is set. Flush-only: the caller owns the
+        transaction.
+        """
+        stmt = (
+            update(Booking)
+            .where(
+                Booking.shipment_id == shipment_id,
+                Booking.removed_from_shipment_at.is_(None),
+            )
+            .values(contact_client_id=contact_client_id)
+            .execution_options(synchronize_session=False)
+        )
+        result = await self.session.execute(stmt)
+        await self.session.flush()
+        return int(getattr(result, 'rowcount', 0) or 0)
+
+    async def complete_positions_for_shipment(self, shipment_id: int) -> int:
+        """Move non-final live positions of one shipment to COMPLETED.
+
+        Positions already in COMPLETED/CANCELLED keep their status. Flush-only.
+        """
+        stmt = (
+            update(Booking)
+            .where(
+                Booking.shipment_id == shipment_id,
+                Booking.removed_from_shipment_at.is_(None),
+                Booking.booking_status.notin_(
+                    [BookingStatus.COMPLETED, BookingStatus.CANCELLED]
+                ),
+            )
+            .values(booking_status=BookingStatus.COMPLETED)
+            .execution_options(synchronize_session=False)
+        )
+        result = await self.session.execute(stmt)
+        await self.session.flush()
+        return int(getattr(result, 'rowcount', 0) or 0)
+
+    async def soft_delete_positions_for_shipment(self, shipment_id: int) -> int:
+        """Set deleted_at on live positions of one shipment where NULL.
+
+        Does not touch ``removed_from_shipment_at``, ``actual_return_date`` or
+        equipment. Flush-only.
+        """
+        stmt = (
+            update(Booking)
+            .where(
+                Booking.shipment_id == shipment_id,
+                Booking.removed_from_shipment_at.is_(None),
+                Booking.deleted_at.is_(None),
+            )
+            .values(deleted_at=func.now())
+            .execution_options(synchronize_session=False)
+        )
+        result = await self.session.execute(stmt)
+        await self.session.flush()
+        return int(getattr(result, 'rowcount', 0) or 0)
 
     async def update(self, instance: Booking, commit: bool = True) -> Booking:
         """Update booking instance.

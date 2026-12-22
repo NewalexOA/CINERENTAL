@@ -35,6 +35,8 @@ export interface ShipmentUpdate {
   name?: string;
   description?: string | null;
   notes?: string | null;
+  contact_client_id?: number;
+  status?: ShipmentStatus;
 }
 
 export interface ShipmentBookingSearchParams {
