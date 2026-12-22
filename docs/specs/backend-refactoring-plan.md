@@ -1,6 +1,6 @@
 # План рефакторинга бэкенда CINERENTAL
 
-Статус: **шаг 0 выполнен; шаг 1 (A1) — `451daef1`; шаг 2 (A2) — `90940322`; шаг 3 (A3) — `e07f4c65`; шаг 4 (A4) — `1f491147`; шаг 5 (B2) — `1c8fdd72`; шаг 6 (B1) — `cb1c7253`; шаг 7 (B3) — `1b5c8c96`**.
+Статус: **шаг 0 выполнен; шаг 1 (A1) — `451daef1`; шаг 2 (A2) — `90940322`; шаг 3 (A3) — `e07f4c65`; шаг 4 (A4) — `1f491147`; шаг 5 (B2) — `1c8fdd72`; шаг 6 (B1) — `cb1c7253`; шаг 7 (B3) — `1b5c8c96`; шаг 8 (B4) — `6898806e`**.
 Основание: внешний аудит `CINERENTAL-backend-audit-90d7e97` (архив вне репозитория,
 `/Users/anaskin/Downloads/temp/CINERENTAL-backend-audit-90d7e97.zip`), база аудита
 `90d7e97f894963d1897f3e13cd874d39ebe9069f`.
@@ -208,14 +208,18 @@ DFS с `visited`; SQL recursive CTE не менялись.
 - `backend/main.py:50-65`
 - `backend/models/scan_session.py`
 
-- [ ] Решение владельца: истёкшая сессия скрывается сразу или после очистки.
-- [ ] Если сразу — добавить `expires_at > now` в `get_all_active` и `get_by_user`;
+- [x] Решение владельца: истёкшая сессия скрывается сразу (принято 2026-12-22).
+- [x] Если сразу — добавить `expires_at > now` в `get_all_active` и `get_by_user`;
   время привести к timezone-aware UTC.
-- [ ] `clean_expired` выполнять в одной транзакции; повторный вызов возвращает `0`.
-- [ ] Заменить `IntervalTrigger(days=1)` на `CronTrigger(hour=0)`; создавать
+- [x] `clean_expired` выполнять в одной транзакции; повторный вызов возвращает `0`.
+- [x] Заменить `IntervalTrigger(days=1)` на `CronTrigger(hour=0)`; создавать
   сессию/репозиторий на каждый запуск и закрывать в `finally`.
-- [ ] Решить вопрос нескольких worker-процессов (флаг включения или межпроцессная
-  блокировка).
+- [x] Решить вопрос нескольких worker-процессов (флаг включения или межпроцессная
+  блокировка): `SCHEDULER_ENABLED`, default `False` (решение 2026-12-22).
+
+Отчёт B4: `_bmad-output/specs/backend-refactoring-b4/`. Проброс `SCHEDULER_ENABLED`
+в `docker-compose*.yml`/env-примеры не входил в frozen-границы B4 и остаётся
+эксплуатационной задачей (шаг 9).
 
 ### Шаг 9. Эксплуатация (отдельный пакет)
 
@@ -268,3 +272,4 @@ DFS с `visited`; SQL recursive CTE не менялись.
 | 2026-12-22 | Шаг 5 (B2): BMAD-спека и build, ошибка длины поиска в каталоге, четыре слоя ревью | Коммит `1c8fdd72`; проверка длины `query` вынесена до `try` в `/equipment/paginated` и `/equipment/paginated-with-rental-status`; 15 новых HTTP-кейсов; на исходном коде 2 failed/11 passed (500 вместо 400); `tests/unit`: 248 passed; `tests/integration`: 292 passed, 1 skipped; сбоев нет | `1c8fdd72` |
 | 2026-12-22 | Шаг 6 (B1): BMAD-спека и build, контракт `PATCH /bookings/{id}`, четыре слоя ревью | Коммит `cb1c7253`; `BookingPatch` с `extra='forbid'` без статусов и `project_id`; лишние поля → `400 extra_forbidden`; 19 новых тестов; до фикса 3 failed (500 вместо 400); `tests/unit`: 254 passed; `tests/integration`: 305 passed, 1 skipped; сбоев нет | `cb1c7253` |
 | 2026-12-22 | Шаг 7 (B3): BMAD-спека и build, дерево категорий, четыре слоя ревью | Коммит `1b5c8c96`; `PARENT_ID_UNSET` и проверка всей цепочки предков, `get_all_subcategory_ids` с `visited`; 38 новых тестов; до фикса 11 failed/31 passed; `tests/unit`: 268 passed; `tests/integration`: 329 passed, 1 skipped; сбоев нет | `1b5c8c96` |
+| 2026-12-22 | Шаг 8 (B4): BMAD-спека и build, скан-сессии и планировщик, четыре слоя ревью | Коммит `6898806e`; фильтр `expires_at > now` в списках, `expires_at <= now` и UTC-нормализация в `get_expired`, транзакционный `clean_expired`, `CronTrigger(hour=0)` с `session_factory` и закрытием сессии, `SCHEDULER_ENABLED` default `False`; 62 новых теста; до фикса 18 failed/27 passed; `tests/unit`: 284 passed; `tests/integration`: 338 passed, 1 skipped; сбоев нет | `6898806e` |
