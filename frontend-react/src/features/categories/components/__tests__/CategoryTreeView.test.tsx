@@ -1760,6 +1760,17 @@ describe('CategoryTreeView navigation walks the visible rows', () => {
   });
 });
 
+function SelectedHarness({ selectedId }: { selectedId: number | null }) {
+  return (
+    <CategoryTreeView
+      categories={REPRO_CATEGORIES}
+      selectedId={selectedId}
+      onSelect={vi.fn()}
+      onAddChild={vi.fn()}
+    />
+  );
+}
+
 describe('CategoryTreeView Space release is bound to the focused row', () => {
   beforeEach(() => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify([1]));
@@ -1797,6 +1808,33 @@ describe('CategoryTreeView Space release is bound to the focused row', () => {
     fireEvent.keyUp(nodeButton(4), { key: ' ' });
 
     expect(treeItem(4)).not.toHaveAttribute('aria-expanded');
+    expect(storedExpanded()).toEqual([1]);
+  });
+
+  it('drops the press when a key held before Space is released after it', () => {
+    render(<JournalHarness selectedId={1} />);
+
+    nodeButton(1).focus();
+    // ArrowUp on the first visible row does nothing, so focus stays on row 1
+    fireEvent.keyDown(nodeButton(1), { key: 'ArrowUp' });
+    fireEvent.keyDown(nodeButton(1), { key: ' ' });
+    fireEvent.keyUp(nodeButton(1), { key: 'ArrowUp' });
+    fireEvent.keyUp(nodeButton(1), { key: ' ' });
+
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
+    expect(storedExpanded()).toEqual([1]);
+  });
+
+  it('stops activating once the parent cleared the selection', () => {
+    const { rerender } = render(<SelectedHarness selectedId={1} />);
+
+    nodeButton(1).focus();
+    rerender(<SelectedHarness selectedId={null} />);
+    nodeButton(1).focus();
+    fireEvent.keyDown(nodeButton(1), { key: ' ' });
+    fireEvent.keyUp(nodeButton(1), { key: ' ' });
+
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
     expect(storedExpanded()).toEqual([1]);
   });
 
