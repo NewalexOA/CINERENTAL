@@ -1,6 +1,6 @@
 # План рефакторинга бэкенда CINERENTAL
 
-Статус: **шаг 0 выполнен; шаг 1 (A1) — `451daef1`; шаг 2 (A2) — `90940322`; шаг 3 (A3) — `e07f4c65`; шаг 4 (A4) — `1f491147`; шаг 5 (B2) — `1c8fdd72`; шаг 6 (B1) — `cb1c7253`; шаг 7 (B3) — `1b5c8c96`; шаг 8 (B4) — `6898806e`; шаг 9 — `d6cf2b10`**.
+Статус: **шаг 0 выполнен; шаг 1 (A1) — `451daef1`; шаг 2 (A2) — `90940322`; шаг 3 (A3) — `e07f4c65`; шаг 4 (A4) — `1f491147`; шаг 5 (B2) — `1c8fdd72`; шаг 6 (B1) — `cb1c7253`; шаг 7 (B3) — `1b5c8c96`; шаг 8 (B4) — `6898806e`; шаг 9 — `d6cf2b10`; шаг 10 — `e104097c`**.
 Основание: внешний аудит `CINERENTAL-backend-audit-90d7e97` (архив вне репозитория,
 `/Users/anaskin/Downloads/temp/CINERENTAL-backend-audit-90d7e97.zip`), база аудита
 `90d7e97f894963d1897f3e13cd874d39ebe9069f`.
@@ -241,17 +241,23 @@ DFS с `visited`; SQL recursive CTE не менялись.
 
 ### Шаг 10. Системная граница транзакций и локальная чистка
 
-- [ ] Зафиксировать правило: репозитории не вызывают `commit`/`rollback`, это делает
+- [x] Зафиксировать правило: репозитории не вызывают `commit`/`rollback`, это делает
   граница сценария.
-- [ ] По мере правок переводить затронутые методы на `commit=False`/`flush`; удалять
+- [x] По мере правок переводить затронутые методы на `commit=False`/`flush`; удалять
   дублирующие коммиты в `endpoints/*.py`, `services/project/operations/*.py` и
   репозиториях по одному сценарию за раз.
-- [ ] Не объединять `check_availability`, статус оборудования и rental-status
+- [x] Не объединять `check_availability`, статус оборудования и rental-status
   каталога без матрицы сценариев.
-- [ ] Не унифицировать блокировку клиента и удаление без фиксации статусов брони,
+- [x] Не унифицировать блокировку клиента и удаление без фиксации статусов брони,
   которые их запрещают.
-- [ ] Локальная чистка сложности и дублей — только в изменённых функциях после
+- [x] Локальная чистка сложности и дублей — только в изменённых функциях после
   стабилизации поведения; массовых переименований и нового слоя не вводить.
+
+Отчёт шага 10: `_bmad-output/specs/backend-refactoring-step10/`. Правило и матрица
+исключений: `AGENTS.md`, `docs/architecture/transaction-boundaries.md`; на единую
+транзакцию переведены `POST /bookings/`, `PATCH /bookings/{id}`, `/status`, `/payment`.
+Открытое решение владельца №1 (невозвращённое оборудование) остаётся открытым и в
+шаг 10 не входило.
 
 ## Порядок приёмки
 
@@ -280,3 +286,4 @@ DFS с `visited`; SQL recursive CTE не менялись.
 | 2026-12-22 | Шаг 7 (B3): BMAD-спека и build, дерево категорий, четыре слоя ревью | Коммит `1b5c8c96`; `PARENT_ID_UNSET` и проверка всей цепочки предков, `get_all_subcategory_ids` с `visited`; 38 новых тестов; до фикса 11 failed/31 passed; `tests/unit`: 268 passed; `tests/integration`: 329 passed, 1 skipped; сбоев нет | `1b5c8c96` |
 | 2026-12-22 | Шаг 8 (B4): BMAD-спека и build, скан-сессии и планировщик, четыре слоя ревью | Коммит `6898806e`; фильтр `expires_at > now` в списках, `expires_at <= now` и UTC-нормализация в `get_expired`, транзакционный `clean_expired`, `CronTrigger(hour=0)` с `session_factory` и закрытием сессии, `SCHEDULER_ENABLED` default `False`; 62 новых теста; до фикса 18 failed/27 passed; `tests/unit`: 284 passed; `tests/integration`: 338 passed, 1 skipped; сбоев нет | `6898806e` |
 | 2026-12-22 | Шаг 9: BMAD-спека и build, эксплуатация (fail-fast миграций, `/health/ready`, репетиция, `SCHEDULER_ENABLED`), четыре слоя ревью | Коммит `d6cf2b10`; `set -euo pipefail`, отдельный `/health/ready`, проброс `SCHEDULER_ENABLED` в dev compose и env-примеры; репетиция CAP-4 зелёная; 8 новых тестов; до фикса 6 failed; `tests/unit`: 284 passed; `tests/integration`: 346 passed, 1 skipped; сбоев нет | `d6cf2b10` |
+| 2026-12-22 | Шаг 10: BMAD-спека и build, правило границы транзакций и единая транзакция мутаций броней, четыре слоя ревью | Коммит `e104097c`; `BaseRepository.create(commit=False)`, четыре endpoint броней с одним `commit`/`rollback`; обновлены `AGENTS.md` и `docs/architecture/transaction-boundaries.md`; 22 новых теста; до фикса unit 4 failed / integration 6 failed; `tests/unit`: 293 passed; `tests/integration`: 359 passed, 1 skipped; сбоев нет | `e104097c` |
