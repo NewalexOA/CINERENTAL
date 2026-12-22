@@ -501,21 +501,43 @@ class BookingService:
         Raises:
             NotFoundError: If booking is not found
         """
-        # First check if booking exists
-        booking = await self.get_booking(booking_id)
-        if not booking:
-            raise NotFoundError(f'Booking with ID {booking_id} not found')
+        session = self.repository.session
+        try:
+            # First check if booking exists
+            booking = await self.get_booking(booking_id)
 
-        # Delete the booking directly instead of changing status
-        await self.repository.delete(booking_id)
+            # Lock the equipment row before deleting the booking so the lock
+            # order matches BookingService.change_status and
+            # EquipmentService.change_status.
+            if booking.booking_status in (
+                BookingStatus.ACTIVE,
+                BookingStatus.OVERDUE,
+            ):
+                await session.execute(
+                    select(Equipment.id)
+                    .where(Equipment.id == booking.equipment_id)
+                    .with_for_update()
+                )
 
-        # Release equipment for ACTIVE and OVERDUE bookings alike.
-        if booking.booking_status in (BookingStatus.ACTIVE, BookingStatus.OVERDUE):
-            await self.equipment_service.change_status(
-                booking.equipment_id,
-                EquipmentStatus.AVAILABLE,
-                exclude_booking_id=booking.id,
-            )
+            # Delete the booking directly instead of changing status
+            await self.repository.delete(booking_id, commit=False)
+
+            # Release equipment for ACTIVE and OVERDUE bookings alike.
+            if booking.booking_status in (
+                BookingStatus.ACTIVE,
+                BookingStatus.OVERDUE,
+            ):
+                await self.equipment_service.change_status(
+                    booking.equipment_id,
+                    EquipmentStatus.AVAILABLE,
+                    exclude_booking_id=booking.id,
+                    commit=False,
+                )
+
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            raise
 
     @staticmethod
     def validate_activation(booking: Booking) -> None:

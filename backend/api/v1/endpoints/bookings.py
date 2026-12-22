@@ -514,7 +514,6 @@ async def delete_booking(
             detail=f'Booking with ID {booking_id} not found',
         )
     except Exception as e:
-        await db.rollback()  # Explicit transaction rollback on error
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f'Failed to delete booking: {str(e)}',

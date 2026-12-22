@@ -316,3 +316,252 @@ class TestBookingRepositoryUpdate:
 
         assert commit_spy.await_count == 0
         assert rollback_spy.await_count == 1
+
+
+class TestBaseRepositoryDelete:
+    """CAP-4: BaseRepository.delete transaction control."""
+
+    @pytest.mark.asyncio
+    async def test_commit_false_flushes_and_external_rollback_restores_row(
+        self,
+        db_session: AsyncSession,
+        test_client: Client,
+        test_equipment: Equipment,
+    ) -> None:
+        """commit=False flushes only and can be undone by an external rollback."""
+        booking = await create_booking(db_session, test_client, test_equipment)
+        booking_id = booking.id
+        expected_fields = {
+            'booking_status': booking.booking_status,
+            'equipment_id': booking.equipment_id,
+            'start_date': booking.start_date,
+            'end_date': booking.end_date,
+            'quantity': booking.quantity,
+            'deleted_at': booking.deleted_at,
+        }
+        repository = BookingRepository(db_session)
+        commit_spy = AsyncMock(wraps=db_session.commit)
+        rollback_spy = AsyncMock(wraps=db_session.rollback)
+        flush_spy = AsyncMock(wraps=db_session.flush)
+
+        with (
+            patch.object(db_session, 'commit', commit_spy),
+            patch.object(db_session, 'rollback', rollback_spy),
+            patch.object(db_session, 'flush', flush_spy),
+        ):
+            deleted = await repository.delete(booking_id, commit=False)
+
+            assert deleted is True
+            assert flush_spy.await_count == 1
+            assert commit_spy.await_count == 0
+            assert rollback_spy.await_count == 0
+
+            visible = await repository.get(booking_id, include_deleted=True)
+            assert visible is None
+
+        await db_session.rollback()
+
+        restored = await repository.get(booking_id, include_deleted=True)
+        assert restored is not None
+        for field, expected_value in expected_fields.items():
+            assert getattr(restored, field) == expected_value
+
+    @pytest.mark.asyncio
+    async def test_commit_false_external_commit_persists_delete(
+        self,
+        db_session: AsyncSession,
+        engine: AsyncEngine,
+        test_client: Client,
+        test_equipment: Equipment,
+    ) -> None:
+        """commit=False deletion is persisted by an external commit."""
+        booking = await create_booking(db_session, test_client, test_equipment)
+        booking_id = booking.id
+        repository = BookingRepository(db_session)
+        commit_spy = AsyncMock(wraps=db_session.commit)
+        rollback_spy = AsyncMock(wraps=db_session.rollback)
+        flush_spy = AsyncMock(wraps=db_session.flush)
+
+        with (
+            patch.object(db_session, 'commit', commit_spy),
+            patch.object(db_session, 'rollback', rollback_spy),
+            patch.object(db_session, 'flush', flush_spy),
+        ):
+            deleted = await repository.delete(booking_id, commit=False)
+
+            assert deleted is True
+            assert flush_spy.await_count == 1
+            assert commit_spy.await_count == 0
+            assert rollback_spy.await_count == 0
+            assert await repository.get(booking_id, include_deleted=True) is None
+
+        await db_session.commit()
+
+        session_factory = async_sessionmaker(engine)
+        async with session_factory() as session:
+            stored = await session.get(Booking, booking_id)
+            assert stored is None
+
+    @pytest.mark.asyncio
+    async def test_default_commit_true_commits_delete(
+        self,
+        db_session: AsyncSession,
+        engine: AsyncEngine,
+        test_client: Client,
+        test_equipment: Equipment,
+    ) -> None:
+        """Default commit=True keeps the previous single commit behavior."""
+        booking = await create_booking(db_session, test_client, test_equipment)
+        booking_id = booking.id
+        repository = BookingRepository(db_session)
+        commit_spy = AsyncMock(wraps=db_session.commit)
+        rollback_spy = AsyncMock(wraps=db_session.rollback)
+
+        with (
+            patch.object(db_session, 'commit', commit_spy),
+            patch.object(db_session, 'rollback', rollback_spy),
+        ):
+            deleted = await repository.delete(booking_id)
+
+        assert deleted is True
+        assert commit_spy.await_count == 1
+        assert rollback_spy.await_count == 0
+
+        session_factory = async_sessionmaker(engine)
+        async with session_factory() as session:
+            stored = await session.get(Booking, booking_id)
+            assert stored is None
+
+    @pytest.mark.asyncio
+    async def test_commit_false_propagates_flush_error_without_rollback(
+        self,
+        db_session: AsyncSession,
+        test_client: Client,
+        test_equipment: Equipment,
+    ) -> None:
+        """commit=False leaves flush errors to the caller without rollback."""
+        booking = await create_booking(db_session, test_client, test_equipment)
+        booking_id = booking.id
+        repository = BookingRepository(db_session)
+        commit_spy = AsyncMock(wraps=db_session.commit)
+        rollback_spy = AsyncMock(wraps=db_session.rollback)
+        flush_mock = AsyncMock(side_effect=RuntimeError('flush failed'))
+
+        with (
+            patch.object(db_session, 'commit', commit_spy),
+            patch.object(db_session, 'rollback', rollback_spy),
+            patch.object(db_session, 'flush', flush_mock),
+        ):
+            with pytest.raises(RuntimeError, match='flush failed'):
+                await repository.delete(booking_id, commit=False)
+
+        assert commit_spy.await_count == 0
+        assert rollback_spy.await_count == 0
+        await db_session.rollback()
+
+
+class TestBaseRepositoryUpdate:
+    """CAP-6: BaseRepository.update rollback guard."""
+
+    @pytest.mark.asyncio
+    async def test_commit_false_propagates_refresh_error_without_rollback(
+        self,
+        db_session: AsyncSession,
+        test_client: Client,
+    ) -> None:
+        """commit=False must not roll back the caller's transaction."""
+        project = await create_project(db_session, test_client)
+        repository = ProjectRepository(db_session)
+        commit_spy = AsyncMock(wraps=db_session.commit)
+        rollback_spy = AsyncMock(wraps=db_session.rollback)
+        refresh_mock = AsyncMock(side_effect=RuntimeError('refresh failed'))
+
+        with (
+            patch.object(db_session, 'commit', commit_spy),
+            patch.object(db_session, 'rollback', rollback_spy),
+            patch.object(db_session, 'refresh', refresh_mock),
+        ):
+            with pytest.raises(RuntimeError, match='refresh failed'):
+                await repository.update(project, commit=False)
+
+        assert commit_spy.await_count == 0
+        assert rollback_spy.await_count == 0
+        await db_session.rollback()
+
+    @pytest.mark.asyncio
+    async def test_commit_false_propagates_flush_error_without_rollback(
+        self,
+        db_session: AsyncSession,
+        test_client: Client,
+    ) -> None:
+        """commit=False leaves flush errors to the caller without rollback."""
+        project = await create_project(db_session, test_client)
+        repository = ProjectRepository(db_session)
+        commit_spy = AsyncMock(wraps=db_session.commit)
+        rollback_spy = AsyncMock(wraps=db_session.rollback)
+        flush_mock = AsyncMock(side_effect=RuntimeError('flush failed'))
+
+        with (
+            patch.object(db_session, 'commit', commit_spy),
+            patch.object(db_session, 'rollback', rollback_spy),
+            patch.object(db_session, 'flush', flush_mock),
+        ):
+            with pytest.raises(RuntimeError, match='flush failed'):
+                await repository.update(project, commit=False)
+
+        assert commit_spy.await_count == 0
+        assert rollback_spy.await_count == 0
+        await db_session.rollback()
+
+    @pytest.mark.asyncio
+    async def test_commit_true_rolls_back_on_error(
+        self,
+        db_session: AsyncSession,
+        test_client: Client,
+    ) -> None:
+        """commit=True keeps the previous single rollback on failure."""
+        project = await create_project(db_session, test_client)
+        repository = ProjectRepository(db_session)
+        commit_spy = AsyncMock(wraps=db_session.commit)
+        rollback_spy = AsyncMock(wraps=db_session.rollback)
+        refresh_mock = AsyncMock(side_effect=RuntimeError('refresh failed'))
+
+        with (
+            patch.object(db_session, 'commit', commit_spy),
+            patch.object(db_session, 'rollback', rollback_spy),
+            patch.object(db_session, 'refresh', refresh_mock),
+        ):
+            with pytest.raises(RuntimeError, match='refresh failed'):
+                await repository.update(project)
+
+        assert commit_spy.await_count == 0
+        assert rollback_spy.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_commit_false_success_flushes_without_commit(
+        self,
+        db_session: AsyncSession,
+        test_client: Client,
+    ) -> None:
+        """Successful commit=False flushes and refreshes without commit."""
+        project = await create_project(db_session, test_client)
+        repository = ProjectRepository(db_session)
+        commit_spy = AsyncMock(wraps=db_session.commit)
+        rollback_spy = AsyncMock(wraps=db_session.rollback)
+        flush_spy = AsyncMock(wraps=db_session.flush)
+        refresh_spy = AsyncMock(wraps=db_session.refresh)
+
+        with (
+            patch.object(db_session, 'commit', commit_spy),
+            patch.object(db_session, 'rollback', rollback_spy),
+            patch.object(db_session, 'flush', flush_spy),
+            patch.object(db_session, 'refresh', refresh_spy),
+        ):
+            updated = await repository.update(project, commit=False)
+
+        assert updated is project
+        assert flush_spy.await_count == 1
+        assert refresh_spy.await_count == 1
+        assert commit_spy.await_count == 0
+        assert rollback_spy.await_count == 0
+        await db_session.rollback()
