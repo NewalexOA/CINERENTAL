@@ -43,10 +43,48 @@ class ShipmentResponse(BaseModel):
     )
 
 
+class ShipmentDateConflict(BaseModel):
+    """A position whose dates were kept because the new period conflicts.
+
+    ``reason`` is a stable machine-readable code (currently
+    ``equipment_unavailable``) that clients localize for display.
+    """
+
+    booking_id: int = Field(..., title='Booking ID')
+    equipment_id: int = Field(..., title='Equipment ID')
+    current_start_date: datetime = Field(..., title='Current Start Date')
+    current_end_date: datetime = Field(..., title='Current End Date')
+    requested_start_date: datetime = Field(..., title='Requested Start Date')
+    requested_end_date: datetime = Field(..., title='Requested End Date')
+    reason: str = Field(
+        ...,
+        title='Conflict Reason',
+        description=(
+            'Stable conflict reason code; currently equipment_unavailable '
+            '(equipment cannot be booked for the requested period)'
+        ),
+    )
+
+    model_config = ConfigDict(
+        from_attributes=True,
+        ser_json_bytes='utf8',
+        ser_json_timedelta='iso8601',
+    )
+
+
 class ShipmentWithBookings(ShipmentResponse):
     """Shipment response with its positions."""
 
     bookings: List[BookingInProject] = Field(default_factory=list)
+    date_conflicts: List[ShipmentDateConflict] = Field(
+        default_factory=list,
+        title='Date Conflicts',
+        description=(
+            'Positions kept with their current dates because the requested '
+            'period conflicts with equipment availability; populated by PATCH, '
+            'empty for other responses'
+        ),
+    )
 
     model_config = ConfigDict(
         from_attributes=True,
@@ -93,14 +131,40 @@ class ShipmentCreate(YearRangeMixin):
     )
 
 
-class ShipmentUpdate(BaseModel):
-    """Update shipment request schema (partial update)."""
+class ShipmentUpdate(YearRangeMixin):
+    """Update shipment request schema (partial update).
+
+    ``start_date`` and ``end_date`` must be sent together as a non-null pair
+    with duration from 1 hour to 365 days. Sending only one of them, a null
+    pair or an invalid pair is rejected with 400; omitting both leaves the
+    shipment period unchanged. On a valid pair, matching unreturned,
+    non-removed, non-deleted positions get the new dates unless equipment
+    availability conflicts, in which case they are reported in
+    ``date_conflicts`` of the response.
+    """
 
     name: Optional[str] = Field(None, max_length=255, title='Shipment Name')
     description: Optional[str] = Field(None, max_length=1000, title='Description')
     notes: Optional[str] = Field(None, max_length=1000, title='Notes')
     contact_client_id: Optional[int] = Field(None, title='Contact Client ID')
     status: Optional[ShipmentStatus] = Field(None, title='Shipment Status')
+    start_date: Optional[datetime] = Field(
+        None,
+        title='Shipment Start Date',
+        description=(
+            'New shipment period start; must be sent together with end_date '
+            'as a non-null pair (1 hour to 365 days). Omit both to keep the '
+            'current period.'
+        ),
+    )
+    end_date: Optional[datetime] = Field(
+        None,
+        title='Shipment End Date',
+        description=(
+            'New shipment period end; must be sent together with start_date '
+            'as a non-null pair and be later than start_date.'
+        ),
+    )
 
     @field_validator('name', mode='before')
     @classmethod

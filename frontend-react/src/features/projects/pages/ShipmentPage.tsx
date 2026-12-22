@@ -28,6 +28,8 @@ import {
   SelectValue,
 } from '../../../components/ui/select';
 import { Textarea } from '../../../components/ui/textarea';
+import { DateTimeRangePicker } from '../../../components/ui/date-range-picker';
+import { format, isSameMinute, isValid, parseISO } from 'date-fns';
 import {
   Table,
   TableBody,
@@ -43,11 +45,53 @@ import { projectsService } from '../../../services/projects';
 import { shipmentsService } from '../../../services/shipments';
 import { ClientStatus } from '../../../types/client';
 import { ShipmentStatus } from '../../../types/project';
-import { ShipmentUpdate } from '../../../types/shipment';
+import { ShipmentDateConflict, ShipmentUpdate } from '../../../types/shipment';
 import { comparePrintOrder } from '../utils/bookingOrder';
 import { formatPeriod } from '../utils/addEquipmentSummary';
+import { DATE_TIME_FORMAT } from '../../../lib/date-formats';
 import { getPositionStatus } from '../utils/positionStatus';
 import { getShipmentStatusPresentation } from '../utils/statusPresentation';
+
+function sameShipmentPeriod(
+  startA: string | null,
+  endA: string | null,
+  startB: string | null,
+  endB: string | null,
+): boolean {
+  if (!startA || !endA || !startB || !endB) {
+    return startA === startB && endA === endB;
+  }
+  try {
+    return (
+      isSameMinute(parseISO(startA), parseISO(startB)) &&
+      isSameMinute(parseISO(endA), parseISO(endB))
+    );
+  } catch {
+    return false;
+  }
+}
+
+const CONFLICT_REASON_LABELS: Record<string, string> = {
+  equipment_unavailable: 'Оборудование недоступно на выбранный период',
+};
+
+function formatConflictReason(reason: string): string {
+  return CONFLICT_REASON_LABELS[reason] ?? reason;
+}
+
+function formatConflictDateTime(value: string): string {
+  try {
+    const parsed = parseISO(value);
+    if (!isValid(parsed)) return value;
+    return format(parsed, DATE_TIME_FORMAT);
+  } catch {
+    return value;
+  }
+}
+
+function formatConflictPeriod(start: string, end: string): string {
+  return `${formatConflictDateTime(start)} – ${formatConflictDateTime(end)}`;
+}
 
 export default function ShipmentPage() {
   const { id, shipmentId } = useParams<{ id: string; shipmentId: string }>();
@@ -64,12 +108,16 @@ export default function ShipmentPage() {
   const [isEditOpen, setIsEditOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [editFormDirty, setEditFormDirty] = useState(false);
+  const [dateConflicts, setDateConflicts] = useState<ShipmentDateConflict[]>([]);
+  const [isConflictsOpen, setIsConflictsOpen] = useState(false);
   const [editForm, setEditForm] = useState({
     name: '',
     description: '',
     notes: '',
     contact_client_id: '',
     status: ShipmentStatus.DRAFT,
+    start_date: null as string | null,
+    end_date: null as string | null,
   });
 
   const {
@@ -142,6 +190,8 @@ export default function ShipmentPage() {
         ? String(shipment.contact_client_id)
         : '',
       status: shipment.status,
+      start_date: shipment.start_date,
+      end_date: shipment.end_date,
     });
     if (!isEditOpen) setEditFormDirty(false);
   }, [shipment, isEditOpen, editFormDirty]);
@@ -149,6 +199,14 @@ export default function ShipmentPage() {
   const sortedBookings = useMemo(
     () => [...(shipment?.bookings ?? [])].sort(comparePrintOrder),
     [shipment?.bookings],
+  );
+
+  const editPeriodDate = useMemo(
+    () => ({
+      from: editForm.start_date ? parseISO(editForm.start_date) : undefined,
+      to: editForm.end_date ? parseISO(editForm.end_date) : undefined,
+    }),
+    [editForm.start_date, editForm.end_date],
   );
 
   const updateMutation = useMutation({
@@ -166,29 +224,45 @@ export default function ShipmentPage() {
         ['shipment', projectId, numericShipmentId],
         updated,
       );
-      await queryClient.invalidateQueries({
-        queryKey: ['shipment', projectId, numericShipmentId],
-      });
-      await queryClient.invalidateQueries({
-        queryKey: ['shipment-bookings', projectId, numericShipmentId],
-      });
-      await queryClient.invalidateQueries({
-        queryKey: ['shipments', projectId],
-      });
-      await queryClient.invalidateQueries({ queryKey: ['project', projectId] });
-      await queryClient.invalidateQueries({ queryKey: ['projects'] });
-      await queryClient.invalidateQueries({ queryKey: ['bookings'] });
-      await queryClient.invalidateQueries({ queryKey: ['client-projects'] });
-      for (const equipmentId of equipmentIds) {
-        await queryClient.invalidateQueries({
-          queryKey: ['equipment-bookings', equipmentId],
-        });
-        await queryClient.invalidateQueries({
-          queryKey: ['equipment', equipmentId],
-        });
+      const conflicts = updated.date_conflicts ?? [];
+      if (conflicts.length > 0) {
+        setDateConflicts(conflicts);
+        setIsConflictsOpen(true);
+        toast.warning('Период обновлён, но часть позиций сохранена с прежними датами');
+      } else {
+        setDateConflicts([]);
+        toast.success('Отгрузка обновлена', { duration: 2000 });
       }
-      toast.success('Отгрузка обновлена', { duration: 2000 });
       setIsEditOpen(false);
+
+      const invalidations = [
+        queryClient.invalidateQueries({
+          queryKey: ['shipment', projectId, numericShipmentId],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: ['shipment-bookings', projectId, numericShipmentId],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: ['shipments', projectId],
+        }),
+        queryClient.invalidateQueries({ queryKey: ['project', projectId] }),
+        queryClient.invalidateQueries({ queryKey: ['projects'] }),
+        queryClient.invalidateQueries({ queryKey: ['bookings'] }),
+        queryClient.invalidateQueries({ queryKey: ['client-projects'] }),
+      ];
+      for (const equipmentId of equipmentIds) {
+        invalidations.push(
+          queryClient.invalidateQueries({
+            queryKey: ['equipment-bookings', equipmentId],
+          }),
+        );
+        invalidations.push(
+          queryClient.invalidateQueries({
+            queryKey: ['equipment', equipmentId],
+          }),
+        );
+      }
+      await Promise.all(invalidations);
     },
     onError: (err) => {
       toast.error(err instanceof Error ? err.message : 'Ошибка обновления отгрузки');
@@ -224,6 +298,24 @@ export default function ShipmentPage() {
     }
     if (editForm.status !== shipment.status) {
       payload.status = editForm.status;
+    }
+    const periodChanged = !sameShipmentPeriod(
+      editForm.start_date,
+      editForm.end_date,
+      shipment.start_date,
+      shipment.end_date,
+    );
+    if (periodChanged) {
+      if (!editForm.start_date || !editForm.end_date) {
+        toast.error('Укажите обе даты периода отгрузки');
+        return;
+      }
+      if (parseISO(editForm.end_date) <= parseISO(editForm.start_date)) {
+        toast.error('Дата окончания должна быть позже даты начала');
+        return;
+      }
+      payload.start_date = editForm.start_date;
+      payload.end_date = editForm.end_date;
     }
 
     if (Object.keys(payload).length === 0) {
@@ -284,6 +376,8 @@ export default function ShipmentPage() {
                       ? String(shipment.contact_client_id)
                       : '',
                     status: shipment.status,
+                    start_date: shipment.start_date,
+                    end_date: shipment.end_date,
                   });
                   setEditFormDirty(false);
                   setIsEditOpen(true);
@@ -529,6 +623,22 @@ export default function ShipmentPage() {
               </Select>
             </div>
             <div className="space-y-2">
+              <Label htmlFor="edit-shipment-period">Период отгрузки</Label>
+              <DateTimeRangePicker
+                id="edit-shipment-period"
+                date={editPeriodDate}
+                setDate={(range) => {
+                  setEditForm({
+                    ...editForm,
+                    start_date: range?.from ? range.from.toISOString() : null,
+                    end_date: range?.to ? range.to.toISOString() : null,
+                  });
+                  setEditFormDirty(true);
+                }}
+                disabled={isSubmitting}
+              />
+            </div>
+            <div className="space-y-2">
               <Label htmlFor="edit-shipment-description">Описание</Label>
               <Textarea
                 id="edit-shipment-description"
@@ -567,6 +677,58 @@ export default function ShipmentPage() {
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={isConflictsOpen} onOpenChange={setIsConflictsOpen}>
+        <DialogContent className="sm:max-w-[560px]" data-testid="date-conflicts-dialog">
+          <DialogHeader>
+            <DialogTitle>Конфликты дат</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-2 text-xs">
+            <p className="text-muted-foreground">
+              Период отгрузки обновлён. Следующие позиции сохранены с прежними
+              датами, потому что оборудование недоступно на запрошенный период:
+            </p>
+            <ul className="space-y-2">
+              {dateConflicts.map((conflict) => {
+                const booking = shipment.bookings.find(
+                  (item) => item.id === conflict.booking_id,
+                );
+                return (
+                  <li
+                    key={conflict.booking_id}
+                    data-testid={`date-conflict-${conflict.booking_id}`}
+                    className="rounded-md border p-2"
+                  >
+                    <div className="font-medium">
+                      {booking?.equipment_name || `Оборудование #${conflict.equipment_id}`}
+                    </div>
+                    <div>
+                      Текущий период:{' '}
+                      {formatConflictPeriod(
+                        conflict.current_start_date,
+                        conflict.current_end_date,
+                      )}
+                    </div>
+                    <div>
+                      Запрошенный период:{' '}
+                      {formatConflictPeriod(
+                        conflict.requested_start_date,
+                        conflict.requested_end_date,
+                      )}
+                    </div>
+                    <div className="text-muted-foreground">
+                      {formatConflictReason(conflict.reason)}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+          <DialogFooter>
+            <Button onClick={() => setIsConflictsOpen(false)}>Понятно</Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

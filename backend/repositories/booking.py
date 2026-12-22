@@ -65,6 +65,7 @@ class BookingRepository(BaseRepository[Booking]):
         query = select(Booking.id).where(
             Booking.equipment_id == equipment_id,
             Booking.booking_status.in_(conflicting_statuses),
+            Booking.removed_from_shipment_at.is_(None),
             Booking.start_date <= end_date,
             Booking.end_date >= start_date,
         )
@@ -823,6 +824,40 @@ class BookingRepository(BaseRepository[Booking]):
             stmt = stmt.where(Booking.start_date <= end_date)
 
         return stmt
+
+    async def get_positions_for_shipment_for_update(
+        self, shipment_id: int
+    ) -> List[Booking]:
+        """Lock and return all positions of one shipment ordered by ID.
+
+        Locks follow AD-7 (bookings by ascending ID). Callers decide which
+        positions are live, returned or removed after acquiring the locks.
+        """
+        query = (
+            select(Booking)
+            .where(Booking.shipment_id == shipment_id)
+            .order_by(Booking.id.asc())
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        result = await self.session.execute(query)
+        return list(result.scalars().all())
+
+    async def update_period_for_booking(
+        self,
+        booking_id: int,
+        start_date: datetime,
+        end_date: datetime,
+    ) -> None:
+        """Update booking period dates without committing."""
+        stmt = (
+            update(Booking)
+            .where(Booking.id == booking_id)
+            .values(start_date=start_date, end_date=end_date)
+            .execution_options(synchronize_session='fetch')
+        )
+        await self.session.execute(stmt)
+        await self.session.flush()
 
     async def update_contact_for_shipment(
         self, shipment_id: int, contact_client_id: int

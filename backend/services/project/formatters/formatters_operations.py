@@ -284,6 +284,10 @@ class FormattersOperations:
 
         log.debug('Found client for project: {}', client_name)
 
+        summary_start, summary_end = await self.repository.get_summary_period(
+            project_id
+        )
+
         # Convert to dictionary with basic project data
         project_dict = {
             'id': project.id,
@@ -295,6 +299,10 @@ class FormattersOperations:
                 project.start_date.isoformat() if project.start_date else None
             ),
             'end_date': (project.end_date.isoformat() if project.end_date else None),
+            'summary_start_date': (
+                summary_start.isoformat() if summary_start else None
+            ),
+            'summary_end_date': summary_end.isoformat() if summary_end else None,
             'status': project.status.value if project.status else None,
             'payment_status': (
                 project.payment_status.value if project.payment_status else 'UNPAID'

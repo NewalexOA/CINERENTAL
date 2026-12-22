@@ -38,6 +38,26 @@ import { DateTimeRangePicker } from '../../../components/ui/date-range-picker';
 /** The unsaved notes of one project, kept in the query cache while the page lives. */
 const noteDraftKey = (projectId: number) => ['project-note-draft', projectId] as const;
 
+function PeriodValue({ start, end }: { start: string; end: string }) {
+  return (
+    <>
+      <time dateTime={start} className="flex items-baseline gap-x-1">
+        <b className="font-semibold text-foreground">
+          {format(parseISO(start), DATE_FORMAT)}
+        </b>
+        <span>{format(parseISO(start), TIME_FORMAT)}</span>
+      </time>
+      <span aria-hidden="true">–</span>
+      <time dateTime={end} className="flex items-baseline gap-x-1">
+        <b className="font-semibold text-foreground">
+          {format(parseISO(end), DATE_FORMAT)}
+        </b>
+        <span>{format(parseISO(end), TIME_FORMAT)}</span>
+      </time>
+    </>
+  );
+}
+
 export default function ProjectDetailsPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -181,6 +201,9 @@ export default function ProjectDetailsPage() {
   if (isLoading) return <div className="p-8 text-center text-muted-foreground">Загрузка проекта...</div>;
   if (error || !project) return <div className="p-8 text-center text-destructive">Ошибка загрузки проекта</div>;
 
+  const hasSummary = Boolean(project.summary_start_date && project.summary_end_date);
+  const hasPlan = Boolean(project.start_date && project.end_date);
+
   return (
     <div className="h-full flex flex-col space-y-4 overflow-hidden">
       {/* Header */}
@@ -236,28 +259,32 @@ export default function ProjectDetailsPage() {
               ) : 'Нет клиента'}
             </span>
           </span>
-          <span className="flex items-baseline gap-x-1 whitespace-nowrap">
-            Период:
-            {project.start_date && project.end_date ? (
-              <>
-                <time dateTime={project.start_date} className="flex items-baseline gap-x-1">
-                  <b className="font-semibold text-foreground">
-                    {format(parseISO(project.start_date), DATE_FORMAT)}
-                  </b>
-                  <span>{format(parseISO(project.start_date), TIME_FORMAT)}</span>
-                </time>
-                <span aria-hidden="true">–</span>
-                <time dateTime={project.end_date} className="flex items-baseline gap-x-1">
-                  <b className="font-semibold text-foreground">
-                    {format(parseISO(project.end_date), DATE_FORMAT)}
-                  </b>
-                  <span>{format(parseISO(project.end_date), TIME_FORMAT)}</span>
-                </time>
-              </>
-            ) : (
-              <span>—</span>
-            )}
-          </span>
+          {hasSummary && (
+            <span
+              data-testid="project-summary-period"
+              className="flex items-baseline gap-x-1 whitespace-nowrap"
+            >
+              Сводный период:
+              <PeriodValue
+                start={project.summary_start_date!}
+                end={project.summary_end_date!}
+              />
+            </span>
+          )}
+          {hasPlan && (
+            <span
+              data-testid="project-plan-period"
+              className="flex items-baseline gap-x-1 whitespace-nowrap"
+            >
+              Плановый период:
+              <PeriodValue start={project.start_date!} end={project.end_date!} />
+            </span>
+          )}
+          {!hasSummary && !hasPlan && (
+            <span className="flex items-baseline gap-x-1 whitespace-nowrap">
+              Период: <span>—</span>
+            </span>
+          )}
           {project.payment_status && (
             <PaymentStatusChanger
               projectId={projectId}

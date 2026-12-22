@@ -16,6 +16,7 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { format, parseISO } from 'date-fns';
 import { DATE_FORMAT } from '@/lib/date-formats';
+import { resolveProjectPeriod } from '@/features/projects/utils/projectPeriod';
 
 function formatProjectPeriod(
   start: string | null | undefined,
@@ -107,7 +108,9 @@ export default function ClientDetailsPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {projects?.items.map((project) => (
+                  {projects?.items.map((project) => {
+                    const period = resolveProjectPeriod(project);
+                    return (
                     <TableRow
                       key={project.id}
                       className="cursor-pointer hover:bg-muted/50"
@@ -115,13 +118,14 @@ export default function ClientDetailsPage() {
                     >
                       <TableCell className="font-medium">{project.name}</TableCell>
                       <TableCell>
-                        {formatProjectPeriod(project.start_date, project.end_date)}
+                        {formatProjectPeriod(period.start, period.end)}
                       </TableCell>
                       <TableCell>
                         <Badge variant="outline">{project.status}</Badge>
                       </TableCell>
                     </TableRow>
-                  ))}
+                    );
+                  })}
                   {(!projects?.items || projects.items.length === 0) && (
                     <TableRow>
                       <TableCell colSpan={3} className="text-center text-muted-foreground py-4">Нет проектов</TableCell>

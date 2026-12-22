@@ -3,6 +3,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from 'sonner';
+import { format } from 'date-fns';
+import { DATE_TIME_FORMAT } from '../../../../lib/date-formats';
 import ShipmentPage from '../ShipmentPage';
 import { clientsService } from '../../../../services/clients';
 import { projectsService } from '../../../../services/projects';
@@ -495,6 +497,134 @@ describe('ShipmentPage', () => {
     expect(queryClient.getQueryState(['equipment-bookings', 999])?.isInvalidated).toBe(
       false,
     );
+  });
+
+  it('sends the shipment period as a pair only when it changes', async () => {
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    fireEvent.click(screen.getByTestId('edit-shipment-open'));
+    const dialog = await screen.findByRole('dialog');
+    const periodInput = within(dialog).getByPlaceholderText('Выберите период');
+    fireEvent.change(periodInput, {
+      target: { value: '20.05.2026 10:00 - 22.05.2026 12:00' },
+    });
+    fireEvent.blur(periodInput);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
+
+    await waitFor(() => expect(shipmentsService.update).toHaveBeenCalledTimes(1));
+    expect(shipmentsService.update).toHaveBeenCalledWith(10, 101, {
+      start_date: new Date(2026, 4, 20, 10, 0).toISOString(),
+      end_date: new Date(2026, 4, 22, 12, 0).toISOString(),
+    });
+    expect(await screen.findByText(/20\.05\.2026.*22\.05\.2026/)).toBeInTheDocument();
+  });
+
+  it('shows date conflicts returned by the PATCH response with time and localized reason', async () => {
+    vi.mocked(shipmentsService.update).mockResolvedValueOnce({
+      ...currentShipment,
+      date_conflicts: [
+        {
+          booking_id: 1,
+          equipment_id: 100,
+          current_start_date: '2026-05-10T09:00:00Z',
+          current_end_date: '2026-05-17T12:00:00Z',
+          requested_start_date: '2026-05-20T10:00:00Z',
+          requested_end_date: '2026-05-22T12:00:00Z',
+          reason: 'equipment_unavailable',
+        },
+      ],
+    });
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    fireEvent.click(screen.getByTestId('edit-shipment-open'));
+    const dialog = await screen.findByRole('dialog');
+    const periodInput = within(dialog).getByPlaceholderText('Выберите период');
+    fireEvent.change(periodInput, {
+      target: { value: '20.05.2026 10:00 - 22.05.2026 12:00' },
+    });
+    fireEvent.blur(periodInput);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
+
+    const conflictsDialog = await screen.findByTestId('date-conflicts-dialog');
+    expect(within(conflictsDialog).getByText('Камера Sony')).toBeInTheDocument();
+    const expectedCurrent = `${format(new Date('2026-05-10T09:00:00Z'), DATE_TIME_FORMAT)} – ${format(new Date('2026-05-17T12:00:00Z'), DATE_TIME_FORMAT)}`;
+    const expectedRequested = `${format(new Date('2026-05-20T10:00:00Z'), DATE_TIME_FORMAT)} – ${format(new Date('2026-05-22T12:00:00Z'), DATE_TIME_FORMAT)}`;
+    expect(
+      within(conflictsDialog).getByText(`Текущий период: ${expectedCurrent}`),
+    ).toBeInTheDocument();
+    expect(
+      within(conflictsDialog).getByText(
+        `Запрошенный период: ${expectedRequested}`,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(conflictsDialog).getByText(
+        'Оборудование недоступно на выбранный период',
+      ),
+    ).toBeInTheDocument();
+    expect(within(conflictsDialog).queryByText('equipment_unavailable')).not.toBeInTheDocument();
+  });
+
+  it('omits the period when only other fields change', async () => {
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    fireEvent.click(screen.getByTestId('edit-shipment-open'));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('Заметки'), {
+      target: { value: 'Только заметки' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
+
+    await waitFor(() => expect(shipmentsService.update).toHaveBeenCalledTimes(1));
+    expect(shipmentsService.update).toHaveBeenCalledWith(10, 101, {
+      notes: 'Только заметки',
+    });
+  });
+
+  it('rejects a cleared period before calling the API', async () => {
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    fireEvent.click(screen.getByTestId('edit-shipment-open'));
+    const dialog = await screen.findByRole('dialog');
+    const periodInput = within(dialog).getByPlaceholderText('Выберите период');
+    fireEvent.change(periodInput, { target: { value: '' } });
+    fireEvent.blur(periodInput);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
+
+    expect(shipmentsService.update).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith('Укажите обе даты периода отгрузки');
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('rejects a period whose end is not after its start', async () => {
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    fireEvent.click(screen.getByTestId('edit-shipment-open'));
+    const dialog = await screen.findByRole('dialog');
+    const periodInput = within(dialog).getByPlaceholderText('Выберите период');
+    fireEvent.change(periodInput, {
+      target: { value: '20.05.2026 10:00 - 20.05.2026 10:00' },
+    });
+    fireEvent.blur(periodInput);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
+
+    expect(shipmentsService.update).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(
+      'Дата окончания должна быть позже даты начала',
+    );
+  });
+
+  it('keeps user-entered period text when another field re-renders the dialog', async () => {
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    fireEvent.click(screen.getByTestId('edit-shipment-open'));
+    const dialog = await screen.findByRole('dialog');
+    const periodInput = within(dialog).getByPlaceholderText('Выберите период');
+    fireEvent.change(periodInput, { target: { value: '21.05.2026 10:00' } });
+    fireEvent.change(within(dialog).getByLabelText('Название отгрузки'), {
+      target: { value: 'Новое имя' },
+    });
+    expect(periodInput).toHaveValue('21.05.2026 10:00');
   });
 
   it('preserves unsaved edit form values when the shipment refetches', async () => {

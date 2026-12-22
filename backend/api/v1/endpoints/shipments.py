@@ -182,16 +182,31 @@ async def update_shipment(
     payload: ShipmentUpdate,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> ShipmentWithBookings:
-    """Update shipment fields, contact and status."""
+    """Update shipment fields, period, contact and status.
+
+    Returns ``date_conflicts`` for positions kept at their current dates
+    because equipment is unavailable for the requested period.
+    """
     service = ShipmentService(db)
     try:
         update_data = payload.model_dump(exclude_unset=True)
         kwargs = {}
-        for field in ('name', 'description', 'notes', 'status', 'contact_client_id'):
+        for field in (
+            'name',
+            'description',
+            'notes',
+            'status',
+            'contact_client_id',
+            'start_date',
+            'end_date',
+        ):
             if field in update_data:
                 kwargs[field] = update_data[field]
-        await service.update_shipment(project_id, shipment_id, **kwargs)
+        _, date_conflicts = await service.update_shipment(
+            project_id, shipment_id, **kwargs
+        )
         detail = await service.get_shipment_detail(project_id, shipment_id)
+        detail['date_conflicts'] = date_conflicts
         return ShipmentWithBookings.model_validate(detail)
     except BusinessError as e:
         raise _domain_error(e)

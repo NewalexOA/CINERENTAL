@@ -34,6 +34,8 @@ interface DateTimeRangePickerProps {
   setDate: (date: DateRange | undefined) => void
   className?: string
   placeholder?: string
+  /** Optional id for associating an external label with the text input. */
+  id?: string
   /** Disables every control and keeps the popover closed (e.g. during a submit). */
   disabled?: boolean
 }
@@ -43,6 +45,7 @@ export function DateTimeRangePicker({
   setDate,
   className,
   placeholder = "Выберите период",
+  id,
   disabled = false
 }: DateTimeRangePickerProps) {
   const [open, setOpen] = React.useState(false)
@@ -62,16 +65,21 @@ export function DateTimeRangePicker({
   const startTime = localDate?.from ? format(localDate.from, "HH:mm") : "00:00"
   const endTime = localDate?.to ? format(localDate.to, "HH:mm") : "23:59"
 
-  // Sync display text with external date
+  // Sync display text with external date. Depend on timestamps rather than
+  // Date instances so a parent re-render with an equivalent new object does
+  // not overwrite text the user is currently typing.
+  const externalFromTime = date?.from?.getTime()
+  const externalToTime = date?.to?.getTime()
   React.useEffect(() => {
-    if (date?.from) {
-      const fromStr = formatDisplay(date.from)
-      const toStr = date.to ? formatDisplay(date.to) : ""
+    if (externalFromTime !== undefined) {
+      const fromStr = formatDisplay(new Date(externalFromTime))
+      const toStr =
+        externalToTime !== undefined ? formatDisplay(new Date(externalToTime)) : ""
       setInputValue(toStr ? `${fromStr} - ${toStr}` : fromStr)
     } else {
       setInputValue("")
     }
-  }, [date?.from, date?.to])
+  }, [externalFromTime, externalToTime])
 
   // Sync local date with external date when popover opens
   React.useEffect(() => {
@@ -197,6 +205,7 @@ export function DateTimeRangePicker({
   return (
     <div className={cn("flex items-center gap-1", className)}>
       <Input
+        id={id}
         value={inputValue}
         disabled={disabled}
         onChange={(e) => { setInputValue(e.target.value); setInputError(false) }}

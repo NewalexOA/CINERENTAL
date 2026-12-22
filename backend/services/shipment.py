@@ -5,25 +5,42 @@ with positions, detail, updates and shipment-scoped position queries.
 """
 
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.core.timezone_utils import ensure_timezone_aware, normalize_project_period
-from backend.exceptions import BusinessError, DateError, NotFoundError, ValidationError
+from backend.core.timezone_utils import (
+    ensure_timezone_aware,
+    normalize_project_period,
+    same_minute_utc,
+)
+from backend.exceptions import (
+    BusinessError,
+    DateError,
+    DurationError,
+    NotFoundError,
+    ValidationError,
+)
 from backend.models import Client, Project, Shipment, ShipmentStatus
 from backend.repositories import (
     BookingRepository,
     ClientRepository,
+    EquipmentRepository,
     ProjectRepository,
     ShipmentRepository,
 )
-from backend.services.booking import BookingService
+from backend.services.booking import (
+    MAX_BOOKING_DURATION,
+    MIN_BOOKING_DURATION,
+    BookingService,
+)
 from backend.services.project.formatters import FormattersOperations
 from backend.services.project.operations.booking_operations import BookingOperations
 from backend.services.project.operations.crud_operations import UNSET
 from backend.services.project.operations.query_operations import QueryOperations
+
+CONFLICT_REASON_EQUIPMENT_UNAVAILABLE = 'equipment_unavailable'
 
 
 class ShipmentService:
@@ -40,6 +57,7 @@ class ShipmentService:
         self.project_repository = ProjectRepository(db_session)
         self.client_repository = ClientRepository(db_session)
         self.booking_repository = BookingRepository(db_session)
+        self.equipment_repository = EquipmentRepository(db_session)
         self.booking_service = BookingService(db_session)
         self.formatters_operations = FormattersOperations(db_session)
         self.query_operations = QueryOperations(db_session)
@@ -350,17 +368,84 @@ class ShipmentService:
         notes: Any = UNSET,
         contact_client_id: Any = UNSET,
         status: Any = UNSET,
-    ) -> Shipment:
-        """Update shipment fields, contact, and status in one transaction.
+        start_date: Any = UNSET,
+        end_date: Any = UNSET,
+    ) -> Tuple[Shipment, List[Dict[str, Any]]]:
+        """Update shipment fields, period, contact, and status in one transaction.
 
-        The project row is locked first, then the shipment row. Contact change
-        updates the shipment and every live position of this shipment via a
-        set-based UPDATE (including returned and completed positions with
-        ``deleted_at`` set). A status change to COMPLETED/CANCELLED applies the
-        booking cascade only to positions of this shipment; repeating the same
-        status is a no-op. One commit or rollback ends the operation.
+        The project row is locked first, then the shipment row and its
+        positions (AD-7). Contact change updates the shipment and every live
+        position of this shipment via a set-based UPDATE (including returned
+        and completed positions with ``deleted_at`` set). A status change to
+        COMPLETED/CANCELLED applies the booking cascade only to positions of
+        this shipment; repeating the same status is a no-op.
+
+        ``start_date``/``end_date`` are accepted only as a non-null pair. The
+        new period is applied to unreturned, non-removed, non-deleted
+        positions whose both dates matched the previous shipment period at
+        minute precision UTC. Positions whose equipment is unavailable for the
+        new period keep their dates and are returned as date conflicts with a
+        stable ``equipment_unavailable`` reason code. The shipment period
+        itself is always updated. One commit or rollback ends the operation.
         """
         log = logger.bind(project_id=project_id, shipment_id=shipment_id)
+        date_conflicts: List[Dict[str, Any]] = []
+        requested_period: Optional[Tuple[datetime, datetime]] = None
+        if start_date is not UNSET or end_date is not UNSET:
+            if (
+                start_date is UNSET
+                or end_date is UNSET
+                or start_date is None
+                or end_date is None
+                or not isinstance(start_date, datetime)
+                or not isinstance(end_date, datetime)
+            ):
+                raise DateError(
+                    'Shipment start_date and end_date must be provided together',
+                    details={
+                        'start_date': (
+                            start_date.isoformat()
+                            if isinstance(start_date, datetime)
+                            else start_date
+                        ),
+                        'end_date': (
+                            end_date.isoformat()
+                            if isinstance(end_date, datetime)
+                            else end_date
+                        ),
+                    },
+                )
+            new_start, new_end = normalize_project_period(
+                ensure_timezone_aware(start_date),
+                ensure_timezone_aware(end_date),
+            )
+            new_start = ensure_timezone_aware(new_start)
+            new_end = ensure_timezone_aware(new_end)
+            if new_start >= new_end:
+                raise DateError(
+                    'Shipment end date must be after start date',
+                    start_date=new_start,
+                    end_date=new_end,
+                )
+            duration = new_end - new_start
+            if duration < MIN_BOOKING_DURATION:
+                min_hours = MIN_BOOKING_DURATION.total_seconds() / 3600
+                raise DurationError(
+                    'Shipment period duration must be at least '
+                    f'{min_hours:.0f} hour(s)',
+                    details={
+                        'min_hours': min_hours,
+                        'actual_hours': duration.total_seconds() / 3600,
+                    },
+                )
+            if duration > MAX_BOOKING_DURATION:
+                raise DurationError(
+                    'Shipment period duration cannot exceed '
+                    f'{MAX_BOOKING_DURATION.days} days',
+                    max_days=MAX_BOOKING_DURATION.days,
+                    actual_days=duration.days,
+                )
+            requested_period = (new_start, new_end)
         try:
             project = await self.project_repository.get_by_id_for_update(project_id)
             if project is None or project.deleted_at is not None:
@@ -376,6 +461,58 @@ class ShipmentService:
                     f'Shipment with ID {shipment_id} not found',
                     details={'project_id': project_id, 'shipment_id': shipment_id},
                 )
+
+            if requested_period is not None:
+                previous_start = shipment.start_date
+                previous_end = shipment.end_date
+                new_start, new_end = requested_period
+                positions = (
+                    await self.booking_repository.get_positions_for_shipment_for_update(
+                        shipment.id
+                    )
+                )
+                for booking in positions:
+                    if booking.deleted_at is not None:
+                        continue
+                    if booking.removed_from_shipment_at is not None:
+                        continue
+                    if booking.actual_return_date is not None:
+                        continue
+                    if not (
+                        same_minute_utc(booking.start_date, previous_start)
+                        and same_minute_utc(booking.end_date, previous_end)
+                    ):
+                        continue
+                    available = await self.equipment_repository.check_availability(
+                        booking.equipment_id,
+                        new_start,
+                        new_end,
+                        exclude_booking_id=booking.id,
+                        include_overdue=True,
+                    )
+                    if not available:
+                        date_conflicts.append(
+                            {
+                                'booking_id': booking.id,
+                                'equipment_id': booking.equipment_id,
+                                'current_start_date': booking.start_date,
+                                'current_end_date': booking.end_date,
+                                'requested_start_date': new_start,
+                                'requested_end_date': new_end,
+                                'reason': CONFLICT_REASON_EQUIPMENT_UNAVAILABLE,
+                            }
+                        )
+                        continue
+                    await self.booking_repository.update_period_for_booking(
+                        booking.id, new_start, new_end
+                    )
+                shipment.start_date = new_start
+                shipment.end_date = new_end
+                if date_conflicts:
+                    log.warning(
+                        'Shipment period updated with {} date conflict(s)',
+                        len(date_conflicts),
+                    )
 
             if name is not UNSET:
                 if name is None:
@@ -469,7 +606,7 @@ class ShipmentService:
             log.info(
                 'Shipment updated (ID: {}, project ID: {})', shipment_id, project_id
             )
-            return refreshed or shipment
+            return refreshed or shipment, date_conflicts
         except BusinessError:
             await self.db_session.rollback()
             raise

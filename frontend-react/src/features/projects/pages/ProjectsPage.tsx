@@ -63,6 +63,7 @@ import { useDebounce } from '../../../hooks/useDebounce';
 import { useUrlState } from '../../../hooks/useUrlState';
 import { useLocalStorage } from '../../../hooks/useLocalStorage';
 import { ProjectStatusBadge } from '../components/ProjectStatusBadge';
+import { resolveProjectPeriod } from '../utils/projectPeriod';
 import {
   getProjectPaymentStatusPresentation,
   projectPaymentStatusPresentation,
@@ -127,6 +128,7 @@ interface ProjectCardProps {
 }
 
 function ProjectCard({ project, onNavigate }: ProjectCardProps) {
+  const period = resolveProjectPeriod(project);
   return (
     <Card
       className="cursor-pointer hover:shadow-md transition-shadow h-full"
@@ -152,9 +154,7 @@ function ProjectCard({ project, onNavigate }: ProjectCardProps) {
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1 text-[0.625rem] text-muted-foreground">
             <Calendar className="h-3 w-3" />
-            <span>
-              {formatProjectPeriod(project.start_date, project.end_date)}
-            </span>
+            <span>{formatProjectPeriod(period.start, period.end)}</span>
           </div>
           {project.payment_status && <PaymentStatusDot status={project.payment_status} />}
         </div>
@@ -297,7 +297,11 @@ export default function ProjectsPage() {
     return statusOrder.reduce((acc, statusKey) => {
       acc[statusKey] = data.items
         .filter((p) => p.status === statusKey)
-        .sort((a, b) => periodSortValue(a.start_date) - periodSortValue(b.start_date));
+        .sort((a, b) => {
+          const aPeriod = resolveProjectPeriod(a);
+          const bPeriod = resolveProjectPeriod(b);
+          return periodSortValue(aPeriod.start) - periodSortValue(bPeriod.start);
+        });
       return acc;
     }, {} as Record<ProjectStatus, Project[]>);
   }, [data?.items]);
@@ -477,7 +481,9 @@ export default function ProjectsPage() {
                 <TableRow>
                   <TableCell colSpan={5} className="h-24 text-center">Загрузка...</TableCell>
                 </TableRow>
-              ) : data?.items.map((item) => (
+              ) : data?.items.map((item) => {
+                const period = resolveProjectPeriod(item);
+                return (
                 <TableRow
                   key={item.id}
                   className="h-8 cursor-pointer hover:bg-muted/50"
@@ -492,7 +498,7 @@ export default function ProjectsPage() {
                   </TableCell>
                   <TableCell className="py-1">
                     <div className="text-[0.625rem] whitespace-nowrap">
-                      {formatProjectPeriod(item.start_date, item.end_date)}
+                      {formatProjectPeriod(period.start, period.end)}
                     </div>
                   </TableCell>
                   <TableCell className="py-1">
@@ -515,7 +521,8 @@ export default function ProjectsPage() {
                     </div>
                   </TableCell>
                 </TableRow>
-              ))}
+                );
+              })}
               {!isLoading && data?.items.length === 0 && (
                 <TableRow>
                   <TableCell colSpan={5} className="h-24 text-center">

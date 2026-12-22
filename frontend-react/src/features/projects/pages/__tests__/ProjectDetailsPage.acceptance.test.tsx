@@ -165,6 +165,67 @@ describe('ProjectDetailsPage — shipments card', () => {
     expect(screen.getByText('Отгрузок пока нет')).toBeInTheDocument();
   });
 
+  it('labels the summary and planned periods in the header', async () => {
+    const first = renderPage(
+      makeProject({
+        summary_start_date: '2026-05-12T09:00:00Z',
+        summary_end_date: '2026-05-15T12:00:00Z',
+      }),
+    );
+    const summaryBlock = await screen.findByTestId('project-summary-period');
+    expect(summaryBlock).toHaveTextContent('Сводный период:');
+    expect(summaryBlock).toHaveTextContent('12.05.2026');
+    expect(summaryBlock).toHaveTextContent('15.05.2026');
+    const planBlock = screen.getByTestId('project-plan-period');
+    expect(planBlock).toHaveTextContent('Плановый период:');
+    expect(planBlock).toHaveTextContent('10.05.2026');
+    expect(planBlock).toHaveTextContent('17.05.2026');
+    first.unmount();
+
+    renderPage(
+      makeProject({
+        summary_start_date: null,
+        summary_end_date: null,
+      }),
+    );
+    const fallbackBlock = await screen.findByTestId('project-plan-period');
+    expect(fallbackBlock).toHaveTextContent('Плановый период:');
+    expect(fallbackBlock).toHaveTextContent('10.05.2026');
+    expect(fallbackBlock).toHaveTextContent('17.05.2026');
+    expect(screen.queryByTestId('project-summary-period')).not.toBeInTheDocument();
+  });
+
+  it('keeps the summary header when only planned dates are edited', async () => {
+    const original = makeProject({
+      summary_start_date: '2026-05-12T09:00:00Z',
+      summary_end_date: '2026-05-15T12:00:00Z',
+    });
+    renderPage(original);
+    await screen.findByTestId('project-summary-period');
+    fireEvent.click(screen.getByLabelText('Редактировать проект'));
+    const dialog = await screen.findByRole('dialog');
+    const periodInput = within(dialog).getByPlaceholderText('Выберите период');
+    fireEvent.change(periodInput, {
+      target: { value: '01.06.2026 09:00 - 05.06.2026 12:00' },
+    });
+    fireEvent.blur(periodInput);
+    vi.mocked(projectsService.getById).mockResolvedValue({
+      ...original,
+      start_date: new Date(2026, 5, 1, 9, 0).toISOString(),
+      end_date: new Date(2026, 5, 5, 12, 0).toISOString(),
+    } as never);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
+
+    await waitFor(() => expect(projectsService.update).toHaveBeenCalledTimes(1));
+    const summaryBlock = screen.getByTestId('project-summary-period');
+    expect(summaryBlock).toHaveTextContent('Сводный период:');
+    expect(summaryBlock).toHaveTextContent('12.05.2026');
+    expect(summaryBlock).toHaveTextContent('15.05.2026');
+    await waitFor(() => {
+      expect(screen.getByTestId('project-plan-period')).toHaveTextContent('01.06.2026');
+    });
+  });
+
   it('keeps unsaved notes after navigating to a shipment and back', async () => {
     renderPage(makeProject());
     const notes = await screen.findByPlaceholderText('Добавьте заметки к проекту...');

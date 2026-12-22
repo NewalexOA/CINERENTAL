@@ -17,8 +17,19 @@ export interface Shipment {
   updated_at?: string;
 }
 
+export interface ShipmentDateConflict {
+  booking_id: number;
+  equipment_id: number;
+  current_start_date: string;
+  current_end_date: string;
+  requested_start_date: string;
+  requested_end_date: string;
+  reason: string;
+}
+
 export interface ShipmentWithBookings extends Shipment {
   bookings: ShipmentBooking[];
+  date_conflicts?: ShipmentDateConflict[];
 }
 
 export interface ShipmentCreate {
@@ -37,6 +48,8 @@ export interface ShipmentUpdate {
   notes?: string | null;
   contact_client_id?: number;
   status?: ShipmentStatus;
+  start_date?: string;
+  end_date?: string;
 }
 
 export interface ShipmentBookingSearchParams {

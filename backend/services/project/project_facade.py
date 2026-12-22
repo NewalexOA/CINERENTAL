@@ -122,6 +122,12 @@ class ProjectService:
             query=query,
         )
 
+    async def get_project_summary(
+        self, project_id: int
+    ) -> Tuple[Optional[datetime], Optional[datetime]]:
+        """Return ``(summary_start_date, summary_end_date)`` for a project."""
+        return await self.repository.get_summary_period(project_id)
+
     async def get_projects_list_query(
         self,
         client_id: Optional[int] = None,

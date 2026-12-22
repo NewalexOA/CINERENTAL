@@ -277,6 +277,7 @@ class EquipmentRepository(BaseRepository[Equipment]):
                 Booking.equipment_id == equipment_id,
                 Booking.booking_status.in_(booking_statuses),
                 Booking.deleted_at.is_(None),
+                Booking.removed_from_shipment_at.is_(None),
                 or_(
                     # Existing booking overlaps with requested period
                     and_(
