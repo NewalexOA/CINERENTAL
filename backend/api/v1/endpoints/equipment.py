@@ -235,17 +235,17 @@ async def get_equipment_list_paginated(
     db: AsyncSession = Depends(get_db),
 ) -> Page[EquipmentResponse]:
     """Get paginated list of equipment with optional filtering and search."""
+    if query and len(query) > 255:
+        raise HTTPException(
+            status_code=http_status.HTTP_400_BAD_REQUEST,
+            detail='Search query is too long. Maximum length is 255 characters.',
+        )
+
     try:
         if available_from and available_to and available_from >= available_to:
             raise HTTPException(
                 status_code=http_status.HTTP_400_BAD_REQUEST,
                 detail='Start date must be before end date',
-            )
-
-        if query and len(query) > 255:
-            raise HTTPException(
-                status_code=http_status.HTTP_400_BAD_REQUEST,
-                detail='Search query is too long. Maximum length is 255 characters.',
             )
 
         if available_from and available_from.tzinfo is None:
@@ -293,13 +293,13 @@ async def get_equipment_list_paginated_with_rental_status(
     db: AsyncSession = Depends(get_db),
 ) -> Page[EquipmentResponse]:
     """Get paginated list of equipment with rental status information."""
-    try:
-        if query and len(query) > 255:
-            raise HTTPException(
-                status_code=http_status.HTTP_400_BAD_REQUEST,
-                detail='Search query is too long. Maximum length is 255 characters.',
-            )
+    if query and len(query) > 255:
+        raise HTTPException(
+            status_code=http_status.HTTP_400_BAD_REQUEST,
+            detail='Search query is too long. Maximum length is 255 characters.',
+        )
 
+    try:
         filters = {
             'status': status,
             'category_id': category_id,
