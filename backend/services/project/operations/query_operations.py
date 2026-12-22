@@ -63,12 +63,14 @@ class QueryOperations:
         Args:
             limit: Maximum number of projects to return
             offset: Number of projects to skip
-            client_id: Filter by client ID
+            client_id: Filter by project main client ID or a non-deleted
+                shipment contact client ID
             status: Filter by project status
             payment_status: Filter by payment status
             start_date: Filter by start date
             end_date: Filter by end date
-            query: Search by project name (case-insensitive)
+            query: Search by project name or non-deleted shipment name
+                (case-insensitive, wildcard characters are literal)
 
         Returns:
             Tuple of list of projects and total count
@@ -125,13 +127,15 @@ class QueryOperations:
         """Get projects list query for pagination.
 
         Args:
-            client_id: Filter by client ID
+            client_id: Filter by project main client ID or a non-deleted
+                shipment contact client ID
             status: Filter by project status
             payment_status: Filter by payment status
             start_date: Filter by start date
             end_date: Filter by end date
             include_deleted: Whether to include deleted projects
-            query: Search by project name (case-insensitive)
+            query: Search by project name or non-deleted shipment name
+                (case-insensitive, wildcard characters are literal)
 
         Returns:
             SQLAlchemy query object

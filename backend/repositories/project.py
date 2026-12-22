@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from typing import Any, List, Optional, Tuple, Union, cast
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 from sqlalchemy.sql import Select
@@ -64,6 +64,49 @@ def _project_summary_end_subquery() -> Any:
         )
         .correlate(Project)
         .scalar_subquery()
+    )
+
+
+def _project_matches_client(client_id: int) -> Any:
+    """Match a project by its main client or a non-deleted shipment contact.
+
+    Uses ``EXISTS`` so a project appears once regardless of how many shipments
+    match the client.
+    """
+    return or_(
+        Project.client_id == client_id,
+        exists(
+            select(Shipment.id).where(
+                Shipment.project_id == Project.id,
+                Shipment.deleted_at.is_(None),
+                Shipment.contact_client_id == client_id,
+            )
+        ).correlate(Project),
+    )
+
+
+def _escape_like(value: str) -> str:
+    """Escape LIKE wildcard characters in a user search term."""
+    return value.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+
+
+def _project_matches_search(search_term: str) -> Any:
+    """Match a project by its name or a non-deleted shipment name.
+
+    Uses ``EXISTS`` so a project appears once regardless of how many shipments
+    match the search term. Wildcard characters in the term are escaped, so the
+    search is a literal case-insensitive substring match.
+    """
+    pattern = f'%{_escape_like(search_term)}%'
+    return or_(
+        Project.name.ilike(pattern, escape='\\'),
+        exists(
+            select(Shipment.id).where(
+                Shipment.project_id == Project.id,
+                Shipment.deleted_at.is_(None),
+                Shipment.name.ilike(pattern, escape='\\'),
+            )
+        ).correlate(Project),
     )
 
 
@@ -173,12 +216,14 @@ class ProjectRepository(BaseRepository[Project]):
         Args:
             limit: Maximum number of projects to return
             offset: Number of projects to skip
-            client_id: Filter by client ID
+            client_id: Filter by project main client ID or a non-deleted
+                shipment contact client ID
             status: Filter by project status
             payment_status: Filter by payment status
             start_date: Filter by start date
             end_date: Filter by end date
-            query: Search by project name (case-insensitive)
+            query: Search by project name or non-deleted shipment name
+                (case-insensitive, wildcard characters are literal)
 
         Returns:
             Tuple of list of projects and total count
@@ -188,8 +233,9 @@ class ProjectRepository(BaseRepository[Project]):
 
         # Apply filters
         if client_id is not None:
-            query_obj = query_obj.where(Project.client_id == client_id)
-            count_query = count_query.where(Project.client_id == client_id)
+            client_filter = _project_matches_client(client_id)
+            query_obj = query_obj.where(client_filter)
+            count_query = count_query.where(client_filter)
 
         if status is not None:
             query_obj = query_obj.where(Project.status == status)
@@ -214,7 +260,7 @@ class ProjectRepository(BaseRepository[Project]):
 
         # Add search filter
         if query is not None and query.strip():
-            search_filter = Project.name.ilike(f'%{query.strip()}%')
+            search_filter = _project_matches_search(query.strip())
             query_obj = query_obj.where(search_filter)
             count_query = count_query.where(search_filter)
 
@@ -284,13 +330,15 @@ class ProjectRepository(BaseRepository[Project]):
         """Get a paginatable query for projects with optional filtering.
 
         Args:
-            client_id: Filter by client ID
+            client_id: Filter by project main client ID or a non-deleted
+                shipment contact client ID
             status: Filter by project status
             payment_status: Filter by payment status
             start_date: Filter by start date
             end_date: Filter by end date
             include_deleted: Whether to include deleted projects
-            query: Search by project name (case-insensitive)
+            query: Search by project name or non-deleted shipment name
+                (case-insensitive, wildcard characters are literal)
 
         Returns:
             SQLAlchemy Select query object
@@ -310,7 +358,7 @@ class ProjectRepository(BaseRepository[Project]):
             query_obj = query_obj.where(Project.deleted_at.is_(None))
 
         if client_id is not None:
-            query_obj = query_obj.where(Project.client_id == client_id)
+            query_obj = query_obj.where(_project_matches_client(client_id))
 
         if status is not None:
             query_obj = query_obj.where(Project.status == status)
@@ -329,8 +377,7 @@ class ProjectRepository(BaseRepository[Project]):
 
         # Add search filter
         if query is not None and query.strip():
-            search_filter = Project.name.ilike(f'%{query.strip()}%')
-            query_obj = query_obj.where(search_filter)
+            query_obj = query_obj.where(_project_matches_search(query.strip()))
 
         query_obj = query_obj.order_by(Project.created_at.desc())
 

@@ -1,17 +1,19 @@
 """Integration tests for Projects API endpoints."""
 
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.models.booking import Booking, BookingStatus
+from backend.models.booking import Booking, BookingStatus, PaymentStatus
 from backend.models.client import Client
 from backend.models.equipment import Equipment, EquipmentStatus
-from backend.models.project import Project
-from backend.repositories import BookingRepository
+from backend.models.project import Project, ProjectPaymentStatus, ProjectStatus
+from backend.models.shipment import Shipment, ShipmentStatus
+from backend.repositories import BookingRepository, ProjectRepository
 
 
 class TestProjectsAPIGet:
@@ -51,9 +53,13 @@ class TestProjectsAPIGet:
 
     @pytest.mark.asyncio
     async def test_get_projects_list_with_client_filter(
-        self, async_client: AsyncClient, test_project: Project, test_client: Client
+        self,
+        async_client: AsyncClient,
+        db_session: AsyncSession,
+        test_project: Project,
+        test_client: Client,
     ) -> None:
-        """Test getting projects list filtered by client_id."""
+        """Filter by main client or by a non-deleted shipment contact."""
         # Act
         url = f'/api/v1/projects/?client_id={test_client.id}'
         response = await async_client.get(url)
@@ -62,10 +68,22 @@ class TestProjectsAPIGet:
         assert response.status_code == 200
         data = response.json()
         assert isinstance(data, list)
+        ids = [item['id'] for item in data]
+        assert len(ids) == len(set(ids))
+        assert test_project.id in ids
 
-        # All projects should belong to the specified client
+        # Each returned project matches by its main client or a live contact.
         for item in data:
-            assert item['client_id'] == test_client.id
+            if item['client_id'] == test_client.id:
+                continue
+            shipment_result = await db_session.execute(
+                select(Shipment.id).where(
+                    Shipment.project_id == item['id'],
+                    Shipment.contact_client_id == test_client.id,
+                    Shipment.deleted_at.is_(None),
+                )
+            )
+            assert shipment_result.scalar_one_or_none() is not None
 
     @pytest.mark.asyncio
     async def test_get_projects_list_with_status_filter(
@@ -964,3 +982,887 @@ class TestProjectBookingReturnDate:
         payload = response.json()
         assert payload['status'] == 'COMPLETED'
         assert payload['client_id'] == client_id
+
+
+class TestProjectsSearchAndClientFilter:
+    """Search across shipments and client filter (story 5)."""
+
+    @staticmethod
+    async def _make_client(db_session: AsyncSession, name: str) -> Client:
+        client = Client(
+            name=name,
+            phone='+7 900 000-00-00',
+            company=f'{name} Company',
+            email=f'{uuid4().hex[:8]}@example.com',
+        )
+        db_session.add(client)
+        await db_session.commit()
+        await db_session.refresh(client)
+        return client
+
+    @staticmethod
+    async def _make_project(
+        db_session: AsyncSession,
+        client_id: int,
+        name: str,
+        *,
+        status: ProjectStatus = ProjectStatus.ACTIVE,
+        payment_status: ProjectPaymentStatus = ProjectPaymentStatus.UNPAID,
+        start_date: datetime | None = None,
+        end_date: datetime | None = None,
+        created_at: datetime | None = None,
+    ) -> Project:
+        project = Project(
+            name=name,
+            client_id=client_id,
+            status=status,
+            payment_status=payment_status,
+            start_date=start_date,
+            end_date=end_date,
+        )
+        if created_at is not None:
+            project.created_at = created_at
+        db_session.add(project)
+        await db_session.commit()
+        await db_session.refresh(project)
+        return project
+
+    @staticmethod
+    async def _make_shipment(
+        db_session: AsyncSession,
+        project_id: int,
+        *,
+        contact_client_id: int,
+        number: int = 1,
+        name: str = 'Отгрузка №1',
+        status: ShipmentStatus = ShipmentStatus.ACTIVE,
+        deleted_at: datetime | None = None,
+    ) -> Shipment:
+        base = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=1)
+        shipment = Shipment(
+            project_id=project_id,
+            number=number,
+            name=name,
+            contact_client_id=contact_client_id,
+            start_date=base,
+            end_date=base + timedelta(days=3),
+            status=status,
+            deleted_at=deleted_at,
+        )
+        db_session.add(shipment)
+        await db_session.commit()
+        await db_session.refresh(shipment)
+        return shipment
+
+    @pytest.mark.asyncio
+    async def test_search_matches_project_or_live_shipment_name_once(
+        self, async_client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """Search finds project by own name or any live shipment, without duplicates."""
+        owner = await self._make_client(db_session, 'Search owner')
+
+        project_with_shipments = await self._make_project(
+            db_session, owner.id, 'Проект с отгрузками'
+        )
+        await self._make_shipment(
+            db_session,
+            project_with_shipments.id,
+            contact_client_id=owner.id,
+            number=1,
+            name='Камера alpha',
+        )
+        await self._make_shipment(
+            db_session,
+            project_with_shipments.id,
+            contact_client_id=owner.id,
+            number=2,
+            name='КАМЕРА beta',
+        )
+
+        project_named = await self._make_project(db_session, owner.id, 'Камера')
+        await self._make_shipment(
+            db_session,
+            project_named.id,
+            contact_client_id=owner.id,
+            name='Другая отгрузка',
+        )
+
+        project_unrelated = await self._make_project(db_session, owner.id, 'Свет')
+        await self._make_shipment(
+            db_session,
+            project_unrelated.id,
+            contact_client_id=owner.id,
+            name='Осветитель',
+        )
+
+        expected_ids = {project_with_shipments.id, project_named.id}
+
+        list_response = await async_client.get(
+            '/api/v1/projects/', params={'query': 'камера'}
+        )
+        assert list_response.status_code == 200, list_response.text
+        list_ids = [item['id'] for item in list_response.json()]
+        assert len(list_ids) == len(set(list_ids))
+        assert set(list_ids) == expected_ids
+
+        paginated_response = await async_client.get(
+            '/api/v1/projects/paginated', params={'query': 'камера'}
+        )
+        assert paginated_response.status_code == 200, paginated_response.text
+        payload = paginated_response.json()
+        assert payload['total'] == 2
+        paginated_ids = [item['id'] for item in payload['items']]
+        assert len(paginated_ids) == len(set(paginated_ids))
+        assert set(paginated_ids) == expected_ids
+
+    @pytest.mark.asyncio
+    async def test_search_ignores_deleted_shipment(
+        self, async_client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """A deleted shipment name does not match; live shipments still do."""
+        owner = await self._make_client(db_session, 'Deleted shipment owner')
+        deleted_at = datetime.now(timezone.utc)
+
+        project_with_live = await self._make_project(
+            db_session, owner.id, 'Обычный проект'
+        )
+        await self._make_shipment(
+            db_session,
+            project_with_live.id,
+            contact_client_id=owner.id,
+            number=1,
+            name='Удалённая камера',
+            deleted_at=deleted_at,
+        )
+        await self._make_shipment(
+            db_session,
+            project_with_live.id,
+            contact_client_id=owner.id,
+            number=2,
+            name='Камера живая',
+        )
+
+        project_only_deleted = await self._make_project(
+            db_session, owner.id, 'Только удалённая'
+        )
+        await self._make_shipment(
+            db_session,
+            project_only_deleted.id,
+            contact_client_id=owner.id,
+            number=1,
+            name='Камера удалённая',
+            deleted_at=deleted_at,
+        )
+
+        list_response = await async_client.get(
+            '/api/v1/projects/', params={'query': 'камера'}
+        )
+        assert list_response.status_code == 200, list_response.text
+        assert [item['id'] for item in list_response.json()] == [project_with_live.id]
+
+        paginated_response = await async_client.get(
+            '/api/v1/projects/paginated', params={'query': 'камера'}
+        )
+        assert paginated_response.status_code == 200, paginated_response.text
+        payload = paginated_response.json()
+        assert payload['total'] == 1
+        assert [item['id'] for item in payload['items']] == [project_with_live.id]
+
+    @pytest.mark.asyncio
+    async def test_client_filter_matches_main_client_or_live_shipment_contact_once(
+        self, async_client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """Client filter returns projects with main client or live contact once."""
+        main_client = await self._make_client(db_session, 'Main client')
+        contact_client = await self._make_client(db_session, 'Contact client')
+        other_client = await self._make_client(db_session, 'Other client')
+        deleted_at = datetime.now(timezone.utc)
+
+        project_main_with_two_contacts = await self._make_project(
+            db_session,
+            main_client.id,
+            'Основной с двумя контактами',
+            created_at=datetime(2026, 6, 3, 10, 0, tzinfo=timezone.utc),
+        )
+        await self._make_shipment(
+            db_session,
+            project_main_with_two_contacts.id,
+            contact_client_id=contact_client.id,
+            number=1,
+            name='Первая',
+        )
+        await self._make_shipment(
+            db_session,
+            project_main_with_two_contacts.id,
+            contact_client_id=contact_client.id,
+            number=2,
+            name='Вторая',
+        )
+
+        project_contact_is_main = await self._make_project(
+            db_session,
+            contact_client.id,
+            'Основной — контакт',
+            created_at=datetime(2026, 6, 2, 10, 0, tzinfo=timezone.utc),
+        )
+        await self._make_shipment(
+            db_session,
+            project_contact_is_main.id,
+            contact_client_id=other_client.id,
+            name='Отгрузка',
+        )
+
+        project_other_with_contact = await self._make_project(
+            db_session,
+            other_client.id,
+            'Чужой проект с контактом',
+            created_at=datetime(2026, 6, 1, 10, 0, tzinfo=timezone.utc),
+        )
+        await self._make_shipment(
+            db_session,
+            project_other_with_contact.id,
+            contact_client_id=contact_client.id,
+            name='Отгрузка',
+        )
+
+        project_deleted_contact = await self._make_project(
+            db_session, other_client.id, 'Удалённый контакт'
+        )
+        await self._make_shipment(
+            db_session,
+            project_deleted_contact.id,
+            contact_client_id=contact_client.id,
+            name='Удалённая отгрузка',
+            deleted_at=deleted_at,
+        )
+
+        expected_ids = {
+            project_main_with_two_contacts.id,
+            project_contact_is_main.id,
+            project_other_with_contact.id,
+        }
+
+        list_response = await async_client.get(
+            '/api/v1/projects/', params={'client_id': contact_client.id}
+        )
+        assert list_response.status_code == 200, list_response.text
+        list_ids = [item['id'] for item in list_response.json()]
+        assert len(list_ids) == len(set(list_ids))
+        assert set(list_ids) == expected_ids
+
+        first_page = await async_client.get(
+            '/api/v1/projects/paginated',
+            params={'client_id': contact_client.id, 'page': 1, 'size': 2},
+        )
+        assert first_page.status_code == 200, first_page.text
+        first_payload = first_page.json()
+        assert first_payload['total'] == 3
+        assert len(first_payload['items']) == 2
+        first_page_ids = {item['id'] for item in first_payload['items']}
+
+        second_page = await async_client.get(
+            '/api/v1/projects/paginated',
+            params={'client_id': contact_client.id, 'page': 2, 'size': 2},
+        )
+        assert second_page.status_code == 200, second_page.text
+        second_payload = second_page.json()
+        assert second_payload['total'] == 3
+        assert len(second_payload['items']) == 1
+        second_page_ids = {item['id'] for item in second_payload['items']}
+        assert first_page_ids.isdisjoint(second_page_ids)
+        assert first_page_ids | second_page_ids == expected_ids
+
+        all_response = await async_client.get(
+            '/api/v1/projects/paginated',
+            params={'client_id': contact_client.id, 'size': 100},
+        )
+        assert all_response.status_code == 200, all_response.text
+        all_payload = all_response.json()
+        paginated_ids = [item['id'] for item in all_payload['items']]
+        assert all_payload['total'] == 3
+        assert len(paginated_ids) == len(set(paginated_ids))
+        assert set(paginated_ids) == expected_ids
+
+        main_response = await async_client.get(
+            '/api/v1/projects/paginated',
+            params={'client_id': main_client.id},
+        )
+        assert main_response.status_code == 200, main_response.text
+        main_payload = main_response.json()
+        assert main_payload['total'] == 1
+        assert [item['id'] for item in main_payload['items']] == [
+            project_main_with_two_contacts.id
+        ]
+
+    @pytest.mark.asyncio
+    async def test_project_status_filters_only_project_status(
+        self, async_client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """Shipment status never affects the project status filter."""
+        owner = await self._make_client(db_session, 'Status owner')
+
+        active_with_completed = await self._make_project(
+            db_session, owner.id, 'Активный с завершённой', status=ProjectStatus.ACTIVE
+        )
+        await self._make_shipment(
+            db_session,
+            active_with_completed.id,
+            contact_client_id=owner.id,
+            name='Завершённая отгрузка',
+            status=ShipmentStatus.COMPLETED,
+        )
+
+        active_with_cancelled = await self._make_project(
+            db_session, owner.id, 'Активный с отменённой', status=ProjectStatus.ACTIVE
+        )
+        await self._make_shipment(
+            db_session,
+            active_with_cancelled.id,
+            contact_client_id=owner.id,
+            name='Отменённая отгрузка',
+            status=ShipmentStatus.CANCELLED,
+        )
+
+        completed_project = await self._make_project(
+            db_session,
+            owner.id,
+            'Завершённый проект',
+            status=ProjectStatus.COMPLETED,
+        )
+        await self._make_shipment(
+            db_session,
+            completed_project.id,
+            contact_client_id=owner.id,
+            name='Активная отгрузка',
+            status=ShipmentStatus.ACTIVE,
+        )
+
+        cancelled_project = await self._make_project(
+            db_session,
+            owner.id,
+            'Отменённый проект',
+            status=ProjectStatus.CANCELLED,
+        )
+        await self._make_shipment(
+            db_session,
+            cancelled_project.id,
+            contact_client_id=owner.id,
+            name='Завершённая отгрузка отменённого проекта',
+            status=ShipmentStatus.COMPLETED,
+        )
+
+        draft_project = await self._make_project(
+            db_session,
+            owner.id,
+            'Черновик проекта',
+            status=ProjectStatus.DRAFT,
+        )
+        await self._make_shipment(
+            db_session,
+            draft_project.id,
+            contact_client_id=owner.id,
+            name='Отменённая отгрузка черновика',
+            status=ShipmentStatus.CANCELLED,
+        )
+
+        expected_by_status = {
+            ProjectStatus.ACTIVE: {
+                active_with_completed.id,
+                active_with_cancelled.id,
+            },
+            ProjectStatus.COMPLETED: {completed_project.id},
+            ProjectStatus.CANCELLED: {cancelled_project.id},
+            ProjectStatus.DRAFT: {draft_project.id},
+        }
+
+        for url in ('/api/v1/projects/', '/api/v1/projects/paginated'):
+            for project_status, expected_ids in expected_by_status.items():
+                response = await async_client.get(
+                    url, params={'project_status': project_status.value}
+                )
+                assert response.status_code == 200, response.text
+                payload = response.json()
+                items = payload['items'] if isinstance(payload, dict) else payload
+                ids = [item['id'] for item in items]
+                assert len(ids) == len(set(ids))
+                assert set(ids) == expected_ids
+                if isinstance(payload, dict):
+                    assert payload['total'] == len(expected_ids)
+
+    @pytest.mark.asyncio
+    async def test_date_filter_keeps_planned_dates_and_summary_display(
+        self,
+        async_client: AsyncClient,
+        db_session: AsyncSession,
+        test_equipment: Equipment,
+    ) -> None:
+        """Dated filter uses planned dates; response keeps planned and summary dates."""
+        owner = await self._make_client(db_session, 'Date owner')
+        plan_start = datetime(2026, 6, 1, 9, 0, tzinfo=timezone.utc)
+        plan_end = datetime(2026, 6, 10, 18, 0, tzinfo=timezone.utc)
+        summary_start = datetime(2026, 6, 3, 10, 0, tzinfo=timezone.utc)
+        summary_end = datetime(2026, 6, 8, 15, 0, tzinfo=timezone.utc)
+
+        planned_project = await self._make_project(
+            db_session,
+            owner.id,
+            'Плановый проект',
+            start_date=plan_start,
+            end_date=plan_end,
+        )
+        planned_shipment = await self._make_shipment(
+            db_session,
+            planned_project.id,
+            contact_client_id=owner.id,
+            name='Отгрузка с бронью',
+        )
+
+        unplanned_project = await self._make_project(
+            db_session, owner.id, 'Без плановых дат'
+        )
+        unplanned_shipment = await self._make_shipment(
+            db_session,
+            unplanned_project.id,
+            contact_client_id=owner.id,
+            name='Отгрузка без плана',
+        )
+
+        for project, shipment in (
+            (planned_project, planned_shipment),
+            (unplanned_project, unplanned_shipment),
+        ):
+            booking = Booking(
+                equipment_id=test_equipment.id,
+                client_id=owner.id,
+                contact_client_id=owner.id,
+                project_id=project.id,
+                shipment_id=shipment.id,
+                start_date=summary_start,
+                end_date=summary_end,
+                booking_status=BookingStatus.CONFIRMED,
+                payment_status=PaymentStatus.PENDING,
+                total_amount=100.0,
+                deposit_amount=0.0,
+            )
+            db_session.add(booking)
+        await db_session.commit()
+
+        filter_params = {
+            'start_date': datetime(2026, 6, 5, tzinfo=timezone.utc).isoformat(),
+            'end_date': datetime(2026, 6, 15, tzinfo=timezone.utc).isoformat(),
+        }
+
+        list_response = await async_client.get(
+            '/api/v1/projects/', params=filter_params
+        )
+        assert list_response.status_code == 200, list_response.text
+        list_items = list_response.json()
+        assert [item['id'] for item in list_items] == [planned_project.id]
+
+        paginated_response = await async_client.get(
+            '/api/v1/projects/paginated', params=filter_params
+        )
+        assert paginated_response.status_code == 200, paginated_response.text
+        payload = paginated_response.json()
+        assert payload['total'] == 1
+        item = payload['items'][0]
+        assert item['id'] == planned_project.id
+        assert datetime.fromisoformat(item['start_date']) == plan_start
+        assert datetime.fromisoformat(item['end_date']) == plan_end
+        assert datetime.fromisoformat(item['summary_start_date']) == summary_start
+        assert datetime.fromisoformat(item['summary_end_date']) == summary_end
+
+    @pytest.mark.asyncio
+    async def test_search_treats_like_metacharacters_literally(
+        self, async_client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """Percent, underscore and backslash in the term are literal characters."""
+        owner = await self._make_client(db_session, 'Escape owner')
+
+        percent_name = await self._make_project(db_session, owner.id, 'Скидка 100%')
+        percent_shipment = await self._make_project(db_session, owner.id, 'Обычный')
+        await self._make_shipment(
+            db_session,
+            percent_shipment.id,
+            contact_client_id=owner.id,
+            name='Цена 50%',
+        )
+        await self._make_project(db_session, owner.id, 'Скидка 1000')
+
+        underscore_project = await self._make_project(db_session, owner.id, 'foo_bar')
+        await self._make_project(db_session, owner.id, 'fooxbar')
+
+        backslash_project = await self._make_project(db_session, owner.id, 'path\\name')
+        await self._make_project(db_session, owner.id, 'pathname')
+
+        cases = (
+            ('%', {percent_name.id, percent_shipment.id}),
+            ('_', {underscore_project.id}),
+            ('\\', {backslash_project.id}),
+        )
+        for term, expected_ids in cases:
+            paginated_response = await async_client.get(
+                '/api/v1/projects/paginated', params={'query': term}
+            )
+            assert paginated_response.status_code == 200, paginated_response.text
+            payload = paginated_response.json()
+            ids = [item['id'] for item in payload['items']]
+            assert payload['total'] == len(expected_ids)
+            assert len(ids) == len(set(ids))
+            assert set(ids) == expected_ids
+
+        list_response = await async_client.get(
+            '/api/v1/projects/', params={'query': '%'}
+        )
+        assert list_response.status_code == 200, list_response.text
+        list_ids = {item['id'] for item in list_response.json()}
+        assert list_ids == {percent_name.id, percent_shipment.id}
+
+    @pytest.mark.asyncio
+    async def test_repository_filters_count_with_query_and_client(
+        self, db_session: AsyncSession
+    ) -> None:
+        """Repository list filters return unique projects and accurate totals."""
+        main_client = await self._make_client(db_session, 'Repo main')
+        contact_client = await self._make_client(db_session, 'Repo contact')
+        repository = ProjectRepository(db_session)
+
+        project_with_contact_shipment = await self._make_project(
+            db_session, main_client.id, 'Камера первая'
+        )
+        await self._make_shipment(
+            db_session,
+            project_with_contact_shipment.id,
+            contact_client_id=contact_client.id,
+            name='Камера A',
+        )
+
+        project_with_main_shipment = await self._make_project(
+            db_session, main_client.id, 'Камера вторая'
+        )
+        await self._make_shipment(
+            db_session,
+            project_with_main_shipment.id,
+            contact_client_id=main_client.id,
+            name='Камера B',
+        )
+
+        project_with_two_contact_shipments = await self._make_project(
+            db_session, main_client.id, 'Другой проект'
+        )
+        await self._make_shipment(
+            db_session,
+            project_with_two_contact_shipments.id,
+            contact_client_id=contact_client.id,
+            number=1,
+            name='Первая',
+        )
+        await self._make_shipment(
+            db_session,
+            project_with_two_contact_shipments.id,
+            contact_client_id=contact_client.id,
+            number=2,
+            name='Вторая',
+        )
+
+        await self._make_project(db_session, main_client.id, 'Не подходит')
+
+        projects, total = await repository.get_projects_with_filters(
+            query='камера', limit=1, offset=0
+        )
+        assert total == 2
+        assert len(projects) == 1
+        assert projects[0].id in {
+            project_with_contact_shipment.id,
+            project_with_main_shipment.id,
+        }
+
+        projects, total = await repository.get_projects_with_filters(
+            client_id=contact_client.id
+        )
+        assert total == 2
+        assert len(projects) == 2
+        assert {project.id for project in projects} == {
+            project_with_contact_shipment.id,
+            project_with_two_contact_shipments.id,
+        }
+
+        projects, total = await repository.get_projects_with_filters(
+            client_id=contact_client.id, query='камера'
+        )
+        assert total == 1
+        assert [project.id for project in projects] == [
+            project_with_contact_shipment.id
+        ]
+
+    @pytest.mark.asyncio
+    async def test_deleted_shipment_excluded_but_project_and_main_client_match(
+        self, async_client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """Deleted shipment matches nothing, while project name/main client still do."""
+        main_client = await self._make_client(db_session, 'Deleted main')
+        contact_client = await self._make_client(db_session, 'Deleted contact')
+        deleted_at = datetime.now(timezone.utc)
+
+        named_project = await self._make_project(
+            db_session, main_client.id, 'Камера проекта'
+        )
+        await self._make_shipment(
+            db_session,
+            named_project.id,
+            contact_client_id=contact_client.id,
+            name='Удалённая камера',
+            deleted_at=deleted_at,
+        )
+
+        hidden_project = await self._make_project(
+            db_session, main_client.id, 'Без совпадений'
+        )
+        await self._make_shipment(
+            db_session,
+            hidden_project.id,
+            contact_client_id=contact_client.id,
+            name='Камера удалённая',
+            deleted_at=deleted_at,
+        )
+
+        for url in ('/api/v1/projects/', '/api/v1/projects/paginated'):
+            query_response = await async_client.get(url, params={'query': 'камера'})
+            assert query_response.status_code == 200, query_response.text
+            query_payload = query_response.json()
+            query_items = (
+                query_payload['items']
+                if isinstance(query_payload, dict)
+                else query_payload
+            )
+            assert [item['id'] for item in query_items] == [named_project.id]
+            if isinstance(query_payload, dict):
+                assert query_payload['total'] == 1
+
+            main_response = await async_client.get(
+                url, params={'client_id': main_client.id}
+            )
+            assert main_response.status_code == 200, main_response.text
+            main_payload = main_response.json()
+            main_items = (
+                main_payload['items']
+                if isinstance(main_payload, dict)
+                else main_payload
+            )
+            assert {item['id'] for item in main_items} == {
+                named_project.id,
+                hidden_project.id,
+            }
+            if isinstance(main_payload, dict):
+                assert main_payload['total'] == 2
+
+            contact_response = await async_client.get(
+                url, params={'client_id': contact_client.id}
+            )
+            assert contact_response.status_code == 200, contact_response.text
+            contact_payload = contact_response.json()
+            contact_items = (
+                contact_payload['items']
+                if isinstance(contact_payload, dict)
+                else contact_payload
+            )
+            assert contact_items == []
+            if isinstance(contact_payload, dict):
+                assert contact_payload['total'] == 0
+
+    @pytest.mark.asyncio
+    async def test_search_second_page_union_has_no_duplicates(
+        self, async_client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """Pagination pages of a deduplicated search union to all unique projects."""
+        owner = await self._make_client(db_session, 'Pagination owner')
+        base_time = datetime(2026, 6, 1, 10, 0, tzinfo=timezone.utc)
+
+        first_project = await self._make_project(
+            db_session,
+            owner.id,
+            'Камера один',
+            created_at=base_time,
+        )
+        await self._make_shipment(
+            db_session,
+            first_project.id,
+            contact_client_id=owner.id,
+            number=1,
+            name='Камера alpha',
+        )
+        await self._make_shipment(
+            db_session,
+            first_project.id,
+            contact_client_id=owner.id,
+            number=2,
+            name='Камера beta',
+        )
+
+        second_project = await self._make_project(
+            db_session,
+            owner.id,
+            'Камера два',
+            created_at=base_time + timedelta(minutes=1),
+        )
+        await self._make_shipment(
+            db_session,
+            second_project.id,
+            contact_client_id=owner.id,
+            name='Отгрузка два',
+        )
+
+        third_project = await self._make_project(
+            db_session,
+            owner.id,
+            'Камера три',
+            created_at=base_time + timedelta(minutes=2),
+        )
+        await self._make_shipment(
+            db_session,
+            third_project.id,
+            contact_client_id=owner.id,
+            name='Отгрузка три',
+        )
+
+        expected_ids = {first_project.id, second_project.id, third_project.id}
+
+        first_page = await async_client.get(
+            '/api/v1/projects/paginated',
+            params={'query': 'камера', 'page': 1, 'size': 2},
+        )
+        assert first_page.status_code == 200, first_page.text
+        first_payload = first_page.json()
+        assert first_payload['total'] == 3
+        first_ids = [item['id'] for item in first_payload['items']]
+        assert len(first_ids) == 2
+        assert len(first_ids) == len(set(first_ids))
+
+        second_page = await async_client.get(
+            '/api/v1/projects/paginated',
+            params={'query': 'камера', 'page': 2, 'size': 2},
+        )
+        assert second_page.status_code == 200, second_page.text
+        second_payload = second_page.json()
+        assert second_payload['total'] == 3
+        second_ids = [item['id'] for item in second_payload['items']]
+        assert len(second_ids) == 1
+        assert len(second_ids) == len(set(second_ids))
+        assert set(first_ids).isdisjoint(second_ids)
+        assert set(first_ids) | set(second_ids) == expected_ids
+
+    @pytest.mark.asyncio
+    async def test_combined_query_and_client_filter(
+        self, async_client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """Query and client_id are applied together."""
+        main_client = await self._make_client(db_session, 'Combined main')
+        contact_client = await self._make_client(db_session, 'Combined contact')
+        other_client = await self._make_client(db_session, 'Combined other')
+
+        both_project = await self._make_project(db_session, main_client.id, 'Камера')
+        await self._make_shipment(
+            db_session,
+            both_project.id,
+            contact_client_id=contact_client.id,
+            name='Отгрузка',
+        )
+
+        query_only_project = await self._make_project(
+            db_session, main_client.id, 'Камера другая'
+        )
+        await self._make_shipment(
+            db_session,
+            query_only_project.id,
+            contact_client_id=other_client.id,
+            name='Отгрузка',
+        )
+
+        client_only_project = await self._make_project(
+            db_session, contact_client.id, 'Другой проект'
+        )
+        await self._make_shipment(
+            db_session,
+            client_only_project.id,
+            contact_client_id=contact_client.id,
+            name='Отгрузка',
+        )
+
+        for url in ('/api/v1/projects/', '/api/v1/projects/paginated'):
+            combined_response = await async_client.get(
+                url,
+                params={
+                    'query': 'камера',
+                    'client_id': contact_client.id,
+                },
+            )
+            assert combined_response.status_code == 200, combined_response.text
+            combined_payload = combined_response.json()
+            combined_items = (
+                combined_payload['items']
+                if isinstance(combined_payload, dict)
+                else combined_payload
+            )
+            assert [item['id'] for item in combined_items] == [both_project.id]
+            if isinstance(combined_payload, dict):
+                assert combined_payload['total'] == 1
+
+            client_response = await async_client.get(
+                url, params={'client_id': contact_client.id}
+            )
+            assert client_response.status_code == 200, client_response.text
+            client_payload = client_response.json()
+            client_items = (
+                client_payload['items']
+                if isinstance(client_payload, dict)
+                else client_payload
+            )
+            assert {item['id'] for item in client_items} == {
+                both_project.id,
+                client_only_project.id,
+            }
+
+    @pytest.mark.asyncio
+    async def test_payment_status_filter(
+        self, async_client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """payment_status filters by the project field in both list endpoints."""
+        owner = await self._make_client(db_session, 'Payment status owner')
+
+        paid_project = await self._make_project(
+            db_session,
+            owner.id,
+            'Оплаченный',
+            payment_status=ProjectPaymentStatus.PAID,
+        )
+        partially_paid_project = await self._make_project(
+            db_session,
+            owner.id,
+            'Частично оплаченный',
+            payment_status=ProjectPaymentStatus.PARTIALLY_PAID,
+        )
+        await self._make_project(
+            db_session,
+            owner.id,
+            'Неоплаченный',
+            payment_status=ProjectPaymentStatus.UNPAID,
+        )
+
+        expected_by_status = {
+            'PAID': {paid_project.id},
+            'PARTIALLY_PAID': {partially_paid_project.id},
+        }
+
+        for url in ('/api/v1/projects/', '/api/v1/projects/paginated'):
+            for payment_status, expected_ids in expected_by_status.items():
+                response = await async_client.get(
+                    url, params={'payment_status': payment_status}
+                )
+                assert response.status_code == 200, response.text
+                payload = response.json()
+                items = payload['items'] if isinstance(payload, dict) else payload
+                ids = [item['id'] for item in items]
+                assert len(ids) == len(set(ids))
+                assert set(ids) == expected_ids
+                if isinstance(payload, dict):
+                    assert payload['total'] == len(expected_ids)

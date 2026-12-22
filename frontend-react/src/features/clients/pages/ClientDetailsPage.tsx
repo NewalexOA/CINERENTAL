@@ -48,6 +48,10 @@ export default function ClientDetailsPage() {
     enabled: !!clientId
   });
 
+  const uniqueProjects = Array.from(
+    new Map((projects?.items ?? []).map((project) => [project.id, project])).values()
+  );
+
   if (isLoading) return <div className="p-8 text-center text-muted-foreground">Загрузка...</div>;
   if (error || !client) return <div className="p-8 text-center text-destructive">Клиент не найден</div>;
 
@@ -108,7 +112,7 @@ export default function ClientDetailsPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {projects?.items.map((project) => {
+                  {uniqueProjects.map((project) => {
                     const period = resolveProjectPeriod(project);
                     return (
                     <TableRow
@@ -126,7 +130,7 @@ export default function ClientDetailsPage() {
                     </TableRow>
                     );
                   })}
-                  {(!projects?.items || projects.items.length === 0) && (
+                  {uniqueProjects.length === 0 && (
                     <TableRow>
                       <TableCell colSpan={3} className="text-center text-muted-foreground py-4">Нет проектов</TableCell>
                     </TableRow>

@@ -104,12 +104,14 @@ async def get_projects(
         db: Database session
         limit: Maximum number of projects to return
         offset: Number of projects to skip
-        client_id: Filter by client ID
+        client_id: Filter by project main client ID or a non-deleted shipment
+            contact client ID
         project_status: Filter by project status
         payment_status: Filter by payment status
         start_date: Filter by start date
         end_date: Filter by end date
-        query: Search by project name (case-insensitive)
+        query: Search by project name or non-deleted shipment name
+            (case-insensitive, wildcard characters are literal)
 
     Returns:
         List of projects
@@ -177,12 +179,14 @@ async def get_projects_paginated(
     Args:
         db: Database session
         params: Pagination parameters
-        client_id: Filter by client ID
+        client_id: Filter by project main client ID or a non-deleted shipment
+            contact client ID
         project_status: Filter by project status
         payment_status: Filter by payment status
         start_date: Filter by start date
         end_date: Filter by end date
-        query: Search by project name (case-insensitive)
+        query: Search by project name or non-deleted shipment name
+            (case-insensitive, wildcard characters are literal)
 
     Returns:
         Paginated list of projects

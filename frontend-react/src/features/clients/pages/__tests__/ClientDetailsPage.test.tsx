@@ -89,4 +89,29 @@ describe('ClientDetailsPage projects tab dates', () => {
     expect(screen.getByText('10.05.2026 - 17.05.2026')).toBeInTheDocument();
     expect(screen.getByText('—')).toBeInTheDocument();
   });
+
+  it('loads the projects tab through /projects/paginated with this client_id once', async () => {
+    renderPage([project({ id: 11, name: 'Проект клиента' })]);
+    await screen.findByText('Клиент');
+
+    expect(projectsService.getPaginated).toHaveBeenCalledTimes(1);
+    expect(projectsService.getPaginated).toHaveBeenCalledWith({
+      client_id: 1,
+      size: 100,
+    });
+    expect(await screen.findAllByText('Проект клиента')).toHaveLength(1);
+  });
+
+  it('deduplicates a project matched by several shipments in the response', async () => {
+    renderPage([
+      project({ id: 11, name: 'Проект с двумя отгрузками' }),
+      project({ id: 11, name: 'Проект с двумя отгрузками' }),
+      project({ id: 12, name: 'Другой проект' }),
+    ]);
+    await screen.findByText('Клиент');
+
+    expect(projectsService.getPaginated).toHaveBeenCalledTimes(1);
+    expect(await screen.findAllByText('Проект с двумя отгрузками')).toHaveLength(1);
+    expect(screen.getAllByText('Другой проект')).toHaveLength(1);
+  });
 });
