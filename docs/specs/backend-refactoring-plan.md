@@ -1,6 +1,6 @@
 # План рефакторинга бэкенда CINERENTAL
 
-Статус: **шаг 0 выполнен; шаг 1 (A1) — `451daef1`; шаг 2 (A2) — `90940322`; шаг 3 (A3) — `e07f4c65`; шаг 4 (A4) — `1f491147`; шаг 5 (B2) — `1c8fdd72`; шаг 6 (B1) — `cb1c7253`; шаг 7 (B3) — `1b5c8c96`; шаг 8 (B4) — `6898806e`**.
+Статус: **шаг 0 выполнен; шаг 1 (A1) — `451daef1`; шаг 2 (A2) — `90940322`; шаг 3 (A3) — `e07f4c65`; шаг 4 (A4) — `1f491147`; шаг 5 (B2) — `1c8fdd72`; шаг 6 (B1) — `cb1c7253`; шаг 7 (B3) — `1b5c8c96`; шаг 8 (B4) — `6898806e`; шаг 9 — `d6cf2b10`**.
 Основание: внешний аудит `CINERENTAL-backend-audit-90d7e97` (архив вне репозитория,
 `/Users/anaskin/Downloads/temp/CINERENTAL-backend-audit-90d7e97.zip`), база аудита
 `90d7e97f894963d1897f3e13cd874d39ebe9069f`.
@@ -227,11 +227,17 @@ DFS с `visited`; SQL recursive CTE не менялись.
 - `docker/start.sh`
 - `backend/api/v1/endpoints/health.py:18-24`
 
-- [ ] Включить `set -euo pipefail` или проверять код возврата
+- [x] Включить `set -euo pipefail` или проверять код возврата
   `alembic upgrade head`; завершать запуск при ошибке миграции.
-- [ ] Проверить health на соответствие ожидаемой ревизии схемы; сначала зафиксировать
+- [x] Проверить health на соответствие ожидаемой ревизии схемы; сначала зафиксировать
   текущий контракт health.
-- [ ] Репетиция на одноразовом окружении: неуспешная миграция не поднимает приложение.
+- [x] Репетиция на одноразовом окружении: неуспешная миграция не поднимает приложение.
+
+Отчёт шага 9: `_bmad-output/specs/backend-refactoring-step9/`. `GET /api/v1/health`
+сохранён; добавлен `GET /api/v1/health/ready` (200/503 schema_mismatch/schema_unavailable);
+`docker/start.sh` получил `set -euo pipefail` и fail-fast миграций; `SCHEDULER_ENABLED`
+проброшен в `docker-compose.yml`, `.env.example`, `.env.prod-example`; в prod
+`docker-compose.prod.yml` не изменён — значение берётся из `.env.production`.
 
 ### Шаг 10. Системная граница транзакций и локальная чистка
 
@@ -273,3 +279,4 @@ DFS с `visited`; SQL recursive CTE не менялись.
 | 2026-12-22 | Шаг 6 (B1): BMAD-спека и build, контракт `PATCH /bookings/{id}`, четыре слоя ревью | Коммит `cb1c7253`; `BookingPatch` с `extra='forbid'` без статусов и `project_id`; лишние поля → `400 extra_forbidden`; 19 новых тестов; до фикса 3 failed (500 вместо 400); `tests/unit`: 254 passed; `tests/integration`: 305 passed, 1 skipped; сбоев нет | `cb1c7253` |
 | 2026-12-22 | Шаг 7 (B3): BMAD-спека и build, дерево категорий, четыре слоя ревью | Коммит `1b5c8c96`; `PARENT_ID_UNSET` и проверка всей цепочки предков, `get_all_subcategory_ids` с `visited`; 38 новых тестов; до фикса 11 failed/31 passed; `tests/unit`: 268 passed; `tests/integration`: 329 passed, 1 skipped; сбоев нет | `1b5c8c96` |
 | 2026-12-22 | Шаг 8 (B4): BMAD-спека и build, скан-сессии и планировщик, четыре слоя ревью | Коммит `6898806e`; фильтр `expires_at > now` в списках, `expires_at <= now` и UTC-нормализация в `get_expired`, транзакционный `clean_expired`, `CronTrigger(hour=0)` с `session_factory` и закрытием сессии, `SCHEDULER_ENABLED` default `False`; 62 новых теста; до фикса 18 failed/27 passed; `tests/unit`: 284 passed; `tests/integration`: 338 passed, 1 skipped; сбоев нет | `6898806e` |
+| 2026-12-22 | Шаг 9: BMAD-спека и build, эксплуатация (fail-fast миграций, `/health/ready`, репетиция, `SCHEDULER_ENABLED`), четыре слоя ревью | Коммит `d6cf2b10`; `set -euo pipefail`, отдельный `/health/ready`, проброс `SCHEDULER_ENABLED` в dev compose и env-примеры; репетиция CAP-4 зелёная; 8 новых тестов; до фикса 6 failed; `tests/unit`: 284 passed; `tests/integration`: 346 passed, 1 skipped; сбоев нет | `d6cf2b10` |
