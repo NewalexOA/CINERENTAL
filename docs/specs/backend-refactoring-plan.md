@@ -1,6 +1,6 @@
 # План рефакторинга бэкенда CINERENTAL
 
-Статус: **шаг 0 выполнен; шаг 1 (A1) — `451daef1`; шаг 2 (A2) — `90940322`; шаг 3 (A3) — `e07f4c65`; шаг 4 (A4) — `1f491147`; шаг 5 (B2) — `1c8fdd72`**.
+Статус: **шаг 0 выполнен; шаг 1 (A1) — `451daef1`; шаг 2 (A2) — `90940322`; шаг 3 (A3) — `e07f4c65`; шаг 4 (A4) — `1f491147`; шаг 5 (B2) — `1c8fdd72`; шаг 6 (B1) — `cb1c7253`**.
 Основание: внешний аудит `CINERENTAL-backend-audit-90d7e97` (архив вне репозитория,
 `/Users/anaskin/Downloads/temp/CINERENTAL-backend-audit-90d7e97.zip`), база аудита
 `90d7e97f894963d1897f3e13cd874d39ebe9069f`.
@@ -170,13 +170,16 @@ endpoint каталога (`/paginated` и `/paginated-with-rental-status`), п�
 - `backend/services/booking.py:221-232`
 - `backend/schemas/booking.py:61-90`
 
-- [ ] Решение владельца: запретить статусы в `PATCH` или поддержать их.
-- [ ] Рекомендация: запретить; отдельная схема `BookingPatch` без
-  `booking_status`/`payment_status`, `extra='forbid'` → `422`; статусы менять через
-  `PUT` или отдельные маршруты `/status`, `/payment`.
-- [ ] Если статусы поддерживаются — переиспользовать атомарную последовательность
-  из `PUT` (`update_booking` + `change_status` + `change_payment_status` с
-  `commit=False` и одним `commit`).
+- [x] Решение владельца: запретить статусы в `PATCH` (принято 2026-12-22).
+- [x] Введена отдельная схема `BookingPatch` без `booking_status`/`payment_status`
+  и без `project_id`, `extra='forbid'`; фактический ответ при лишнем поле — `400`
+  с `detail` (`type=extra_forbidden`) из глобального `validation_exception_handler`;
+  статусы меняются через `PUT` или маршруты `/status`, `/payment`.
+- [x] Если статусы поддерживаются — не применимо (решение: запретить).
+
+Отчёт B1: `_bmad-output/specs/backend-refactoring-b1/`. `BookingUpdate`, `PUT`,
+`PATCH /status`, `PATCH /payment`, `BookingService.update_booking` не менялись;
+пересечение дат в `PATCH` остаётся `500` (вне B1).
 
 ### Шаг 7. B3 — дерево категорий
 
@@ -259,3 +262,4 @@ endpoint каталога (`/paginated` и `/paginated-with-rental-status`), п�
 | 2026-12-22 | Шаг 3 (A3): BMAD-спека и build, атомарное удаление отдельной брони, четыре слоя ревью | Коммит `e07f4c65`; `BaseRepository.delete(commit=False)`, guard `rollback` в `BaseRepository.update`, `BookingService.delete_booking` с одним `commit`/`rollback`, блокировка оборудования `FOR UPDATE`, убран `rollback` из endpoint; 18 новых тестов; `tests/unit`: 197 passed; `tests/integration`: 271 passed, 1 skipped; сбоев нет | `e07f4c65` |
 | 2026-12-22 | Шаг 4 (A4): BMAD-спека и build, атомарное обновление документа, четыре слоя ревью | Коммит `1f491147`; `DocumentService.update_document` проверяет переход до записи, обновляет `file_path`/`notes`/`status` с `repository.update(commit=False)` и одним `commit`/`rollback`; endpoint `PUT` вызывает сервис один раз; 57 новых тестов; `tests/unit`: 248 passed; `tests/integration`: 277 passed, 1 skipped; сбоев нет | `1f491147` |
 | 2026-12-22 | Шаг 5 (B2): BMAD-спека и build, ошибка длины поиска в каталоге, четыре слоя ревью | Коммит `1c8fdd72`; проверка длины `query` вынесена до `try` в `/equipment/paginated` и `/equipment/paginated-with-rental-status`; 15 новых HTTP-кейсов; на исходном коде 2 failed/11 passed (500 вместо 400); `tests/unit`: 248 passed; `tests/integration`: 292 passed, 1 skipped; сбоев нет | `1c8fdd72` |
+| 2026-12-22 | Шаг 6 (B1): BMAD-спека и build, контракт `PATCH /bookings/{id}`, четыре слоя ревью | Коммит `cb1c7253`; `BookingPatch` с `extra='forbid'` без статусов и `project_id`; лишние поля → `400 extra_forbidden`; 19 новых тестов; до фикса 3 failed (500 вместо 400); `tests/unit`: 254 passed; `tests/integration`: 305 passed, 1 skipped; сбоев нет | `cb1c7253` |
