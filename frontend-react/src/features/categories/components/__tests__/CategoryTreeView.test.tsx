@@ -125,6 +125,7 @@ describe('CategoryTreeView keyboard navigation', () => {
     render(<Harness selectedId={1} />);
 
     const treeItem = nodeButton(1).closest('[role="treeitem"]');
+    nodeButton(1).focus();
 
     fireEvent.keyDown(nodeButton(1), { key: ' ' });
     expect(treeItem).toHaveAttribute('aria-expanded', 'false');
@@ -664,6 +665,7 @@ describe('CategoryTreeView modifier-safe Space activation', () => {
     ['Meta', { metaKey: true }],
   ])('%s+Space does not toggle expansion on keyup', (_label, modifiers) => {
     render(<Harness selectedId={1} />);
+    nodeButton(1).focus();
 
     fireEvent.keyDown(nodeButton(1), { key: ' ', ...modifiers });
     fireEvent.keyUp(nodeButton(1), { key: ' ', ...modifiers });
@@ -673,6 +675,7 @@ describe('CategoryTreeView modifier-safe Space activation', () => {
 
   it('does not toggle when the modifier is released before Space keyup', () => {
     render(<Harness selectedId={1} />);
+    nodeButton(1).focus();
 
     fireEvent.keyDown(nodeButton(1), { key: ' ', ctrlKey: true });
     fireEvent.keyUp(nodeButton(1), { key: 'Control' });
@@ -683,6 +686,7 @@ describe('CategoryTreeView modifier-safe Space activation', () => {
 
   it('toggles once on a clean Space press-release sequence', () => {
     render(<Harness selectedId={1} />);
+    nodeButton(1).focus();
 
     fireEvent.keyDown(nodeButton(1), { key: ' ' });
     fireEvent.keyUp(nodeButton(1), { key: ' ' });
@@ -708,6 +712,7 @@ describe('CategoryTreeView modifier-safe Space activation', () => {
 
   it('keeps the pending press when Shift is tapped between press and release', () => {
     render(<Harness selectedId={1} />);
+    nodeButton(1).focus();
 
     fireEvent.keyDown(nodeButton(1), { key: ' ' });
     fireEvent.keyDown(nodeButton(1), { key: 'Shift', shiftKey: true });
@@ -719,6 +724,7 @@ describe('CategoryTreeView modifier-safe Space activation', () => {
 
   it('does not toggle with Space when nothing is selected', () => {
     render(<Harness />);
+    nodeButton(1).focus();
 
     fireEvent.keyDown(nodeButton(1), { key: ' ' });
     fireEvent.keyUp(nodeButton(1), { key: ' ' });
@@ -912,6 +918,7 @@ describe('CategoryTreeView nested expansion (3 levels)', () => {
       <CategoryTreeView categories={NESTED_CATEGORIES} selectedId={2} onSelect={vi.fn()} onAddChild={vi.fn()} />,
     );
 
+    nodeButton(2).focus();
     fireEvent.keyDown(nodeButton(2), { key: ' ' });
     fireEvent.keyUp(nodeButton(2), { key: ' ' });
 
@@ -1152,6 +1159,7 @@ describe('CategoryTreeView Space activation is bound to one row', () => {
   it('toggles exactly once on repeated keydown while Space is held', () => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify([1]));
     render(<ReproHarness selectedId={1} />);
+    nodeButton(1).focus();
 
     fireEvent.keyDown(nodeButton(1), { key: ' ' });
     fireEvent.keyDown(nodeButton(1), { key: ' ', repeat: true });
@@ -1165,6 +1173,7 @@ describe('CategoryTreeView Space activation is bound to one row', () => {
   it('treats Shift+Space like a plain Space press', () => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify([1]));
     render(<ReproHarness selectedId={1} />);
+    nodeButton(1).focus();
 
     fireEvent.keyDown(nodeButton(1), { key: 'Shift' });
     fireEvent.keyDown(nodeButton(1), { key: ' ' });
@@ -1236,6 +1245,7 @@ describe('CategoryTreeView Space activation is bound to one row', () => {
   it('cancels the Space keyup default so the native click cannot re-activate', () => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify([]));
     render(<ReproHarness selectedId={1} />);
+    nodeButton(1).focus();
 
     fireEvent.keyDown(nodeButton(1), { key: ' ' });
     // fireEvent returns false only when preventDefault was called on the
@@ -1323,5 +1333,203 @@ describe('CategoryTreeView localStorage failure handling', () => {
 
     expect(screen.getByText('Оптика')).toBeInTheDocument();
     expect(console.warn).not.toHaveBeenCalled();
+  });
+});
+
+// Selected row 1 ("Оптика") with its child 2 ("Линзы") visible; 1 starts expanded.
+function JournalHarness({
+  categories = REPRO_CATEGORIES,
+  selectedId = 1,
+  onSelect = () => {},
+}: {
+  categories?: Category[];
+  selectedId?: number | null;
+  onSelect?: (id: number) => void;
+}) {
+  const [selected, setSelected] = useState<number | null>(selectedId);
+  return (
+    <CategoryTreeView
+      categories={categories}
+      selectedId={selected}
+      onSelect={(id) => {
+        onSelect(id);
+        setSelected(id);
+      }}
+      onAddChild={vi.fn()}
+    />
+  );
+}
+
+const storedExpanded = () => JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]') as number[];
+
+describe('CategoryTreeView interrupted Space presses cannot activate', () => {
+  beforeEach(() => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1]));
+  });
+
+  it('keeps a held Space on its first row when the repeat lands on another row', () => {
+    const onSelect = vi.fn();
+    render(<JournalHarness selectedId={1} onSelect={onSelect} />);
+
+    nodeButton(1).focus();
+    fireEvent.keyDown(nodeButton(1), { key: ' ' });
+    fireEvent.keyDown(nodeButton(1), { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(nodeButton(2));
+
+    // The OS repeats the still-held Space on the row that now holds focus
+    fireEvent.keyDown(nodeButton(2), { key: ' ', repeat: true });
+    fireEvent.keyUp(nodeButton(2), { key: ' ' });
+
+    // No branch toggles, focus and selection stay on row 2, one selection only
+    expect(storedExpanded()).toEqual([1]);
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
+    expect(treeItem(2)).toHaveAttribute('aria-expanded', 'false');
+    expect(document.activeElement).toBe(nodeButton(2));
+    expect(onSelect.mock.calls.map(([id]) => id)).toEqual([2]);
+  });
+
+  it('does not re-arm a cancelled press on a repeat keydown', () => {
+    render(<JournalHarness selectedId={1} />);
+
+    nodeButton(1).focus();
+    fireEvent.keyDown(nodeButton(1), { key: ' ' });
+    fireEvent.keyDown(nodeButton(1), { key: 'ArrowDown' });
+    fireEvent.keyDown(nodeButton(2), { key: 'ArrowUp' });
+    expect(document.activeElement).toBe(nodeButton(1));
+
+    fireEvent.keyDown(nodeButton(1), { key: ' ', repeat: true });
+    fireEvent.keyUp(nodeButton(1), { key: ' ' });
+
+    expect(storedExpanded()).toEqual([1]);
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('cancels a held Space when focus moves to the search field and back', () => {
+    render(<JournalHarness selectedId={1} />);
+
+    const search = screen.getByLabelText('Поиск категорий');
+    nodeButton(1).focus();
+    fireEvent.keyDown(nodeButton(1), { key: ' ' });
+    search.focus();
+    nodeButton(1).focus();
+    fireEvent.keyUp(nodeButton(1), { key: ' ' });
+
+    expect(storedExpanded()).toEqual([1]);
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('cancels a held Space when the pointer moves the focus to another row', () => {
+    render(<JournalHarness selectedId={1} />);
+
+    nodeButton(1).focus();
+    fireEvent.keyDown(nodeButton(1), { key: ' ' });
+    nodeButton(4).focus();
+    fireEvent.keyUp(nodeButton(4), { key: ' ' });
+
+    expect(storedExpanded()).toEqual([1]);
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('cancels a held Space when the armed row is replaced in the DOM', () => {
+    const onSelect = vi.fn();
+    const { rerender } = render(
+      <CategoryTreeView
+        categories={REPRO_CATEGORIES}
+        selectedId={1}
+        onSelect={onSelect}
+        onAddChild={vi.fn()}
+      />,
+    );
+
+    const armedRow = nodeButton(1);
+    armedRow.focus();
+    fireEvent.keyDown(armedRow, { key: ' ' });
+
+    // The row disappears from the data and comes back with the same id
+    rerender(
+      <CategoryTreeView
+        categories={[REPRO_CATEGORIES[1], REPRO_CATEGORIES[2], REPRO_CATEGORIES[3]]}
+        selectedId={1}
+        onSelect={onSelect}
+        onAddChild={vi.fn()}
+      />,
+    );
+    expect(document.querySelector('[data-category-node-id="1"]')).toBeNull();
+
+    rerender(
+      <CategoryTreeView
+        categories={REPRO_CATEGORIES}
+        selectedId={1}
+        onSelect={onSelect}
+        onAddChild={vi.fn()}
+      />,
+    );
+    const freshRow = nodeButton(1);
+    expect(freshRow).not.toBe(armedRow);
+    freshRow.focus();
+    fireEvent.keyUp(freshRow, { key: ' ' });
+
+    // The stale press lost its authority over the new node
+    expect(storedExpanded()).toEqual([1]);
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it.each(['Control', 'Alt', 'Meta'])(
+    'cancels a held Space when %s is tapped and released mid-press',
+    (modifier) => {
+      render(<JournalHarness selectedId={1} />);
+
+      nodeButton(1).focus();
+      fireEvent.keyDown(nodeButton(1), { key: ' ' });
+      fireEvent.keyDown(nodeButton(1), { key: modifier });
+      fireEvent.keyUp(nodeButton(1), { key: modifier });
+      fireEvent.keyDown(nodeButton(1), { key: ' ', repeat: true });
+      fireEvent.keyUp(nodeButton(1), { key: ' ' });
+
+      expect(storedExpanded()).toEqual([1]);
+      expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
+    },
+  );
+
+  it('does not arm Space when the first keydown already carries a modifier', () => {
+    render(<JournalHarness selectedId={1} />);
+
+    nodeButton(1).focus();
+    fireEvent.keyDown(nodeButton(1), { key: ' ', ctrlKey: true });
+    fireEvent.keyUp(nodeButton(1), { key: ' ' });
+
+    expect(storedExpanded()).toEqual([1]);
+  });
+
+  it('cancels a held Space when the keyup never reaches the tree', () => {
+    render(<JournalHarness selectedId={1} />);
+
+    nodeButton(1).focus();
+    fireEvent.keyDown(nodeButton(1), { key: ' ' });
+    screen.getByLabelText('Поиск категорий').focus();
+    // Focus left the tree: the release is delivered outside of it
+    fireEvent.keyUp(document.body, { key: ' ' });
+
+    expect(storedExpanded()).toEqual([1]);
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('activates a fresh press after a cancelled one', () => {
+    render(<JournalHarness selectedId={1} />);
+
+    nodeButton(1).focus();
+    fireEvent.keyDown(nodeButton(1), { key: ' ' });
+    fireEvent.keyDown(nodeButton(1), { key: 'ArrowDown' });
+    fireEvent.keyUp(nodeButton(2), { key: ' ' });
+    expect(storedExpanded()).toEqual([1]);
+
+    // An independent press on row 1 works again
+    fireEvent.keyDown(nodeButton(2), { key: 'ArrowUp' });
+    fireEvent.keyDown(nodeButton(1), { key: ' ' });
+    fireEvent.keyUp(nodeButton(1), { key: ' ' });
+
+    expect(storedExpanded()).toEqual([]);
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'false');
   });
 });

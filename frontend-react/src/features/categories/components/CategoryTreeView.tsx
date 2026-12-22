@@ -181,10 +181,17 @@ export const CategoryTreeView = memo(function CategoryTreeView({
     focusNode(id);
   }, [onSelect, focusNode]);
 
-  // Tracks which row has a pending clean Space press (null when nothing is
-  // armed). The release activates that row only while it is still the focused
-  // row; any other key, a modifier or a row change cancels the press.
-  const spaceArmedRef = useRef<number | null>(null);
+  // A pending clean Space press: the row it started on and the exact DOM row
+  // that was focused. The release activates it only while that very node is
+  // still the focused row; any other key, a modifier, a focus change or a
+  // replaced node cancels the press.
+  const spaceArmedRef = useRef<{ rowId: number; el: HTMLElement } | null>(null);
+
+  // Losing focus never delivers a keyup to the tree, so the press is dropped
+  // as soon as the focus leaves the tree instead of waiting for the release.
+  const cancelSpacePress = useCallback(() => {
+    spaceArmedRef.current = null;
+  }, []);
 
   // Keyboard navigation handler.
   // preventDefault is called ONLY when a focus/state transition actually happens,
@@ -200,17 +207,19 @@ export const CategoryTreeView = memo(function CategoryTreeView({
       // Arm Space activation only on a modifier-free keydown, so Ctrl/Alt/Meta
       // combinations (and modifiers released before keyup) never toggle.
       const clean = !(e.altKey || e.ctrlKey || e.metaKey);
-      spaceArmedRef.current = clean ? rowId : null;
       // Suppress the native click only when the keyup activation will actually
       // toggle: the activation is gated on the selection, so preventing the
       // default with nothing selected would make Space a dead key on branch
       // rows (native click suppressed, no toggle).
-      if (clean && selectedId !== null) {
-        const node = findNodeInTree(filteredTree, rowId);
-        if (node && node.hasChildren) {
-          e.preventDefault();
-        }
-      }
+      const toggleable = clean && selectedId !== null && Boolean(findNodeInTree(filteredTree, rowId)?.hasChildren);
+      if (toggleable) e.preventDefault();
+      // A held key repeats: the press keeps the binding of its first keydown,
+      // so a repeat cannot re-arm a cancelled press or adopt the row that
+      // navigation moved the focus to in the meantime.
+      if (e.repeat) return;
+      const target = e.target as HTMLElement | null;
+      spaceArmedRef.current =
+        clean && target instanceof HTMLElement ? { rowId, el: target } : null;
       return;
     }
 
@@ -308,15 +317,21 @@ export const CategoryTreeView = memo(function CategoryTreeView({
     if (armed === null) return;
     // Activate only when the clean press and the release happened on the same row
     const rowId = rowIdFromEvent(e);
-    if (rowId === null || rowId !== armed) return;
+    if (rowId === null || rowId !== armed.rowId) return;
+    // The press belongs to one DOM node: a re-render that replaced it, or a
+    // focus move to another element, retires the press. A keydown always comes
+    // from the focused element in a browser, so the body fallback only keeps
+    // synthetic events that are dispatched without focusing the row accepted.
+    if (!armed.el.isConnected) return;
+    if (document.activeElement !== armed.el && document.activeElement !== document.body) return;
     // Mirrors the keydown guard: a modifier held at any point (including one
     // released before keyup) cancels the activation.
     if (e.altKey || e.ctrlKey || e.metaKey || selectedId === null) return;
-    const currentNode = findNodeInTree(filteredTree, rowId);
+    const currentNode = findNodeInTree(filteredTree, armed.rowId);
     if (!currentNode) return;
     if (currentNode.hasChildren) {
       e.preventDefault();
-      toggleExpanded(rowId);
+      toggleExpanded(armed.rowId);
     }
   }, [selectedId, filteredTree, toggleExpanded]);
 
@@ -357,6 +372,7 @@ export const CategoryTreeView = memo(function CategoryTreeView({
           aria-label="Дерево категорий"
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}
+          onBlur={cancelSpacePress}
         >
           {filteredTree.length === 0 ? (
             <div className="text-center text-muted-foreground py-8">
