@@ -151,9 +151,18 @@ describe('CategoryTreeNode', () => {
     const onSelect = vi.fn();
     render(nodeElement({ onSelect }));
 
-    fireEvent.click(row().querySelector('button')!);
+    const button = row().querySelector('button')!;
+    const bubbled = vi.fn();
+    document.addEventListener('click', bubbled);
+    // A dispatched event is inspected after React's delegated handler ran
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+    button.dispatchEvent(click);
+    document.removeEventListener('click', bubbled);
 
     expect(onSelect).toHaveBeenCalledWith(1);
+    // The click must not reach ancestors and must be fully cancelled
+    expect(bubbled).not.toHaveBeenCalled();
+    expect(click.defaultPrevented).toBe(true);
   });
 
   it('renders children with incremented depth and posinset when expanded', () => {

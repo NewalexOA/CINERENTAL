@@ -321,12 +321,11 @@ export const CategoryTreeView = memo(function CategoryTreeView({
     // Activate only when the clean press and the release happened on the same row
     const rowId = rowIdFromEvent(e);
     if (rowId === null || rowId !== armed.rowId) return;
-    // The press belongs to one DOM node: a re-render that replaced it, or a
-    // focus move to another element, retires the press. A keydown always comes
-    // from the focused element in a browser, so the body fallback only keeps
-    // synthetic events that are dispatched without focusing the row accepted.
-    if (!armed.el.isConnected) return;
-    if (document.activeElement !== armed.el && document.activeElement !== document.body) return;
+    // The press belongs to one DOM node and only that node releases it: focus
+    // moving anywhere else, including a re-render that replaced the row,
+    // retires the press. A detached node can never be the active element, so
+    // one comparison covers both cases.
+    if (document.activeElement !== armed.el) return;
     // Mirrors the keydown guard: a modifier held at any point (including one
     // released before keyup) cancels the activation.
     if (e.altKey || e.ctrlKey || e.metaKey || selectedId === null) return;

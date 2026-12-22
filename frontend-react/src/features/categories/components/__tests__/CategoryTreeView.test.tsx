@@ -238,6 +238,7 @@ describe('CategoryTreeView keyboard navigation', () => {
   it('does not toggle when a modifier is held at Space keyup', () => {
     render(<Harness selectedId={1} />);
 
+    nodeButton(1).focus();
     fireEvent.keyDown(nodeButton(1), { key: ' ' });
     fireEvent.keyUp(nodeButton(1), { key: ' ', altKey: true });
 
@@ -247,6 +248,7 @@ describe('CategoryTreeView keyboard navigation', () => {
   it('does not toggle expansion with a clean Space press on a leaf', () => {
     render(<Harness selectedId={4} />);
 
+    nodeButton(4).focus();
     fireEvent.keyDown(nodeButton(4), { key: ' ' });
     fireEvent.keyUp(nodeButton(4), { key: ' ' });
 
@@ -1637,5 +1639,183 @@ describe('CategoryTreeView ArrowLeft never targets a missing parent', () => {
     await user.keyboard('{Enter}');
     expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
     expect(storedExpanded().sort((a, b) => a - b)).toEqual([1, 2]);
+  });
+});
+
+describe('CategoryTreeView navigation walks the visible rows', () => {
+  it('moves ArrowDown past a collapsed parent to the next visible row', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1]));
+    const onSelect = vi.fn();
+    render(
+      <CategoryTreeView categories={REPRO_CATEGORIES} selectedId={1} onSelect={onSelect} onAddChild={vi.fn()} />,
+    );
+
+    // Row 1 is expanded: ArrowDown enters its children
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
+    nodeButton(1).focus();
+    fireEvent.keyDown(nodeButton(1), { key: 'ArrowDown' });
+    expect(onSelect).toHaveBeenLastCalledWith(2);
+    expect(document.activeElement).toBe(nodeButton(2));
+  });
+
+  it('skips the hidden children of a collapsed parent on ArrowDown', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([]));
+    const onSelect = vi.fn();
+    render(
+      <CategoryTreeView categories={REPRO_CATEGORIES} selectedId={1} onSelect={onSelect} onAddChild={vi.fn()} />,
+    );
+
+    // Visible rows are [1, 4] while 1 is collapsed
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'false');
+    expect(document.querySelector('[data-category-node-id="2"]')).toBeNull();
+
+    nodeButton(1).focus();
+    fireEvent.keyDown(nodeButton(1), { key: 'ArrowDown' });
+    expect(onSelect).toHaveBeenLastCalledWith(4);
+    expect(document.activeElement).toBe(nodeButton(4));
+  });
+
+  it('walks the whole visible list and stops at both ends', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1, 2]));
+    const onSelect = vi.fn();
+    render(
+      <CategoryTreeView categories={REPRO_CATEGORIES} selectedId={1} onSelect={onSelect} onAddChild={vi.fn()} />,
+    );
+
+    // Visible rows are [1, 2, 3, 4]
+    nodeButton(1).focus();
+    fireEvent.keyDown(nodeButton(1), { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(nodeButton(2));
+    fireEvent.keyDown(nodeButton(2), { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(nodeButton(3));
+    fireEvent.keyDown(nodeButton(3), { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(nodeButton(4));
+    // Last row: no further row exists, so nothing is prevented and nothing moves
+    expect(onSelect).toHaveBeenLastCalledWith(4);
+    fireEvent.keyDown(nodeButton(4), { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(nodeButton(4));
+
+    fireEvent.keyDown(nodeButton(4), { key: 'ArrowUp' });
+    expect(document.activeElement).toBe(nodeButton(3));
+    fireEvent.keyDown(nodeButton(3), { key: 'ArrowUp' });
+    expect(document.activeElement).toBe(nodeButton(2));
+    fireEvent.keyDown(nodeButton(2), { key: 'ArrowUp' });
+    expect(document.activeElement).toBe(nodeButton(1));
+    fireEvent.keyDown(nodeButton(1), { key: 'ArrowUp' });
+    expect(document.activeElement).toBe(nodeButton(1));
+  });
+
+  it('moves to the first and last visible row with Home and End', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([]));
+    const onSelect = vi.fn();
+    render(
+      <CategoryTreeView categories={REPRO_CATEGORIES} selectedId={1} onSelect={onSelect} onAddChild={vi.fn()} />,
+    );
+
+    nodeButton(1).focus();
+    fireEvent.keyDown(nodeButton(1), { key: 'End' });
+    expect(document.activeElement).toBe(nodeButton(4));
+    expect(onSelect).toHaveBeenLastCalledWith(4);
+
+    fireEvent.keyDown(nodeButton(4), { key: 'Home' });
+    expect(document.activeElement).toBe(nodeButton(1));
+    expect(onSelect).toHaveBeenLastCalledWith(1);
+  });
+
+  it('repeats a key without re-selecting the row already in place', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([]));
+    const onSelect = vi.fn();
+    render(
+      <CategoryTreeView categories={REPRO_CATEGORIES} selectedId={1} onSelect={onSelect} onAddChild={vi.fn()} />,
+    );
+
+    nodeButton(1).focus();
+    fireEvent.keyDown(nodeButton(1), { key: 'Home' });
+    // Row 1 already holds the first position, so Home is a no-op that keeps focus
+    expect(document.activeElement).toBe(nodeButton(1));
+    expect(onSelect).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(nodeButton(1), { key: 'End' });
+    expect(onSelect).toHaveBeenLastCalledWith(4);
+  });
+});
+
+describe('CategoryTreeView Space release is bound to the focused row', () => {
+  beforeEach(() => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1]));
+  });
+
+  it('ignores a Space release delivered from another row while the armed row keeps focus', () => {
+    render(<JournalHarness selectedId={1} />);
+
+    nodeButton(1).focus();
+    fireEvent.keyDown(nodeButton(1), { key: ' ' });
+    fireEvent.keyUp(nodeButton(2), { key: ' ' });
+
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
+    expect(treeItem(2)).toHaveAttribute('aria-expanded', 'false');
+    expect(storedExpanded().sort((a, b) => a - b)).toEqual([1]);
+  });
+
+  it('ignores a Space release that arrives after the armed row lost focus', () => {
+    render(<JournalHarness selectedId={1} />);
+
+    nodeButton(1).focus();
+    fireEvent.keyDown(nodeButton(1), { key: ' ' });
+    screen.getByLabelText('Поиск категорий').focus();
+    fireEvent.keyUp(nodeButton(1), { key: ' ' });
+
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
+    expect(storedExpanded()).toEqual([1]);
+  });
+
+  it('keeps a clean press on a leaf from touching the expansion store', () => {
+    render(<JournalHarness selectedId={1} />);
+
+    nodeButton(4).focus();
+    fireEvent.keyDown(nodeButton(4), { key: ' ' });
+    fireEvent.keyUp(nodeButton(4), { key: ' ' });
+
+    expect(treeItem(4)).not.toHaveAttribute('aria-expanded');
+    expect(storedExpanded()).toEqual([1]);
+  });
+
+  it('cannot be released from another row once the armed press is spent', () => {
+    render(<JournalHarness selectedId={1} />);
+
+    // Row 1 releases its own press and collapses
+    nodeButton(1).focus();
+    fireEvent.keyDown(nodeButton(1), { key: ' ' });
+    fireEvent.keyUp(nodeButton(1), { key: ' ' });
+    expect(storedExpanded()).toEqual([]);
+
+    // A fresh press arms row 4 (a leaf) but only row 4 may release it
+    nodeButton(4).focus();
+    fireEvent.keyDown(nodeButton(4), { key: ' ' });
+    fireEvent.keyUp(nodeButton(1), { key: ' ' });
+    fireEvent.keyDown(nodeButton(1), { key: ' ' });
+    fireEvent.keyUp(nodeButton(1), { key: ' ' });
+
+    expect(treeItem(4)).not.toHaveAttribute('aria-expanded');
+    expect(storedExpanded()).toEqual([]);
+  });
+});
+
+describe('CategoryTreeView ignores navigation keys with nothing to navigate', () => {
+  it('does not select, focus or persist anything for an empty tree', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1]));
+    const onSelect = vi.fn();
+    render(<CategoryTreeView categories={[]} selectedId={null} onSelect={onSelect} onAddChild={vi.fn()} />);
+
+    expect(screen.getByText('Нет категорий')).toBeInTheDocument();
+
+    const tree = screen.getByRole('tree');
+    for (const key of ['ArrowDown', 'ArrowUp', 'Home', 'End', 'ArrowRight', 'ArrowLeft', ' ']) {
+      fireEvent.keyDown(tree, { key });
+      fireEvent.keyUp(tree, { key });
+    }
+
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(storedExpanded()).toEqual([1]);
   });
 });
