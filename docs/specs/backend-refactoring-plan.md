@@ -1,6 +1,6 @@
 # План рефакторинга бэкенда CINERENTAL
 
-Статус: **шаг 0 выполнен; шаг 1 (A1) выполнен и закоммичен (`451daef1`)**.
+Статус: **шаг 0 выполнен; шаг 1 (A1) выполнен (`451daef1`); шаг 2 (A2) выполнен (`90940322`)**.
 Основание: внешний аудит `CINERENTAL-backend-audit-90d7e97` (архив вне репозитория,
 `/Users/anaskin/Downloads/temp/CINERENTAL-backend-audit-90d7e97.zip`), база аудита
 `90d7e97f894963d1897f3e13cd874d39ebe9069f`.
@@ -96,10 +96,13 @@
 - `backend/repositories/project.py:258-274`
 - `backend/repositories/base.py:143-165`
 
-- [ ] Отдельный красный тест: отказ на архивировании второй брони при `DELETE`
+- [x] Отдельный красный тест: отказ на архивировании второй брони при `DELETE`
   проекта; ни проект, ни брони не меняются.
-- [ ] В цикле вызывать `soft_delete(..., commit=False)`; `ProjectRepository.delete`
+- [x] В цикле вызывать `soft_delete(..., commit=False)`; `ProjectRepository.delete`
   уже делает `flush`; один `commit` после удаления проекта.
+
+Отчёт A2: `_bmad-output/specs/backend-refactoring-a2/`. Отдельный `flush` в
+`delete_project` удалён как дублирующий; обе ветки `except` сохранены.
 
 ### Шаг 3. A3 — атомарное удаление отдельной брони
 
@@ -231,3 +234,4 @@
 | 2026-12-18 | Изучен аудит и сверен с кодом `d70a97a6` | Составлен план; код не менялся | — |
 | 2026-12-18 | Шаг 0: прогон на одноразовых PostgreSQL 14.25 / Redis 6.2.24 (`TZ=UTC`) на `HEAD 87b21dc7`; миграция `a2d73ec15b94` на отдельной БД; проверка `tests/conftest.py`; таблица переходов состояний | `tests/unit`: 179 passed; `tests/integration`: 244 passed, 1 skipped; сбоев нет; runtime-код не менялся; созданы протокол и таблица состояний в `docs/specs/` | — |
 | 2026-12-21 | Шаг 1 (A1): BMAD-спека и build, атомарное завершение/отмена проекта, четыре слоя ревью | Коммит `451daef1`; `BaseRepository.soft_delete(commit=False)`, guard `rollback` в `BookingRepository.update`, каскад `update_project` с одним `commit`/`rollback`; 24 новых теста; `tests/unit`: 189 passed; `tests/integration`: 258 passed, 1 skipped; сбоев нет | `451daef1` |
+| 2026-12-22 | Шаг 2 (A2): BMAD-спека и build, атомарное удаление проекта, четыре слоя ревью | Коммит `90940322`; `delete_project` вызывает `soft_delete(..., commit=False)` в цикле, удалён дублирующий `flush`, один `commit` и `rollback` в обеих ветках `except`; 3 новых теста; `tests/unit`: 189 passed; `tests/integration`: 261 passed, 1 skipped; сбоев нет | `90940322` |
