@@ -1,6 +1,6 @@
 # План рефакторинга бэкенда CINERENTAL
 
-Статус: **шаг 0 выполнен, runtime-код не менялся**.
+Статус: **шаг 0 выполнен; шаг 1 (A1) выполнен и закоммичен (`451daef1`)**.
 Основание: внешний аудит `CINERENTAL-backend-audit-90d7e97` (архив вне репозитория,
 `/Users/anaskin/Downloads/temp/CINERENTAL-backend-audit-90d7e97.zip`), база аудита
 `90d7e97f894963d1897f3e13cd874d39ebe9069f`.
@@ -74,16 +74,20 @@
 - `backend/repositories/booking.py:823-843`
 - `backend/repositories/base.py:143-165`
 
-- [ ] Красные интеграционные тесты для `COMPLETED` и `CANCELLED`: при отказе на
+- [x] Красные интеграционные тесты для `COMPLETED` и `CANCELLED`: при отказе на
   архивировании второй брони новой сессией проверить, что не изменились `status`
   проекта, `booking_status`, `deleted_at`, `actual_return_date` обеих броней.
-- [ ] Добавить `commit: bool = True` в `BaseRepository.soft_delete`; при
+- [x] Добавить `commit: bool = True` в `BaseRepository.soft_delete`; при
   `commit=False` только `flush`, без `commit` и без внутреннего `rollback`.
-- [ ] В каскаде вызывать `booking_repository.update(booking, commit=False)` и
+- [x] В каскаде вызывать `booking_repository.update(booking, commit=False)` и
   `booking_repository.soft_delete(booking.id, commit=False)`, оставить один `commit`
   в конце сценария и один `rollback` в `except`.
-- [ ] Проверить успешный сценарий: уже `COMPLETED`/`CANCELLED` брони не меняются,
+- [x] Проверить успешный сценарий: уже `COMPLETED`/`CANCELLED` брони не меняются,
   `actual_return_date` сохранён, все обработанные брони архивированы.
+
+Фактически выполнен также guard `if commit: await self.session.rollback()` в
+`BookingRepository.update` (решение гейта BMAD); `BaseRepository.update` не менялся
+и оставлен на шаг 10. Отчёт A1: `_bmad-output/specs/backend-refactoring-a1/`.
 
 ### Шаг 2. A2 — атомарное удаление проекта
 
@@ -226,3 +230,4 @@
 | --- | --- | --- | --- |
 | 2026-12-18 | Изучен аудит и сверен с кодом `d70a97a6` | Составлен план; код не менялся | — |
 | 2026-12-18 | Шаг 0: прогон на одноразовых PostgreSQL 14.25 / Redis 6.2.24 (`TZ=UTC`) на `HEAD 87b21dc7`; миграция `a2d73ec15b94` на отдельной БД; проверка `tests/conftest.py`; таблица переходов состояний | `tests/unit`: 179 passed; `tests/integration`: 244 passed, 1 skipped; сбоев нет; runtime-код не менялся; созданы протокол и таблица состояний в `docs/specs/` | — |
+| 2026-12-21 | Шаг 1 (A1): BMAD-спека и build, атомарное завершение/отмена проекта, четыре слоя ревью | Коммит `451daef1`; `BaseRepository.soft_delete(commit=False)`, guard `rollback` в `BookingRepository.update`, каскад `update_project` с одним `commit`/`rollback`; 24 новых теста; `tests/unit`: 189 passed; `tests/integration`: 258 passed, 1 skipped; сбоев нет | `451daef1` |
