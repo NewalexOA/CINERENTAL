@@ -30,21 +30,17 @@ from backend.exceptions import (
     ValidationError,
 )
 from backend.models import ProjectPaymentStatus, ProjectStatus
-from backend.repositories import ShipmentRepository
 from backend.schemas import (
-    ClientInfo,
     DateFilterType,
-    EquipmentPrintItem,
     ProjectAcceptanceApply,
     ProjectBookingResponse,
     ProjectCreateWithBookings,
     ProjectPaymentStatusUpdate,
-    ProjectPrint,
     ProjectResponse,
     ProjectUpdate,
     ProjectWithBookings,
 )
-from backend.services import CategoryService, ProjectService
+from backend.services import ProjectService
 
 projects_router: APIRouter = APIRouter()
 
@@ -489,143 +485,6 @@ async def get_project_bookings(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except ValidationError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
-
-
-@typed_get(
-    projects_router,
-    '/{project_id}/print',
-    response_model=ProjectPrint,
-    summary='Get project print data',
-)
-async def get_project_print_data(
-    project_id: int,
-    db: Annotated[AsyncSession, Depends(get_db)],
-) -> ProjectPrint:
-    """Get project data for print form.
-
-    Args:
-        project_id: Project ID
-        db: Database session
-
-    Returns:
-        Project print data including client and equipment information
-
-    Raises:
-        HTTPException: If project not found or other error occurs
-    """
-    log = logger.bind(project_id=project_id)
-    log.debug('Getting project print data')
-
-    service = ProjectService(db)
-    category_service = CategoryService(db)
-    try:
-        # Get project with bookings
-        project = await service.get_project(project_id, with_bookings=True)
-        await db.refresh(project, ['client'])
-
-        # Create project response
-        project_response = ProjectResponse.model_validate(project, from_attributes=True)
-
-        # Create client info
-        client_info = ClientInfo(
-            id=project.client.id,
-            name=project.client.name,
-            company=project.client.company or '',
-            phone=project.client.phone or '',
-        )
-
-        # Get equipment items
-        equipment_items = []
-        total_liability = 0.0
-        show_dates_column = False
-
-        reference_start = project.start_date
-        reference_end = project.end_date
-        if reference_start is None or reference_end is None:
-            first_shipment = await ShipmentRepository(db).get_first_by_project(
-                project_id
-            )
-            if first_shipment is not None:
-                reference_start = first_shipment.start_date
-                reference_end = first_shipment.end_date
-
-        for booking in project.bookings:
-            # Ensure equipment data is loaded
-            await db.refresh(booking, ['equipment'])
-            equipment = booking.equipment
-
-            # Get equipment serial number and liability amount
-            serial_number = getattr(equipment, 'serial_number', None) or ''
-            liability_amount = getattr(equipment, 'liability_amount', 0.0) or 0.0
-            quantity = getattr(booking, 'quantity', 1) or 1
-
-            # Check if booking dates differ from the reference period
-            # (compare only dates, not time; skip when no period is set)
-            has_different_dates = False
-            if reference_start is not None and reference_end is not None:
-                booking_start_date = booking.start_date.date()
-                booking_end_date = booking.end_date.date()
-                reference_start_date = reference_start.date()
-                reference_end_date = reference_end.date()
-
-                has_different_dates = (
-                    booking_start_date != reference_start_date
-                    or booking_end_date != reference_end_date
-                )
-
-            # If any equipment has different dates, we need to show the dates column
-            if has_different_dates:
-                show_dates_column = True
-
-            # Get category hierarchy info
-            original_direct_category_id = getattr(equipment, 'category_id', None)
-            _, printable_categories = (
-                await category_service.get_print_hierarchy_and_sort_path(
-                    original_direct_category_id
-                )
-            )
-
-            # Create equipment item
-            equipment_item = EquipmentPrintItem(
-                id=equipment.id,
-                name=equipment.name,
-                serial_number=serial_number,
-                liability_amount=float(liability_amount),
-                quantity=quantity,
-                printable_categories=printable_categories,
-                start_date=booking.start_date,
-                end_date=booking.end_date,
-                has_different_dates=has_different_dates,
-            )
-
-            equipment_items.append(equipment_item)
-            total_liability += float(liability_amount)
-
-        # Create print form response
-        print_data = ProjectPrint(
-            project=project_response,
-            client=client_info,
-            equipment=equipment_items,
-            total_items=len(equipment_items),
-            total_liability=total_liability,
-            generated_at=datetime.now(),
-            show_dates_column=show_dates_column,
-        )
-
-        return print_data
-
-    except NotFoundError as e:
-        log.error('Project not found: {}', str(e))
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f'Project with ID {project_id} not found',
-        )
-    except Exception as e:
-        log.error('Error getting project print data: {}', str(e))
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f'Error retrieving project print data: {str(e)}',
-        )
 
 
 @typed_get(

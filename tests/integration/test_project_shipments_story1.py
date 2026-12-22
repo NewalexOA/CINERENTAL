@@ -50,14 +50,13 @@ async def test_create_empty_project_without_dates(
     assert body['end_date'] is None
     assert body['shipments'] == []
     assert body['bookings'] == []
+    assert body['next_shipment_number'] == 1
 
-    print_response = await async_client.get(f"/api/v1/projects/{data['id']}/print")
-    assert print_response.status_code == 200, print_response.text
-    assert print_response.json()['project']['start_date'] is None
-
+    # Project-level print routes were removed in story 2.
+    api_print = await async_client.get(f"/api/v1/projects/{data['id']}/print")
+    assert api_print.status_code == 404
     html_print = await async_client.get(f"/projects/{data['id']}/print")
-    assert html_print.status_code == 200, html_print.text
-    assert '—' in html_print.text
+    assert html_print.status_code == 404
 
 
 @pytest.mark.asyncio
@@ -696,20 +695,26 @@ async def test_print_with_null_plan_dates_and_differing_positions(
     assert response.status_code == 201, response.text
     project_id = response.json()['id']
 
-    api_print = await async_client.get(f'/api/v1/projects/{project_id}/print')
-    assert api_print.status_code == 200, api_print.text
-    data = api_print.json()
-    assert data['project']['start_date'] is None
-    assert data['project']['end_date'] is None
-    assert data['show_dates_column'] is True
-    assert len(data['equipment']) == 2
-    assert all(item['has_different_dates'] for item in data['equipment'])
+    detail = await async_client.get(f'/api/v1/projects/{project_id}')
+    assert detail.status_code == 200, detail.text
+    body = detail.json()
+    assert body['start_date'] is None
+    assert body['end_date'] is None
+    shipment_id = body['shipments'][0]['id']
 
-    web_print = await async_client.get(f'/projects/{project_id}/print')
-    assert web_print.status_code == 200, web_print.text
-    assert 'Даты оборудования' in web_print.text
-    assert 'Test Equipment' in web_print.text
-    assert 'Print second equipment' in web_print.text
+    shipment_print = await async_client.get(
+        f'/api/v1/projects/{project_id}/shipments/{shipment_id}/print'
+    )
+    assert shipment_print.status_code == 200, shipment_print.text
+    assert 'Даты оборудования' in shipment_print.text
+    assert 'Test Equipment' in shipment_print.text
+    assert 'Print second equipment' in shipment_print.text
+
+    # Old project-level print routes are gone.
+    assert (
+        await async_client.get(f'/api/v1/projects/{project_id}/print')
+    ).status_code == 404
+    assert (await async_client.get(f'/projects/{project_id}/print')).status_code == 404
 
 
 @pytest.mark.asyncio

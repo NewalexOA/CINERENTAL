@@ -10,6 +10,8 @@ import EquipmentDetailsPage from './features/equipment/pages/EquipmentDetailsPag
 import ProjectsPage from './features/projects/pages/ProjectsPage';
 import NewProjectPage from './features/projects/pages/NewProjectPage';
 import ProjectDetailsPage from './features/projects/pages/ProjectDetailsPage';
+import NewShipmentPage from './features/projects/pages/NewShipmentPage';
+import ShipmentPage from './features/projects/pages/ShipmentPage';
 import ProjectAcceptancePage from './features/projects/pages/ProjectAcceptancePage';
 import ProjectAddEquipmentPage from './features/projects/pages/ProjectAddEquipmentPage';
 import ScannerPage from './features/scanner/pages/ScannerPage';
@@ -37,6 +39,16 @@ function App() {
             <Route path="/projects" element={<ProjectsPage />} />
             <Route path="/projects/new" element={<NewProjectPage />} />
             <Route path="/projects/:id" element={<ProjectDetailsPage />} />
+            <Route path="/projects/:id/shipments/new" element={<NewShipmentPage />} />
+            <Route path="/projects/:id/shipments/:shipmentId" element={<ShipmentPage />} />
+            <Route
+              path="/projects/:id/shipments/:shipmentId/add-equipment"
+              element={<ProjectAddEquipmentPage />}
+            />
+            <Route
+              path="/projects/:id/shipments/:shipmentId/acceptance"
+              element={<ProjectAcceptancePage />}
+            />
             <Route path="/projects/:id/acceptance" element={<ProjectAcceptancePage />} />
             <Route path="/projects/:id/add-equipment" element={<ProjectAddEquipmentPage />} />
 

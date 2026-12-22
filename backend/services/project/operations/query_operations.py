@@ -9,15 +9,28 @@ from typing import Any, List, Optional, Tuple
 from loguru import logger
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from backend.constants.log_messages import ClientLogMessages, ProjectLogMessages
+from backend.core.timezone_utils import truncate_to_minute_utc
 from backend.exceptions import NotFoundError
 from backend.exceptions.messages import ProjectErrorMessages
-from backend.models import Project, ProjectPaymentStatus, ProjectStatus
+from backend.models import (
+    Client,
+    Project,
+    ProjectPaymentStatus,
+    ProjectStatus,
+    Shipment,
+)
 from backend.models.booking import Booking
 from backend.models.category import Category
 from backend.models.equipment import Equipment
-from backend.repositories import ClientRepository, ProjectRepository
+from backend.repositories import ClientRepository, ProjectRepository, ShipmentRepository
+
+
+def _escape_like(value: str) -> str:
+    """Escape LIKE wildcard characters in a user search term."""
+    return value.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
 
 
 class QueryOperations:
@@ -32,6 +45,7 @@ class QueryOperations:
         self.db_session = db_session
         self.repository = ProjectRepository(db_session)
         self.client_repository = ClientRepository(db_session)
+        self.shipment_repository = ShipmentRepository(db_session)
 
     async def get_projects(
         self,
@@ -248,3 +262,123 @@ class QueryOperations:
         )
 
         return base_query
+
+    async def get_shipment_bookings_paginated(
+        self,
+        project_id: int,
+        shipment_id: int,
+        query: Optional[str] = None,
+        category_id: Optional[int] = None,
+        date_filter: str = 'all',
+    ) -> Any:
+        """Get paginated positions of one shipment used by the shipment page.
+
+        Only positions of the selected shipment with
+        ``removed_from_shipment_at IS NULL`` are returned. Date comparisons use
+        minute-precision UTC equality against the shipment period (AD-13).
+
+        Args:
+            project_id: Project ID
+            shipment_id: Shipment ID
+            query: Search query (name, serial_number, barcode)
+            category_id: Filter by category
+            date_filter: 'all', 'different' or 'matching'
+
+        Returns:
+            SQLAlchemy Select query for pagination
+
+        Raises:
+            NotFoundError: If project or shipment is missing/deleted
+        """
+        log = logger.bind(project_id=project_id, shipment_id=shipment_id)
+        log.debug('Getting paginated shipment bookings with filters')
+
+        project = await self.repository.get_by_id(project_id)
+        if project is None:
+            log.warning(ProjectLogMessages.PROJECT_NOT_FOUND, project_id)
+            raise NotFoundError(
+                ProjectErrorMessages.PROJECT_NOT_FOUND.format(project_id),
+                details={'project_id': project_id},
+            )
+        shipment = await self.shipment_repository.get_by_project_and_id(
+            project_id, shipment_id
+        )
+        if shipment is None:
+            raise NotFoundError(
+                f'Shipment with ID {shipment_id} not found',
+                details={'project_id': project_id, 'shipment_id': shipment_id},
+            )
+
+        shipment_start = truncate_to_minute_utc(shipment.start_date).replace(
+            tzinfo=None
+        )
+        shipment_end = truncate_to_minute_utc(shipment.end_date).replace(tzinfo=None)
+        booking_start = func.date_trunc(
+            'minute', func.timezone('UTC', Booking.start_date)
+        )
+        booking_end = func.date_trunc('minute', func.timezone('UTC', Booking.end_date))
+        has_different_dates = or_(
+            booking_start != shipment_start,
+            booking_end != shipment_end,
+        )
+        contact_client = aliased(Client)
+
+        base_query = (
+            select(
+                Booking.id,
+                Booking.project_id,
+                Project.name.label('project_name'),
+                Booking.shipment_id,
+                Shipment.name.label('shipment_name'),
+                Booking.contact_client_id,
+                contact_client.name.label('contact_client_name'),
+                Booking.equipment_id,
+                Equipment.name.label('equipment_name'),
+                Equipment.serial_number,
+                Equipment.barcode,
+                Category.name.label('category_name'),
+                Category.id.label('category_id'),
+                Booking.start_date,
+                Booking.end_date,
+                Booking.booking_status,
+                Booking.payment_status,
+                Booking.quantity,
+                has_different_dates.label('has_different_dates'),
+            )
+            .join(Equipment, Booking.equipment_id == Equipment.id)
+            .outerjoin(Category, Equipment.category_id == Category.id)
+            .join(Shipment, Booking.shipment_id == Shipment.id)
+            .join(Project, Booking.project_id == Project.id)
+            .outerjoin(contact_client, Booking.contact_client_id == contact_client.id)
+            .where(
+                Booking.project_id == project_id,
+                Booking.shipment_id == shipment_id,
+                Booking.removed_from_shipment_at.is_(None),
+                Shipment.deleted_at.is_(None),
+                Project.deleted_at.is_(None),
+            )
+        )
+
+        if query and len(query.strip()) >= 3:
+            escaped = _escape_like(query.strip().lower())
+            search_term = f'%{escaped}%'
+            base_query = base_query.where(
+                or_(
+                    func.lower(Equipment.name).like(search_term, escape='\\'),
+                    func.lower(Equipment.serial_number).like(search_term, escape='\\'),
+                    func.lower(Equipment.barcode).like(search_term, escape='\\'),
+                )
+            )
+        if category_id:
+            base_query = base_query.where(Equipment.category_id == category_id)
+        if date_filter == 'different':
+            base_query = base_query.where(has_different_dates)
+        elif date_filter == 'matching':
+            base_query = base_query.where(
+                and_(
+                    booking_start == shipment_start,
+                    booking_end == shipment_end,
+                )
+            )
+
+        return base_query.order_by(Equipment.name, Booking.id)

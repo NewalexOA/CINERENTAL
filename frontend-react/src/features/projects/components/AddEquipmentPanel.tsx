@@ -617,6 +617,13 @@ export function AddEquipmentPanel({ project, shipment, onDone }: AddEquipmentPan
 
       // One refresh after the whole batch, as the legacy flow did.
       await queryClient.invalidateQueries({ queryKey: ['project', project.id] });
+      await queryClient.invalidateQueries({ queryKey: ['shipments', project.id] });
+      await queryClient.invalidateQueries({
+        queryKey: ['shipment', project.id, shipment.id],
+      });
+      await queryClient.invalidateQueries({
+        queryKey: ['shipment-bookings', project.id, shipment.id],
+      });
 
       if (result.errorCount === 0) {
         toast.success(`Добавлено позиций: ${result.successCount}`);

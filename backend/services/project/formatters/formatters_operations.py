@@ -3,12 +3,14 @@
 This module contains methods for formatting and transforming project data.
 """
 
-from typing import List
+from datetime import datetime
+from typing import List, Optional
 
 from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.constants.log_messages import BookingLogMessages, ProjectLogMessages
+from backend.core.timezone_utils import same_minute_utc
 from backend.exceptions import NotFoundError
 from backend.exceptions.messages import ProjectErrorMessages
 from backend.repositories import ClientRepository, ProjectRepository, ShipmentRepository
@@ -30,11 +32,21 @@ class FormattersOperations:
         self.client_repository = ClientRepository(db_session)
         self.shipment_repository = ShipmentRepository(db_session)
 
-    async def get_project_bookings(self, project_id: int) -> List[dict]:
-        """Get bookings for project.
+    async def get_project_bookings(
+        self,
+        project_id: int,
+        shipment_id: Optional[int] = None,
+        reference_start: Optional[datetime] = None,
+        reference_end: Optional[datetime] = None,
+    ) -> List[dict]:
+        """Get bookings for project or for one of its shipments.
 
         Args:
             project_id: Project ID
+            shipment_id: When set, only positions of this shipment that are not
+                explicitly removed are returned.
+            reference_start: Period start used for ``has_different_dates``.
+            reference_end: Period end used for ``has_different_dates``.
 
         Returns:
             List of bookings with equipment information
@@ -42,7 +54,7 @@ class FormattersOperations:
         Raises:
             NotFoundError: If project not found
         """
-        log = logger.bind(project_id=project_id)
+        log = logger.bind(project_id=project_id, shipment_id=shipment_id)
 
         # Check if project exists
         project = await self.repository.get_by_id(project_id)
@@ -61,32 +73,54 @@ class FormattersOperations:
             log.debug('No bookings found for project')
             return []
 
+        bookings = list(project_with_bookings.bookings)
+        use_minute_comparison = shipment_id is not None
+        if shipment_id is not None:
+            bookings = [
+                booking
+                for booking in bookings
+                if booking.shipment_id == shipment_id
+                and getattr(booking, 'removed_from_shipment_at', None) is None
+            ]
+        if not bookings:
+            log.debug('No bookings found for shipment')
+            return []
+
         # Format bookings with additional information
         result = []
-        bookings_count = len(project_with_bookings.bookings)
+        bookings_count = len(bookings)
         log.debug(BookingLogMessages.BOOKING_FORMATTING, bookings_count)
 
         # Prepare equipment repository for direct lookup
         equipment_repo = EquipmentRepository(self.db_session)
 
-        # When planned dates are absent, compare positions with the first
-        # shipment period (same fallback as the print endpoints).
-        reference_start = project.start_date
-        reference_end = project.end_date
         if reference_start is None or reference_end is None:
-            first_shipment = await self.shipment_repository.get_first_by_project(
-                project_id
-            )
-            if first_shipment is not None:
-                reference_start = first_shipment.start_date
-                reference_end = first_shipment.end_date
+            if shipment_id is not None:
+                shipment = await self.shipment_repository.get_by_project_and_id(
+                    project_id, shipment_id
+                )
+                if shipment is not None:
+                    reference_start = shipment.start_date
+                    reference_end = shipment.end_date
+            else:
+                reference_start = project.start_date
+                reference_end = project.end_date
+                # When planned dates are absent, compare positions with the
+                # first shipment period (same fallback as the print endpoints).
+                if reference_start is None or reference_end is None:
+                    first_shipment = (
+                        await self.shipment_repository.get_first_by_project(project_id)
+                    )
+                    if first_shipment is not None:
+                        reference_start = first_shipment.start_date
+                        reference_end = first_shipment.end_date
 
         # Ancestry paths let clients reproduce the print form ordering.
         # Resolved once per request rather than per booking.
         category_service = CategoryService(self.db_session)
         sort_path_map = await category_service.get_sort_path_map()
 
-        for booking in project_with_bookings.bookings:
+        for booking in bookings:
             # Get equipment information
             equipment = None
             if booking.equipment_id:
@@ -162,15 +196,21 @@ class FormattersOperations:
                 and reference_start
                 and reference_end
             ):
-                booking_start_date = booking.start_date.date()
-                booking_end_date = booking.end_date.date()
-                reference_start_date = reference_start.date()
-                reference_end_date = reference_end.date()
+                if use_minute_comparison:
+                    has_different_dates = not (
+                        same_minute_utc(booking.start_date, reference_start)
+                        and same_minute_utc(booking.end_date, reference_end)
+                    )
+                else:
+                    booking_start_date = booking.start_date.date()
+                    booking_end_date = booking.end_date.date()
+                    reference_start_date = reference_start.date()
+                    reference_end_date = reference_end.date()
 
-                has_different_dates = (
-                    booking_start_date != reference_start_date
-                    or booking_end_date != reference_end_date
-                )
+                    has_different_dates = (
+                        booking_start_date != reference_start_date
+                        or booking_end_date != reference_end_date
+                    )
 
             # Create booking dictionary with all required data
             booking_dict = {
@@ -294,6 +334,9 @@ class FormattersOperations:
             }
             for shipment in shipments
         ]
+        project_dict['next_shipment_number'] = (
+            await self.shipment_repository.get_next_number(project_id)
+        )
 
         log.debug(
             ProjectLogMessages.PROJECT_DICT_CONVERSION, project_id, len(bookings_data)

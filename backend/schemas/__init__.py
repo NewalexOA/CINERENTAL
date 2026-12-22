@@ -71,6 +71,13 @@ from backend.schemas.scan_session import (
     ScanSessionResponse,
     ScanSessionUpdate,
 )
+from backend.schemas.shipment import (
+    ShipmentBookingResponse,
+    ShipmentCreate,
+    ShipmentResponse,
+    ShipmentUpdate,
+    ShipmentWithBookings,
+)
 
 __all__ = [
     # Status enums
@@ -132,6 +139,12 @@ __all__ = [
     'DateFilterType',
     'ProjectBookingResponse',
     'ShipmentSummary',
+    # Shipment schemas
+    'ShipmentBookingResponse',
+    'ShipmentCreate',
+    'ShipmentResponse',
+    'ShipmentUpdate',
+    'ShipmentWithBookings',
     # Scan Session
     'EquipmentItemInput',
     'EquipmentItemResponse',

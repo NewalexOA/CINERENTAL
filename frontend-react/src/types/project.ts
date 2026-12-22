@@ -49,6 +49,7 @@ export interface Project {
   client?: Client;
   bookings?: Booking[];
   shipments?: ShipmentSummary[];
+  next_shipment_number?: number;
 }
 
 export interface ProjectBookingCreate {

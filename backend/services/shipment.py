@@ -1,0 +1,403 @@
+"""Shipment service module.
+
+Business operations for nested project shipments: listing, atomic creation
+with positions, detail, updates and shipment-scoped position queries.
+"""
+
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+
+from loguru import logger
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from backend.core.timezone_utils import ensure_timezone_aware, normalize_project_period
+from backend.exceptions import BusinessError, DateError, NotFoundError, ValidationError
+from backend.models import Client, Project, Shipment, ShipmentStatus
+from backend.repositories import ClientRepository, ProjectRepository, ShipmentRepository
+from backend.services.booking import BookingService
+from backend.services.project.formatters import FormattersOperations
+from backend.services.project.operations.booking_operations import BookingOperations
+from backend.services.project.operations.crud_operations import UNSET
+from backend.services.project.operations.query_operations import QueryOperations
+
+
+class ShipmentService:
+    """Service for managing project shipments."""
+
+    def __init__(self, db_session: AsyncSession) -> None:
+        """Initialize service.
+
+        Args:
+            db_session: Database session
+        """
+        self.db_session = db_session
+        self.repository = ShipmentRepository(db_session)
+        self.project_repository = ProjectRepository(db_session)
+        self.client_repository = ClientRepository(db_session)
+        self.booking_service = BookingService(db_session)
+        self.formatters_operations = FormattersOperations(db_session)
+        self.query_operations = QueryOperations(db_session)
+
+    async def _get_project_or_404(self, project_id: int) -> Project:
+        """Return a non-deleted project or raise NotFoundError."""
+        project = await self.project_repository.get_by_id(project_id)
+        if project is None:
+            raise NotFoundError(
+                f'Project with ID {project_id} not found',
+                details={'project_id': project_id},
+            )
+        return project
+
+    async def next_shipment_number(self, project_id: int) -> int:
+        """Return the next shipment number for the project."""
+        await self._get_project_or_404(project_id)
+        return await self.repository.get_next_number(project_id)
+
+    async def list_shipments(self, project_id: int) -> List[Shipment]:
+        """List non-deleted shipments of the project ordered by number."""
+        await self._get_project_or_404(project_id)
+        return await self.repository.get_by_project(project_id)
+
+    async def get_shipment(self, project_id: int, shipment_id: int) -> Shipment:
+        """Return one non-deleted shipment belonging to the project."""
+        await self._get_project_or_404(project_id)
+        shipment = await self.repository.get_by_project_and_id(project_id, shipment_id)
+        if shipment is None:
+            raise NotFoundError(
+                f'Shipment with ID {shipment_id} not found',
+                details={'project_id': project_id, 'shipment_id': shipment_id},
+            )
+        return shipment
+
+    async def get_shipment_with_project(
+        self, project_id: int, shipment_id: int
+    ) -> tuple[Project, Shipment]:
+        """Return the project and shipment pair after visibility checks."""
+        project = await self._get_project_or_404(project_id)
+        shipment = await self.repository.get_by_project_and_id(project_id, shipment_id)
+        if shipment is None:
+            raise NotFoundError(
+                f'Shipment with ID {shipment_id} not found',
+                details={'project_id': project_id, 'shipment_id': shipment_id},
+            )
+        return project, shipment
+
+    async def get_contact_client(self, shipment: Shipment) -> Optional[Client]:
+        """Return the shipment contact client, loading it when needed."""
+        contact_client = shipment.__dict__.get('contact_client')
+        if isinstance(contact_client, Client):
+            return contact_client
+        return await self.client_repository.get(
+            shipment.contact_client_id, include_deleted=True
+        )
+
+    async def shipment_to_dict(
+        self,
+        shipment: Shipment,
+        *,
+        project_name: str = '',
+        bookings: Optional[List[dict]] = None,
+    ) -> Dict[str, Any]:
+        """Convert a shipment ORM row into an API response dictionary."""
+        contact_client = await self.get_contact_client(shipment)
+        data: Dict[str, Any] = {
+            'id': shipment.id,
+            'project_id': shipment.project_id,
+            'project_name': project_name,
+            'number': shipment.number,
+            'name': shipment.name,
+            'contact_client_id': shipment.contact_client_id,
+            'contact_client_name': (
+                contact_client.name if contact_client is not None else ''
+            ),
+            'start_date': shipment.start_date,
+            'end_date': shipment.end_date,
+            'status': shipment.status,
+            'description': shipment.description,
+            'notes': shipment.notes,
+            'created_at': shipment.created_at,
+            'updated_at': shipment.updated_at,
+        }
+        if bookings is not None:
+            data['bookings'] = bookings
+        return data
+
+    async def get_shipment_detail(
+        self, project_id: int, shipment_id: int
+    ) -> Dict[str, Any]:
+        """Return shipment fields together with its positions."""
+        project, shipment = await self.get_shipment_with_project(
+            project_id, shipment_id
+        )
+        bookings = await self.formatters_operations.get_project_bookings(
+            project_id,
+            shipment_id=shipment.id,
+            reference_start=shipment.start_date,
+            reference_end=shipment.end_date,
+        )
+        return await self.shipment_to_dict(
+            shipment,
+            project_name=project.name,
+            bookings=bookings,
+        )
+
+    async def get_shipment_bookings(
+        self, project_id: int, shipment_id: int
+    ) -> List[dict]:
+        """Return positions of the selected shipment."""
+        _, shipment = await self.get_shipment_with_project(project_id, shipment_id)
+        return await self.formatters_operations.get_project_bookings(
+            project_id,
+            shipment_id=shipment.id,
+            reference_start=shipment.start_date,
+            reference_end=shipment.end_date,
+        )
+
+    async def get_shipment_bookings_paginated(
+        self,
+        project_id: int,
+        shipment_id: int,
+        query: Optional[str] = None,
+        category_id: Optional[int] = None,
+        date_filter: str = 'all',
+    ) -> Any:
+        """Return paginatable positions query for the selected shipment."""
+        await self.get_shipment_with_project(project_id, shipment_id)
+        return await self.query_operations.get_shipment_bookings_paginated(
+            project_id=project_id,
+            shipment_id=shipment_id,
+            query=query,
+            category_id=category_id,
+            date_filter=date_filter,
+        )
+
+    async def create_shipment(
+        self,
+        project_id: int,
+        bookings: List[Dict[str, Any]],
+        name: Optional[str] = None,
+        contact_client_id: Optional[int] = None,
+        start_date: Optional[datetime] = None,
+        end_date: Optional[datetime] = None,
+        description: Optional[str] = None,
+        notes: Optional[str] = None,
+    ) -> Shipment:
+        """Create a shipment with at least one position atomically.
+
+        The project row is locked, the number is allocated including
+        soft-deleted shipments, and any position error rolls back the whole
+        scenario.
+
+        Args:
+            project_id: Parent project ID
+            bookings: Position payloads (equipment_id, start_date, end_date,
+                quantity)
+            name: Optional shipment name; defaults to «Отгрузка №N»
+            contact_client_id: Explicit contact client; defaults to the
+                current project main client
+            start_date: Requested period start (must be sent with end_date)
+            end_date: Requested period end (must be sent with start_date)
+            description: Optional shipment description
+            notes: Optional shipment notes
+
+        Returns:
+            Created shipment ORM instance
+
+        Raises:
+            ValidationError: Invalid payload or explicit contact
+            DateError: Invalid shipment or position dates
+            NotFoundError: Project or equipment not found/deleted
+            AvailabilityError: Equipment is unavailable for a position
+        """
+        log = logger.bind(project_id=project_id, bookings_count=len(bookings))
+
+        raw_bookings = [
+            item.model_dump() if hasattr(item, 'model_dump') else item
+            for item in bookings
+        ]
+        if not raw_bookings:
+            raise ValidationError(
+                'Shipment must contain at least one position',
+                details={'project_id': project_id},
+            )
+        if (start_date is None) != (end_date is None):
+            raise DateError(
+                'Shipment start_date and end_date must be provided together',
+                details={
+                    'start_date': start_date.isoformat() if start_date else None,
+                    'end_date': end_date.isoformat() if end_date else None,
+                },
+            )
+        if name is not None:
+            name = str(name).strip()
+            if not name:
+                raise ValidationError(
+                    'Shipment name cannot be empty',
+                    details={'project_id': project_id},
+                )
+
+        requested_period: Optional[tuple[datetime, datetime]] = None
+        if start_date is not None and end_date is not None:
+            requested_start, requested_end = normalize_project_period(
+                ensure_timezone_aware(start_date),
+                ensure_timezone_aware(end_date),
+            )
+            requested_start = ensure_timezone_aware(requested_start)
+            requested_end = ensure_timezone_aware(requested_end)
+            if requested_start >= requested_end:
+                raise DateError(
+                    'Shipment end date must be after start date',
+                    start_date=requested_start,
+                    end_date=requested_end,
+                )
+            requested_period = (requested_start, requested_end)
+
+        normalized_bookings = [
+            BookingOperations._validate_booking_item(index, booking_data)
+            for index, booking_data in enumerate(raw_bookings)
+        ]
+
+        try:
+            project = await self.project_repository.get_by_id_for_update(project_id)
+            if project is None or project.deleted_at is not None:
+                raise NotFoundError(
+                    f'Project with ID {project_id} not found',
+                    details={'project_id': project_id},
+                )
+
+            if contact_client_id is None:
+                resolved_contact_id = project.client_id
+            else:
+                contact_client = await self.client_repository.get(contact_client_id)
+                if contact_client is None:
+                    raise ValidationError(
+                        f'Contact client with ID {contact_client_id} not found',
+                        details={
+                            'contact_client_id': contact_client_id,
+                            'project_id': project_id,
+                        },
+                    )
+                resolved_contact_id = contact_client_id
+
+            if requested_period is not None:
+                shipment_start, shipment_end = requested_period
+            elif project.start_date is not None and project.end_date is not None:
+                shipment_start = ensure_timezone_aware(project.start_date)
+                shipment_end = ensure_timezone_aware(project.end_date)
+            else:
+                shipment_start = min(item['start_date'] for item in normalized_bookings)
+                shipment_end = max(item['end_date'] for item in normalized_bookings)
+
+            number = await self.repository.get_next_number(project_id)
+            shipment_name = name if name is not None else f'Отгрузка №{number}'
+            shipment = Shipment(
+                project_id=project.id,
+                number=number,
+                name=shipment_name,
+                contact_client_id=resolved_contact_id,
+                start_date=shipment_start,
+                end_date=shipment_end,
+                status=ShipmentStatus.DRAFT,
+                description=description,
+                notes=notes,
+            )
+            await self.repository.create(shipment)
+
+            for item in normalized_bookings:
+                await self.booking_service.create_booking(
+                    client_id=project.client_id,
+                    equipment_id=item['equipment_id'],
+                    start_date=item['start_date'],
+                    end_date=item['end_date'],
+                    total_amount=0,
+                    deposit_amount=0,
+                    project_id=project.id,
+                    shipment_id=shipment.id,
+                    quantity=item['quantity'],
+                    notes=None,
+                    commit=False,
+                )
+
+            await self.db_session.commit()
+            await self.db_session.refresh(shipment, ['contact_client'])
+            log.info(
+                'Shipment created (ID: {}, project ID: {}, number: {})',
+                shipment.id,
+                project.id,
+                number,
+            )
+            return shipment
+        except BusinessError:
+            await self.db_session.rollback()
+            raise
+        except Exception as e:
+            await self.db_session.rollback()
+            log.error('Failed to create shipment: {}', str(e))
+            raise
+
+    async def update_shipment(
+        self,
+        project_id: int,
+        shipment_id: int,
+        name: Any = UNSET,
+        description: Any = UNSET,
+        notes: Any = UNSET,
+    ) -> Shipment:
+        """Update shipment name/description/notes in this story."""
+        log = logger.bind(project_id=project_id, shipment_id=shipment_id)
+        try:
+            project = await self.project_repository.get_by_id_for_update(project_id)
+            if project is None or project.deleted_at is not None:
+                raise NotFoundError(
+                    f'Project with ID {project_id} not found',
+                    details={'project_id': project_id},
+                )
+            shipment = await self.repository.get_by_project_and_id_for_update(
+                project_id, shipment_id
+            )
+            if shipment is None:
+                raise NotFoundError(
+                    f'Shipment with ID {shipment_id} not found',
+                    details={'project_id': project_id, 'shipment_id': shipment_id},
+                )
+
+            if name is not UNSET:
+                if name is None:
+                    raise ValidationError(
+                        'Shipment name cannot be empty',
+                        details={
+                            'project_id': project_id,
+                            'shipment_id': shipment_id,
+                        },
+                    )
+                trimmed_name = str(name).strip()
+                if not trimmed_name:
+                    raise ValidationError(
+                        'Shipment name cannot be empty',
+                        details={
+                            'project_id': project_id,
+                            'shipment_id': shipment_id,
+                        },
+                    )
+                shipment.name = trimmed_name
+            if description is not UNSET:
+                shipment.description = description
+            if notes is not UNSET:
+                shipment.notes = notes
+
+            await self.db_session.flush()
+            await self.db_session.commit()
+            refreshed = await self.repository.get_by_project_and_id(
+                project_id, shipment_id
+            )
+            log.info(
+                'Shipment updated (ID: {}, project ID: {})', shipment_id, project_id
+            )
+            return refreshed or shipment
+        except BusinessError:
+            await self.db_session.rollback()
+            raise
+        except Exception as e:
+            await self.db_session.rollback()
+            log.error('Failed to update shipment: {}', str(e))
+            raise

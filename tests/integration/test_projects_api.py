@@ -438,21 +438,12 @@ class TestProjectsAPIBookings:
         # Bookings list might be empty, which is fine
 
     @pytest.mark.asyncio
-    async def test_get_project_print_data(
+    async def test_get_project_print_data_removed(
         self, async_client: AsyncClient, test_project: Project
     ) -> None:
-        """Test getting project print data."""
-        # Act
+        """Old project-level print endpoint is removed in story 2."""
         response = await async_client.get(f'/api/v1/projects/{test_project.id}/print')
-
-        # Assert
-        assert response.status_code == 200
-        data = response.json()
-        assert 'project' in data
-        assert 'client' in data
-        assert 'equipment' in data
-        assert 'total_items' in data
-        assert data['project']['id'] == test_project.id
+        assert response.status_code == 404
 
 
 class TestProjectsAPIValidation:

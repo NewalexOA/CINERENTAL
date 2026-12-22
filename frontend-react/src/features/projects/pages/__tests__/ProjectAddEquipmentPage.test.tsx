@@ -2,7 +2,6 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-
 import ProjectAddEquipmentPage from '../ProjectAddEquipmentPage';
 import { categoriesService } from '../../../../services/categories';
 import { equipmentService } from '../../../../services/equipment';
@@ -62,12 +61,22 @@ function makeProject(overrides: Partial<Project> = {}): Project {
         end_date: '2026-05-31T12:00:00Z',
         status: ShipmentStatus.DRAFT,
       },
+      {
+        id: 102,
+        number: 2,
+        name: 'Вторая отгрузка',
+        contact_client_id: 1,
+        contact_client_name: 'Черных Максим',
+        start_date: '2026-06-01T09:00:00Z',
+        end_date: '2026-06-05T12:00:00Z',
+        status: ShipmentStatus.DRAFT,
+      },
     ],
     ...overrides,
   };
 }
 
-function renderPage(project: Project) {
+function renderPage(project: Project, path = '/projects/10/add-equipment') {
   vi.spyOn(projectsService, 'getById').mockResolvedValue(project);
   vi.spyOn(categoriesService, 'getAll').mockResolvedValue([]);
   vi.spyOn(equipmentService, 'getPaginated').mockResolvedValue({
@@ -77,16 +86,22 @@ function renderPage(project: Project) {
     page: 1,
     size: 20,
   } as never);
-
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-
   return render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={['/projects/10/add-equipment']}>
+      <MemoryRouter initialEntries={[path]}>
         <Routes>
           <Route path="/projects/:id/add-equipment" element={<ProjectAddEquipmentPage />} />
+          <Route
+            path="/projects/:id/shipments/:shipmentId/add-equipment"
+            element={<ProjectAddEquipmentPage />}
+          />
+          <Route
+            path="/projects/:id/shipments/:shipmentId"
+            element={<div>shipment page</div>}
+          />
           <Route path="/projects/:id" element={<div>project page</div>} />
         </Routes>
       </MemoryRouter>
@@ -109,52 +124,70 @@ afterEach(() => {
 });
 
 describe('ProjectAddEquipmentPage', () => {
-  it('labels the project, its status, client, period and position count', async () => {
+  it('labels the project, its status, client, shipment, period and position count', async () => {
     renderPage(makeProject());
-
     await screen.findByText('Добавить оборудование');
-
     const meta = screen.getByTestId('add-equipment-page-meta');
     expect(meta).toHaveTextContent('Проект:');
     expect(meta).toHaveTextContent('Шахты');
     expect(meta).toHaveTextContent('Активен');
     expect(meta).toHaveTextContent('Клиент:');
     expect(meta).toHaveTextContent('Черных Максим');
+    expect(meta).toHaveTextContent('Отгрузка:');
+    expect(meta).toHaveTextContent('Отгрузка №1');
     expect(meta).toHaveTextContent('Период отгрузки:');
     expect(meta).toHaveTextContent('12.02.2026 – 31.05.2026');
     expect(meta).toHaveTextContent('В проекте:');
     expect(meta).toHaveTextContent('3 позиции');
   });
 
-  it('returns to the project from «Назад к проекту»', async () => {
+  it('returns to the shipment from «Назад к отгрузке»', async () => {
     renderPage(makeProject());
-
     const back = await screen.findByTestId('add-equipment-back');
+    expect(back).toHaveTextContent('Назад к отгрузке');
     fireEvent.click(back);
+    expect(await screen.findByText('shipment page')).toBeInTheDocument();
+  });
 
-    expect(await screen.findByText('project page')).toBeInTheDocument();
+  it('uses the shipment from the nested route', async () => {
+    renderPage(makeProject(), '/projects/10/shipments/102/add-equipment');
+    await screen.findByText('Добавить оборудование');
+    const meta = screen.getByTestId('add-equipment-page-meta');
+    expect(meta).toHaveTextContent('Вторая отгрузка');
+    expect(meta).toHaveTextContent('01.06.2026 – 05.06.2026');
   });
 
   it('keeps the destination context in the page header, not the cart', async () => {
     renderPage(makeProject());
-
     const cart = await screen.findByTestId('add-equipment-cart');
     const meta = screen.getByTestId('add-equipment-page-meta');
     expect(meta).toHaveTextContent('Шахты');
     expect(meta).toHaveTextContent('12.02.2026 – 31.05.2026');
     expect(meta).toHaveTextContent(/В проекте:\s*3 позиции/);
     expect(meta).toHaveTextContent('Черных Максим');
-
     // The cart repeats nothing the header already says.
     expect(cart).not.toHaveTextContent('В проект «Шахты»');
     expect(cart).not.toHaveTextContent('Черных Максим');
   });
 
-  it('asks to create a shipment when the project has none', async () => {
-    renderPage(makeProject({ shipments: [] }));
-
+  it('shows «не найдено» when the project has no shipment number 1', async () => {
+    const project = makeProject({
+      shipments: [
+        {
+          id: 102,
+          number: 2,
+          name: 'Вторая отгрузка',
+          contact_client_id: 1,
+          contact_client_name: 'Черных Максим',
+          start_date: '2026-06-01T09:00:00Z',
+          end_date: '2026-06-05T12:00:00Z',
+          status: ShipmentStatus.DRAFT,
+        },
+      ],
+    });
+    renderPage(project);
     expect(await screen.findByTestId('add-equipment-no-shipment')).toHaveTextContent(
-      'Создайте отгрузку'
+      'не найдено',
     );
   });
 });

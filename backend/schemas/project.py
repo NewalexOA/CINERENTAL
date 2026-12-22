@@ -235,6 +235,11 @@ class ProjectWithBookings(ProjectResponse):
 
     bookings: List[BookingInProject]
     shipments: List[ShipmentSummary] = Field(default_factory=list)
+    next_shipment_number: int = Field(
+        default=1,
+        title='Next Shipment Number',
+        description='Number the next shipment of the project will receive',
+    )
 
     model_config = ConfigDict(
         from_attributes=True,

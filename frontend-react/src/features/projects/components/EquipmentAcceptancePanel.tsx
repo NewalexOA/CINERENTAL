@@ -68,7 +68,7 @@ import { cn, isInteractiveTarget } from '../../../lib/utils';
 import { Booking, BookingStatus } from '../../../services/bookings';
 import { projectsService } from '../../../services/projects';
 import { Equipment } from '../../../types/equipment';
-import { Project, ProjectStatus } from '../../../types/project';
+import { Project, ProjectStatus, ShipmentSummary } from '../../../types/project';
 import { equipmentApi } from '../../scanner/api/equipmentApi';
 import { useScanFeedback } from '../../scanner/hooks/useScanFeedback';
 import { BARCODE_REGEX, SCANNER_CONSTANTS } from '../../scanner/types/scanner.types';
@@ -103,6 +103,8 @@ import {
 
 interface EquipmentAcceptancePanelProps {
   project: Project;
+  /** When set, only positions of this shipment are shown and listed. */
+  shipment?: ShipmentSummary;
   /** Called after a successful submit — the page navigates back to the project. */
   onDone?: () => void;
   /** Called when the project becomes inapplicable — the page navigates back. */
@@ -280,7 +282,10 @@ interface InitialAcceptanceState {
  * No storage is written here: the function runs during render, so the write it
  * decides on is returned and executed once by the mount effect.
  */
-function resolveInitialState(project: Project): InitialAcceptanceState {
+function resolveInitialState(
+  project: Project,
+  bookings: Booking[],
+): InitialAcceptanceState {
   const defaultDate = moscowToday();
   const emptyAccepted = new Map<number, string>();
   const emptyReverted = new Set<number>();
@@ -308,7 +313,7 @@ function resolveInitialState(project: Project): InitialAcceptanceState {
   }
 
   if (isFreshDraft(draft)) {
-    const restored = buildRestoreState(draft, project.bookings ?? [], {
+    const restored = buildRestoreState(draft, bookings, {
       upgradeAcceptedDates: true,
     });
     if (!restored) {
@@ -1433,13 +1438,23 @@ function AcceptanceRow({
  */
 export function EquipmentAcceptancePanel({
   project,
+  shipment,
   onDone,
   onCancel,
 }: EquipmentAcceptancePanelProps) {
   const queryClient = useQueryClient();
   const isWide = useIsWideLayout();
+  const scopedBookings = useMemo(
+    () =>
+      shipment
+        ? (project.bookings ?? []).filter(
+            (booking) => booking.shipment_id === shipment.id,
+          )
+        : (project.bookings ?? []),
+    [project.bookings, shipment],
+  );
 
-  const [initial] = useState(() => resolveInitialState(project));
+  const [initial] = useState(() => resolveInitialState(project, scopedBookings));
   const [isDateChipOpen, setIsDateChipOpen] = useState(false);
   const [staleDraft, setStaleDraft] = useState<AcceptanceDraft | null>(initial.staleDraft);
   // `updated_at` of the draft in localStorage, for the draft card time.
@@ -1489,8 +1504,8 @@ export function EquipmentAcceptancePanel({
   const isRevertSession = project.status === ProjectStatus.COMPLETED;
 
   const bookings = useMemo(
-    () => [...(project.bookings ?? [])].sort(comparePrintOrder),
-    [project.bookings],
+    () => [...scopedBookings].sort(comparePrintOrder),
+    [scopedBookings],
   );
 
   const totalCount = bookings.length;
@@ -1753,7 +1768,7 @@ export function EquipmentAcceptancePanel({
   // — filtering only ever shrinks them — and a prune is reported once per
   // refetch that caused it, so the marks never vanish silently.
   useEffect(() => {
-    const eligible = (project.bookings ?? []).filter((booking) =>
+    const eligible = scopedBookings.filter((booking) =>
       ACCEPTABLE_SCAN_STATUSES.includes(booking.booking_status));
     const pending = new Set(eligible.filter((b) => !b.actual_return_date).map((b) => b.id));
     const returned = new Set(eligible.filter((b) => b.actual_return_date).map((b) => b.id));
@@ -1766,7 +1781,7 @@ export function EquipmentAcceptancePanel({
     setAcceptedIds(nextAccepted);
     setRevertedIds(nextReverted);
     toast.info('Часть отметок снята: статусы позиций изменились');
-  }, [project.bookings, acceptedIds, revertedIds]);
+  }, [scopedBookings, acceptedIds, revertedIds]);
 
   // Every edit of the open session is written to the draft: the chip date,
   // toggles, scans and prunes all end in a state change here. Restores and
@@ -1879,7 +1894,7 @@ export function EquipmentAcceptancePanel({
    * stays as it was.
    */
   const restoreDraft = (draft: AcceptanceDraft): boolean => {
-    const restored = buildRestoreState(draft, project.bookings ?? []);
+    const restored = buildRestoreState(draft, scopedBookings);
     if (!restored) {
       // An unreadable date would open a session that can never be submitted.
       clearDraft(project.id);
@@ -1989,6 +2004,14 @@ export function EquipmentAcceptancePanel({
       }
       queryClient.setQueryData(['project', project.id], updated);
       await queryClient.invalidateQueries({ queryKey: ['project', project.id] });
+      if (shipment) {
+        await queryClient.invalidateQueries({
+          queryKey: ['shipment', project.id, shipment.id],
+        });
+        await queryClient.invalidateQueries({
+          queryKey: ['shipment-bookings', project.id, shipment.id],
+        });
+      }
       toast.success('Приёмка применена');
       resetSession();
       onDone?.();

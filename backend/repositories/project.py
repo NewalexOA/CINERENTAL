@@ -39,19 +39,27 @@ class ProjectRepository(BaseRepository[Project]):
         """
         super().__init__(session=session, model=self.model)
 
-    async def create(self, project: Project) -> Project:
+    async def create(self, project: Project, commit: bool = False) -> Project:
         """Create new project.
 
         Args:
             project: Project to create
+            commit: Commit the transaction when True; default is flush-only.
 
         Returns:
             Created project
         """
-        self.session.add(project)
-        await self.session.flush()
-        await self.session.refresh(project)
-        return project
+        try:
+            self.session.add(project)
+            await self.session.flush()
+            await self.session.refresh(project)
+            if commit:
+                await self.session.commit()
+            return project
+        except Exception:
+            if commit:
+                await self.session.rollback()
+            raise
 
     async def get_by_id(self, project_id: Union[int, UUID]) -> Optional[Project]:
         """Get project by ID.
@@ -64,6 +72,20 @@ class ProjectRepository(BaseRepository[Project]):
         """
         query = select(Project).where(
             Project.id == project_id, Project.deleted_at.is_(None)
+        )
+        result = await self.session.execute(query)
+        return result.scalars().first()
+
+    async def get_by_id_for_update(self, project_id: int) -> Optional[Project]:
+        """Lock and return a project row by ID, including soft-deleted rows.
+
+        The caller must check ``deleted_at`` after acquiring the lock.
+        """
+        query = (
+            select(Project)
+            .where(Project.id == project_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
         result = await self.session.execute(query)
         return result.scalars().first()

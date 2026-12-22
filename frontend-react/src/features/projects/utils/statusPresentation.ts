@@ -24,6 +24,13 @@ export function getProjectStatusPresentation(
   );
 }
 
+/** Shipments reuse the same four statuses and their presentation. */
+export function getShipmentStatusPresentation(
+  status: string,
+): ProjectStatusPresentation {
+  return getProjectStatusPresentation(status);
+}
+
 export interface ProjectPaymentStatusPresentation extends ProjectStatusPresentation {
   dotClassName: string;
 }

@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft } from 'lucide-react';
@@ -10,17 +10,17 @@ import { ProjectStatusBadge } from '../components/ProjectStatusBadge';
 import { formatPeriod, positionsWord } from '../utils/addEquipmentSummary';
 
 /**
- * Equipment staging as a full page: the header names where the positions go,
- * and the panel below owns the scan, the catalogue and the cart.
+ * Equipment staging as a full page for a selected shipment.
+ *
+ * Nested routes use the shipment id from the URL; the legacy
+ * `/projects/:id/add-equipment` route resolves shipment number 1 among
+ * non-deleted shipments and shows "not found" when it is absent.
  */
 export default function ProjectAddEquipmentPage() {
-  const { id } = useParams<{ id: string }>();
+  const { id, shipmentId } = useParams<{ id: string; shipmentId?: string }>();
   const navigate = useNavigate();
   const projectId = Number(id);
-
-  const goBack = useCallback(() => {
-    navigate(`/projects/${projectId}`);
-  }, [navigate, projectId]);
+  const requestedShipmentId = shipmentId !== undefined ? Number(shipmentId) : null;
 
   const { data: project, isLoading, error } = useQuery({
     queryKey: ['project', projectId],
@@ -28,14 +28,28 @@ export default function ProjectAddEquipmentPage() {
     enabled: Number.isFinite(projectId) && projectId > 0,
   });
 
+  const shipment = useMemo(() => {
+    if (!project) return undefined;
+    if (requestedShipmentId !== null) {
+      return project.shipments?.find((item) => item.id === requestedShipmentId);
+    }
+    return project.shipments?.find((item) => item.number === 1);
+  }, [project, requestedShipmentId]);
+
+  const goBack = useCallback(() => {
+    if (shipment) {
+      navigate(`/projects/${projectId}/shipments/${shipment.id}`);
+      return;
+    }
+    navigate(`/projects/${projectId}`);
+  }, [navigate, projectId, shipment]);
+
   if (isLoading) {
     return <div className="p-8 text-center text-muted-foreground">Загрузка проекта...</div>;
   }
   if (error || !project) {
     return <div className="p-8 text-center text-destructive">Ошибка загрузки проекта</div>;
   }
-
-  const shipment = project.shipments?.find((item) => item.number === 1);
   if (!shipment) {
     return (
       <div className="flex h-full flex-col gap-4">
@@ -51,8 +65,11 @@ export default function ProjectAddEquipmentPage() {
           </Button>
           <h1 className="text-2xl font-bold tracking-tight">Добавить оборудование</h1>
         </div>
-        <div className="p-8 text-center text-muted-foreground" data-testid="add-equipment-no-shipment">
-          Создайте отгрузку, чтобы добавить оборудование.
+        <div
+          className="p-8 text-center text-muted-foreground"
+          data-testid="add-equipment-no-shipment"
+        >
+          Отгрузка: не найдено
         </div>
       </div>
     );
@@ -71,7 +88,7 @@ export default function ProjectAddEquipmentPage() {
           data-testid="add-equipment-back"
           onClick={goBack}
         >
-          <ArrowLeft className="mr-1 h-3 w-3" /> Назад к проекту
+          <ArrowLeft className="mr-1 h-3 w-3" /> Назад к отгрузке
         </Button>
 
         <div className="min-w-0">
@@ -92,6 +109,11 @@ export default function ProjectAddEquipmentPage() {
                 <span>{clientName}</span>
               </>
             )}
+            <span aria-hidden="true" className="text-border">
+              ·
+            </span>
+            <span className="text-muted-foreground">Отгрузка:</span>
+            <span>{shipment.name}</span>
             <span aria-hidden="true" className="text-border">
               ·
             </span>

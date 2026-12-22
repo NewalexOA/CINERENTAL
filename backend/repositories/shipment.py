@@ -5,9 +5,9 @@ This module provides repository functionality for the Shipment model.
 
 from typing import List, Optional
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import joinedload, selectinload
 
 from backend.models import Shipment
 from backend.repositories.base import BaseRepository
@@ -50,8 +50,62 @@ class ShipmentRepository(BaseRepository[Shipment]):
         conditions = [Shipment.id == shipment_id]
         if not include_deleted:
             conditions.append(Shipment.deleted_at.is_(None))
-        result = await self.session.execute(select(Shipment).where(*conditions))
-        return result.scalar_one_or_none()
+        query = (
+            select(Shipment)
+            .where(*conditions)
+            .options(joinedload(Shipment.contact_client))
+        )
+        result = await self.session.execute(query)
+        return result.unique().scalar_one_or_none()
+
+    async def get_by_project_and_id(
+        self,
+        project_id: int,
+        shipment_id: int,
+        include_deleted: bool = False,
+    ) -> Optional[Shipment]:
+        """Get a shipment by ID that belongs to the given project."""
+        conditions = [
+            Shipment.id == shipment_id,
+            Shipment.project_id == project_id,
+        ]
+        if not include_deleted:
+            conditions.append(Shipment.deleted_at.is_(None))
+        query = (
+            select(Shipment)
+            .where(*conditions)
+            .options(joinedload(Shipment.contact_client))
+        )
+        result = await self.session.execute(query)
+        return result.unique().scalar_one_or_none()
+
+    async def get_by_project_and_id_for_update(
+        self,
+        project_id: int,
+        shipment_id: int,
+    ) -> Optional[Shipment]:
+        """Lock and return a non-deleted shipment of the project."""
+        query = (
+            select(Shipment)
+            .where(
+                Shipment.id == shipment_id,
+                Shipment.project_id == project_id,
+                Shipment.deleted_at.is_(None),
+            )
+            .options(selectinload(Shipment.contact_client))
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        result = await self.session.execute(query)
+        return result.unique().scalar_one_or_none()
+
+    async def get_next_number(self, project_id: int) -> int:
+        """Return the next shipment number including soft-deleted rows."""
+        query = select(func.coalesce(func.max(Shipment.number), 0)).where(
+            Shipment.project_id == project_id
+        )
+        result = await self.session.execute(query)
+        return int(result.scalar_one() or 0) + 1
 
     async def get_by_project(
         self,

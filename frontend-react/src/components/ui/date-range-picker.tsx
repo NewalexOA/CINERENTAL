@@ -213,6 +213,7 @@ export function DateTimeRangePicker({
       <Popover open={open && !disabled} onOpenChange={handleOpenChange}>
         <PopoverTrigger asChild>
           <Button
+            type="button"
             variant="outline"
             size="icon"
             className="h-9 w-9 shrink-0"

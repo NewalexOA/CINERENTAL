@@ -2,7 +2,6 @@ import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { projectsService } from '../../../services/projects';
 import { clientsService } from '../../../services/clients';
-import { bookingsService, BookingUpdate } from '../../../services/bookings';
 import { ProjectStatus, ProjectCreate } from '../../../types/project';
 import { PaymentStatusChanger } from '../components/PaymentStatusChanger';
 import { Button } from '../../../components/ui/button';
@@ -25,17 +24,14 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogD
 import { Textarea } from '../../../components/ui/textarea';
 import { Input } from '../../../components/ui/input';
 import { Label } from '../../../components/ui/label';
-import { comparePrintOrder } from '../utils/bookingOrder';
-import { getPositionStatus } from '../utils/positionStatus';
 import { formatPeriod } from '../utils/addEquipmentSummary';
-import { projectStatusPresentation } from '../utils/statusPresentation';
+import { getShipmentStatusPresentation, projectStatusPresentation } from '../utils/statusPresentation';
 import { StatusBadge } from '../../../design-system/components/StatusBadge';
 import { PageHeader } from '../../../design-system/components/PageHeader';
-import { ArrowLeft, Trash2, Plus, User, Printer, Minus, Save, Edit, AlertTriangle, Check } from 'lucide-react';
+import { ArrowLeft, Trash2, Plus, User, Save, Edit, AlertTriangle } from 'lucide-react';
 import { useState, useEffect, useMemo } from 'react';
 import { toast } from 'sonner';
-import { DateRange } from 'react-day-picker';
-import { format, isSameMinute, isValid, parseISO } from 'date-fns';
+import { format, isValid, parseISO } from 'date-fns';
 import { DATE_FORMAT, TIME_FORMAT } from '../../../lib/date-formats';
 import { DateTimeRangePicker } from '../../../components/ui/date-range-picker';
 
@@ -102,21 +98,10 @@ export default function ProjectDetailsPage() {
     }
   }, [project, queryClient]);
 
-  // Stable display order (backend returns bookings unordered), matching the
-  // print form key for key: category ancestry, then serial number, then name.
-  // Also prevents the list from jumping when a booking is updated.
-  const sortedBookings = useMemo(
-    () => [...(project?.bookings ?? [])].sort(comparePrintOrder),
-    [project?.bookings]
-  );
-
-  const firstShipment = useMemo(
-    () => project?.shipments?.find((shipment) => shipment.number === 1),
+  const sortedShipments = useMemo(
+    () => [...(project?.shipments ?? [])].sort((a, b) => a.number - b.number),
     [project?.shipments]
   );
-
-  const referenceStart = firstShipment?.start_date ?? project?.start_date ?? null;
-  const referenceEnd = firstShipment?.end_date ?? project?.end_date ?? null;
 
   // Mutations
   const updateProjectMutation = useMutation({
@@ -134,65 +119,6 @@ export default function ProjectDetailsPage() {
       console.error(err);
     }
   });
-
-  const deleteBookingMutation = useMutation({
-    mutationFn: (bookingId: number) => bookingsService.delete(bookingId),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['project', projectId] });
-      toast.success('Бронирование удалено', { duration: 2000 });
-    },
-    onError: (err) => {
-      toast.error('Ошибка при обновлении бронирования');
-      console.error(err);
-    }
-  });
-
-  const updateBookingMutation = useMutation({
-    mutationFn: ({ id, data }: { id: number; data: BookingUpdate }) => bookingsService.update(id, data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['project', projectId] });
-      toast.success('Бронирование обновлено', { duration: 2000 });
-    },
-    onError: (err) => {
-      toast.error('Ошибка при обновлении бронирования');
-      console.error(err);
-    }
-  });
-
-  const handleDateUpdate = (bookingId: number, range: DateRange | undefined) => {
-    if (!range?.from || !range?.to) return;
-
-    // The picker re-commits the current value on blur (even without a change),
-    // so skip the request when dates are effectively unchanged — avoids a
-    // redundant PUT, availability re-check, and toast on every field blur.
-    const booking = project?.bookings?.find(b => b.id === bookingId);
-    if (
-      booking &&
-      isSameMinute(range.from, parseISO(booking.start_date)) &&
-      isSameMinute(range.to, parseISO(booking.end_date))
-    ) {
-      return;
-    }
-
-    updateBookingMutation.mutate({
-      id: bookingId,
-      data: {
-        start_date: range.from.toISOString(),
-        end_date: range.to.toISOString()
-      }
-    });
-  };
-
-  const handleQuantityChange = (bookingId: number, currentQuantity: number, change: 1 | -1) => {
-    const newQuantity = currentQuantity + change;
-    if (newQuantity > 0) {
-      updateBookingMutation.mutate({ id: bookingId, data: { quantity: newQuantity } });
-    } else {
-      if (confirm('Удалить эту позицию?')) {
-        deleteBookingMutation.mutate(bookingId);
-      }
-    }
-  };
 
   const handleSaveNotes = () => {
     updateProjectMutation.mutate({ notes: notes }, {
@@ -269,10 +195,6 @@ export default function ProjectDetailsPage() {
               <Button variant="outline" size="sm" className="h-7 px-2 text-xs @5xl:px-3" aria-label="Редактировать проект" onClick={() => setIsEditProjectOpen(true)}>
                 <Edit className="h-3 w-3 @5xl:mr-1" />
                 <span className="hidden @5xl:inline">Редактировать</span>
-              </Button>
-              <Button variant="outline" size="sm" className="h-7 px-2 text-xs @5xl:px-3" aria-label="Печать проекта" onClick={() => window.open(`http://localhost:8000/projects/${projectId}/print`, '_blank')}>
-                <Printer className="h-3 w-3 @5xl:mr-1" />
-                <span className="hidden @5xl:inline">Печать</span>
               </Button>
               <Select
                 value={project.status}
@@ -371,160 +293,70 @@ export default function ProjectDetailsPage() {
       </div>
 
       {/* Shipments */}
-      <div className="bg-card border rounded-md shadow-sm shrink-0" data-testid="project-shipments">
-        <div className="p-2 border-b flex justify-between items-center bg-muted/20">
+      <div className="bg-card border rounded-md shadow-sm flex-1 flex flex-col min-h-[240px] overflow-hidden" data-testid="project-shipments">
+        <div className="p-2 border-b flex justify-between items-center shrink-0 bg-muted/20">
           <h2 className="text-sm font-semibold flex items-center gap-2">
             Отгрузки
             <span className="bg-secondary text-secondary-foreground px-1.5 py-0.5 rounded-full text-[0.625rem]">
-              {project.shipments?.length || 0}
+              {sortedShipments.length}
             </span>
           </h2>
+          <Button
+            size="sm"
+            className="h-6 text-xs"
+            data-testid="create-shipment-open"
+            onClick={() => navigate(`/projects/${project.id}/shipments/new`)}
+          >
+            <Plus className="mr-1 h-3 w-3" /> Создать отгрузку
+          </Button>
         </div>
-        {project.shipments && project.shipments.length > 0 ? (
-          <Table className="text-xs">
-            <TableHeader>
-              <TableRow className="h-8">
-                <TableHead className="h-8 py-0">Название</TableHead>
-                <TableHead className="h-8 py-0">Контакт</TableHead>
-                <TableHead className="h-8 py-0">Период</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {project.shipments.map((shipment) => (
-                <TableRow key={shipment.id} className="h-8" data-testid={`shipment-row-${shipment.number}`}>
-                  <TableCell className="py-1 font-medium">{shipment.name}</TableCell>
-                  <TableCell className="py-1">{shipment.contact_client_name || '—'}</TableCell>
-                  <TableCell className="py-1">
-                    {formatPeriod(shipment.start_date, shipment.end_date)}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        ) : (
-          <div className="p-4 text-center text-xs text-muted-foreground">Отгрузок пока нет</div>
-        )}
-      </div>
-
-      {/* Equipment List */}
-      <div className="bg-card border rounded-md shadow-sm flex-1 flex flex-col min-h-[300px] overflow-hidden">
-        <div className="p-2 border-b flex justify-between items-center shrink-0 bg-muted/20">
-          <h2 className="text-sm font-semibold flex items-center gap-2">
-            Оборудование
-            <span className="bg-secondary text-secondary-foreground px-1.5 py-0.5 rounded-full text-[0.625rem]">
-              {project.bookings?.length || 0}
-            </span>
-          </h2>
-          <div className="flex items-center gap-2">
-            {(project.status === ProjectStatus.ACTIVE || project.status === ProjectStatus.COMPLETED) && (
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-6 text-xs"
-                data-testid="acceptance-open"
-                onClick={() => navigate(`/projects/${project.id}/acceptance`)}
-              >
-                <Check className="mr-1 h-3 w-3" /> Принять
-              </Button>
-            )}
-            <Button
-              size="sm"
-              className="h-6 text-xs"
-              data-testid="add-equipment-open"
-              disabled={!firstShipment}
-              title={!firstShipment ? 'Создайте отгрузку' : undefined}
-              onClick={() => navigate(`/projects/${project.id}/add-equipment`)}
-            >
-              <Plus className="mr-1 h-3 w-3" /> Добавить
-            </Button>
-            {!firstShipment && (
-              <span className="text-[0.625rem] text-muted-foreground">Создайте отгрузку</span>
-            )}
-          </div>
-        </div>
-
         <div className="flex-1 overflow-auto">
-          <Table className="text-xs">
-            <TableHeader>
-              <TableRow className="h-8">
-                <TableHead className="h-8 py-0">Оборудование</TableHead>
-                <TableHead className="h-8 py-0">Категория</TableHead>
-                <TableHead className="h-8 py-0 w-[240px]">Период</TableHead>
-                <TableHead className="h-8 py-0 w-[170px]">Статус позиции</TableHead>
-                <TableHead className="h-8 py-0 w-[100px] text-center">Кол-во</TableHead>
-                <TableHead className="h-8 py-0 w-[40px]"></TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {sortedBookings.length === 0 ? (
-                <TableRow><TableCell colSpan={6} className="h-24 text-center text-muted-foreground">Нет оборудования</TableCell></TableRow>
-              ) : sortedBookings.map((booking) => {
-                const isDifferentDates =
-                  referenceStart !== null &&
-                  referenceEnd !== null &&
-                  (!isSameMinute(parseISO(booking.start_date), parseISO(referenceStart)) ||
-                    !isSameMinute(parseISO(booking.end_date), parseISO(referenceEnd)));
-                const positionStatus = getPositionStatus(
-                  project.status,
-                  booking.booking_status,
-                  booking.actual_return_date,
-                );
-
-                return (
-                  <TableRow key={booking.id} className="h-8">
-                    <TableCell className="py-1 font-medium">
-                      <div className="flex flex-col">
-                        <Link to={`/equipment/${booking.equipment_id}`} className="hover:underline text-foreground hover:text-primary transition-colors">
-                          {booking.equipment_name || `Item #${booking.equipment_id}`}
+          {sortedShipments.length > 0 ? (
+            <Table className="text-xs">
+              <TableHeader>
+                <TableRow className="h-8">
+                  <TableHead className="h-8 py-0">Название</TableHead>
+                  <TableHead className="h-8 py-0">Контакт</TableHead>
+                  <TableHead className="h-8 py-0">Период</TableHead>
+                  <TableHead className="h-8 py-0">Статус</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {sortedShipments.map((shipment) => {
+                  const presentation = getShipmentStatusPresentation(shipment.status);
+                  return (
+                    <TableRow
+                      key={shipment.id}
+                      className="h-8 cursor-pointer"
+                      data-testid={`shipment-row-${shipment.number}`}
+                      onClick={() => navigate(`/projects/${project.id}/shipments/${shipment.id}`)}
+                    >
+                      <TableCell className="py-1 font-medium">
+                        <Link
+                          to={`/projects/${project.id}/shipments/${shipment.id}`}
+                          className="hover:underline hover:text-primary transition-colors"
+                          onClick={(event) => event.stopPropagation()}
+                        >
+                          {shipment.name}
                         </Link>
-                        <span className="text-[0.625rem] text-muted-foreground font-mono">{booking.barcode}</span>
-                      </div>
-                    </TableCell>
-                    <TableCell className="py-1 text-muted-foreground text-[0.625rem]">
-                      {booking.category_name || '-'}
-                    </TableCell>
-                    <TableCell className="py-1">
-                      <DateTimeRangePicker
-                        date={{
-                          from: parseISO(booking.start_date),
-                          to: parseISO(booking.end_date)
-                        }}
-                        setDate={(range) => handleDateUpdate(booking.id, range)}
-                        className={`h-7 ${isDifferentDates ? 'text-warning font-medium' : ''}`}
-                      />
-                    </TableCell>
-                    <TableCell className="py-1">
-                      <StatusBadge tone={positionStatus.tone}>
-                        {positionStatus.label}
-                      </StatusBadge>
-                    </TableCell>
-                    <TableCell className="py-1 text-center">
-                      {!booking.serial_number ? (
-                        <div className="flex items-center justify-center gap-1 border rounded-md p-0.5 w-fit mx-auto">
-                          <Button variant="ghost" size="icon" className="h-6 w-6" onClick={() => handleQuantityChange(booking.id, booking.quantity, -1)}>
-                            <Minus className="h-3 w-3" />
-                          </Button>
-                          <span className="w-5 text-center text-[0.625rem]">{booking.quantity}</span>
-                          <Button variant="ghost" size="icon" className="h-6 w-6" onClick={() => handleQuantityChange(booking.id, booking.quantity, 1)}>
-                            <Plus className="h-3 w-3" />
-                          </Button>
-                        </div>
-                      ) : (
-                        <span className="font-mono text-[0.625rem]">{booking.quantity}</span>
-                      )}
-                    </TableCell>
-                    <TableCell className="py-1">
-                      <Button variant="ghost" size="icon" className="h-6 w-6 text-destructive hover:text-destructive hover:bg-destructive/10" onClick={() => {
-                        if (confirm('Удалить эту позицию?')) deleteBookingMutation.mutate(booking.id);
-                      }}>
-                        <Trash2 className="h-3 w-3" />
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
+                      </TableCell>
+                      <TableCell className="py-1">{shipment.contact_client_name || '—'}</TableCell>
+                      <TableCell className="py-1">
+                        {formatPeriod(shipment.start_date, shipment.end_date)}
+                      </TableCell>
+                      <TableCell className="py-1">
+                        <StatusBadge tone={presentation.tone}>
+                          {presentation.label}
+                        </StatusBadge>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          ) : (
+            <div className="p-4 text-center text-xs text-muted-foreground">Отгрузок пока нет</div>
+          )}
         </div>
       </div>
 
