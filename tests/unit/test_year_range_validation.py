@@ -14,6 +14,7 @@ from pydantic import BaseModel, ValidationError
 
 from backend.schemas.booking import (
     BookingCreate,
+    BookingPatch,
     BookingResponse,
     BookingUpdate,
     BookingWithDetails,
@@ -171,7 +172,7 @@ class TestInputSchemasRejectBadYear:
         assert '2020-2100' in str(exc.value)
 
     def test_booking_update_rejects_year_0026(self) -> None:
-        """Verify BookingUpdate PATCH body rejects year 0026."""
+        """Verify BookingUpdate PUT body rejects year 0026."""
         with pytest.raises(ValidationError) as exc:
             BookingUpdate.model_validate({'start_date': BAD_YEAR, 'end_date': BAD_YEAR})
         assert '2020-2100' in str(exc.value)
@@ -187,6 +188,50 @@ class TestInputSchemasRejectBadYear:
         with pytest.raises(ValidationError) as exc:
             BookingUpdate.model_validate({'start_date': BAD_YEAR})
         assert '2020-2100' in str(exc.value)
+
+    def test_booking_patch_rejects_year_0026(self) -> None:
+        """Verify BookingPatch PATCH body rejects year 0026."""
+        with pytest.raises(ValidationError) as exc:
+            BookingPatch.model_validate({'start_date': BAD_YEAR, 'end_date': BAD_YEAR})
+        assert '2020-2100' in str(exc.value)
+
+    def test_booking_patch_accepts_patchable_fields(self) -> None:
+        """Verify BookingPatch accepts quantity, start_date and end_date."""
+        model = BookingPatch.model_validate(
+            {
+                'quantity': 2,
+                'start_date': GOOD_START,
+                'end_date': GOOD_END,
+            }
+        )
+        assert model.quantity == 2
+        assert model.start_date == GOOD_START
+        assert model.end_date == GOOD_END
+
+    def test_booking_patch_accepts_empty_body(self) -> None:
+        """Verify BookingPatch accepts an empty body with all fields unset."""
+        model = BookingPatch.model_validate({})
+        assert model.quantity is None
+        assert model.start_date is None
+        assert model.end_date is None
+        assert model.model_dump(exclude_unset=True) == {}
+
+    @pytest.mark.parametrize(
+        'payload',
+        [
+            {'booking_status': 'COMPLETED'},
+            {'payment_status': 'PAID'},
+            {'project_id': 1},
+        ],
+    )
+    def test_booking_patch_rejects_extra_fields(self, payload: dict[str, Any]) -> None:
+        """Verify BookingPatch rejects statuses and project_id."""
+        with pytest.raises(ValidationError) as exc:
+            BookingPatch.model_validate(payload)
+        errors = exc.value.errors()
+        assert len(errors) == 1
+        assert errors[0]['type'] == 'extra_forbidden'
+        assert errors[0]['loc'] == (next(iter(payload)),)
 
     def test_project_create_with_bookings_rejects_nested_bad_year(self) -> None:
         """Nested validation: outer dates valid, inner booking date bad."""

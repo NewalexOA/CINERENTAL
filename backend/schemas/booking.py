@@ -19,7 +19,8 @@ class BookingBase(BaseModel):
     """Base booking schema — shared fields for request and response models.
 
     Do NOT use directly as a request body. Year-range validation lives on
-    input schemas (BookingCreate / BookingUpdate) via YearRangeMixin.
+    input schemas (BookingCreate / BookingUpdate / BookingPatch) via
+    YearRangeMixin.
     """
 
     equipment_id: int = Field(
@@ -87,6 +88,33 @@ class BookingUpdate(YearRangeMixin):
         ser_json_bytes='utf8',
         ser_json_timedelta='iso8601',
         validate_default=True,
+    )
+
+
+class BookingPatch(YearRangeMixin):
+    """Partial booking update request schema for PATCH /api/v1/bookings/{id}.
+
+    Statuses are not accepted here; they are changed through
+    PUT /api/v1/bookings/{id} or the /status and /payment endpoints.
+    project_id is not accepted by PATCH and is not changed by these endpoints.
+    """
+
+    start_date: Optional[datetime] = Field(
+        None, title='Start Date', description='Start date of the booking'
+    )
+    end_date: Optional[datetime] = Field(
+        None, title='End Date', description='End date of the booking'
+    )
+    quantity: Optional[int] = Field(
+        None, title='Quantity', description='Quantity of equipment items'
+    )
+
+    model_config = ConfigDict(
+        from_attributes=True,
+        ser_json_bytes='utf8',
+        ser_json_timedelta='iso8601',
+        validate_default=True,
+        extra='forbid',
     )
 
 

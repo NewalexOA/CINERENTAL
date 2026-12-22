@@ -11,6 +11,7 @@ from backend.models.project import ProjectStatus
 from backend.schemas.booking import (
     BookingBase,
     BookingCreate,
+    BookingPatch,
     BookingResponse,
     BookingUpdate,
     BookingWithDetails,
@@ -81,6 +82,7 @@ __all__ = [
     # Booking schemas
     'BookingBase',
     'BookingCreate',
+    'BookingPatch',
     'BookingResponse',
     'BookingUpdate',
     'BookingWithDetails',

@@ -28,7 +28,7 @@ from backend.exceptions import AvailabilityError, NotFoundError
 from backend.exceptions.state_exceptions import StateError
 from backend.exceptions.validation_exceptions import ValidationError
 from backend.models import Booking, BookingStatus, Equipment, PaymentStatus
-from backend.schemas import BookingCreate, BookingResponse, BookingUpdate
+from backend.schemas import BookingCreate, BookingPatch, BookingResponse, BookingUpdate
 from backend.services import BookingService, ClientService
 
 bookings_router: APIRouter = APIRouter()
@@ -700,7 +700,7 @@ async def update_payment_status(
 )
 async def patch_booking(
     booking_id: int,
-    booking_update: BookingUpdate,
+    booking_update: BookingPatch,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> BookingResponse:
     """Partially update a booking.
