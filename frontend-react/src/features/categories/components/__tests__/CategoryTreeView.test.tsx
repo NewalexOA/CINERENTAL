@@ -1533,3 +1533,109 @@ describe('CategoryTreeView interrupted Space presses cannot activate', () => {
     expect(treeItem(1)).toHaveAttribute('aria-expanded', 'false');
   });
 });
+
+describe('CategoryTreeView ArrowLeft never targets a missing parent', () => {
+  // Row 2 keeps parent_id 1 although node 1 is gone from the data, so
+  // buildCategoryTree promotes it to a root while the stale id remains
+  const ORPHANS: Category[] = [
+    { id: 2, name: 'Линзы', parent_id: 1 },
+    { id: 3, name: 'Объективы', parent_id: 2 },
+    { id: 4, name: 'Свет', parent_id: null },
+  ];
+
+  beforeEach(() => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1]));
+  });
+
+  it('stays on the row when ArrowLeft has no parent in the data', () => {
+    const onSelect = vi.fn();
+    render(
+      <CategoryTreeView categories={ORPHANS} selectedId={2} onSelect={onSelect} onAddChild={vi.fn()} />,
+    );
+
+    nodeButton(2).focus();
+    const notCancelled = fireEvent.keyDown(nodeButton(2), { key: 'ArrowLeft' });
+
+    // Nothing happened, so the event is left to the application
+    expect(notCancelled).toBe(true);
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(nodeButton(2));
+    expect(storedExpanded()).toEqual([1]);
+  });
+
+  it('stays on the row when a leaf points at a parent that is gone', () => {
+    const onSelect = vi.fn();
+    const categories = [...ORPHANS, { id: 5, name: 'Одиночные', parent_id: 42 }];
+    render(
+      <CategoryTreeView categories={categories} selectedId={5} onSelect={onSelect} onAddChild={vi.fn()} />,
+    );
+
+    nodeButton(5).focus();
+    const notCancelled = fireEvent.keyDown(nodeButton(5), { key: 'ArrowLeft' });
+
+    expect(notCancelled).toBe(true);
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(nodeButton(5));
+  });
+
+  it('never selects an id missing from the data with any arrow key', () => {
+    const onSelect = vi.fn();
+    render(
+      <CategoryTreeView categories={ORPHANS} selectedId={2} onSelect={onSelect} onAddChild={vi.fn()} />,
+    );
+
+    const present = new Set(ORPHANS.map((c) => c.id));
+    for (const key of ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End']) {
+      nodeButton(2).focus();
+      fireEvent.keyDown(nodeButton(2), { key });
+    }
+
+    expect(onSelect.mock.calls.map(([id]) => id).filter((id) => !present.has(id))).toEqual([]);
+    expect(onSelect.mock.calls.map(([id]) => id)).not.toContain(undefined);
+  });
+
+  it('still collapses an open branch and still moves to an existing parent', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1, 2]));
+    const onSelect = vi.fn();
+    render(
+      <CategoryTreeView categories={REPRO_CATEGORIES} selectedId={3} onSelect={onSelect} onAddChild={vi.fn()} />,
+    );
+
+    // Row 3 is a leaf: ArrowLeft moves to its existing parent 2
+    nodeButton(3).focus();
+    fireEvent.keyDown(nodeButton(3), { key: 'ArrowLeft' });
+    expect(onSelect).toHaveBeenLastCalledWith(2);
+    expect(document.activeElement).toBe(nodeButton(2));
+
+    // Row 2 is expanded: ArrowLeft collapses it instead of moving
+    fireEvent.keyDown(nodeButton(2), { key: 'ArrowLeft' });
+    expect(treeItem(2)).toHaveAttribute('aria-expanded', 'false');
+    expect(storedExpanded()).toEqual([1]);
+
+    // Now collapsed: ArrowLeft moves to the existing parent 1
+    fireEvent.keyDown(nodeButton(2), { key: 'ArrowLeft' });
+    expect(onSelect).toHaveBeenLastCalledWith(1);
+    expect(document.activeElement).toBe(nodeButton(1));
+  });
+
+  it('expands the row reached by Tab after collapsing it with the chevron', async () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([1, 2]));
+    const user = userEvent.setup();
+    render(
+      <CategoryTreeView categories={REPRO_CATEGORIES} selectedId={2} onSelect={vi.fn()} onAddChild={vi.fn()} />,
+    );
+
+    fireEvent.click(treeItem(1).querySelector<HTMLElement>('button[aria-label="Свернуть"]')!);
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'false');
+    // Row 2 is hidden inside the collapsed branch and loses its tab stop
+    expect(document.querySelector('[data-category-node-id="2"]')).toBeNull();
+
+    screen.getByRole('button', { name: 'Добавить категорию' }).focus();
+    await user.tab();
+    expect(nodeButton(1)).toHaveFocus();
+
+    await user.keyboard('{Enter}');
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'true');
+    expect(storedExpanded().sort((a, b) => a - b)).toEqual([1, 2]);
+  });
+});

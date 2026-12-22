@@ -271,7 +271,10 @@ export const CategoryTreeView = memo(function CategoryTreeView({
         if (currentNode.hasChildren && expandedIds.has(rowId)) {
           e.preventDefault();
           toggleExpanded(rowId);
-        } else if (currentNode.parent_id) {
+        } else if (currentNode.parent_id != null && findNodeInTree(filteredTree, currentNode.parent_id)) {
+          // buildCategoryTree promotes a node whose parent is missing from the
+          // data to a root but keeps the stale parent_id, so the parent must
+          // be resolved in the tree before it can be focused or selected.
           e.preventDefault();
           selectAndFocus(currentNode.parent_id);
         }
