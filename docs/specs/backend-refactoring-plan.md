@@ -1,6 +1,6 @@
 # План рефакторинга бэкенда CINERENTAL
 
-Статус: **шаг 0 выполнен; шаг 1 (A1) выполнен (`451daef1`); шаг 2 (A2) выполнен (`90940322`)**.
+Статус: **шаг 0 выполнен; шаг 1 (A1) — `451daef1`; шаг 2 (A2) — `90940322`; шаг 3 (A3) — `e07f4c65`**.
 Основание: внешний аудит `CINERENTAL-backend-audit-90d7e97` (архив вне репозитория,
 `/Users/anaskin/Downloads/temp/CINERENTAL-backend-audit-90d7e97.zip`), база аудита
 `90d7e97f894963d1897f3e13cd874d39ebe9069f`.
@@ -111,15 +111,20 @@
 - `backend/repositories/base.py:114-128`
 - `backend/services/equipment.py:622-728`
 
-- [ ] Красный тест: при отказе освобождения оборудования бронь не удалена, статус
+- [x] Красный тест: при отказе освобождения оборудования бронь не удалена, статус
   оборудования не изменён.
-- [ ] Добавить `commit: bool = True` в `BaseRepository.delete`; при `False` только
+- [x] Добавить `commit: bool = True` в `BaseRepository.delete`; при `False` только
   `flush`.
-- [ ] В `BookingService.delete_booking`: удалить бронь с `commit=False`, вызвать
+- [x] В `BookingService.delete_booking`: удалить бронь с `commit=False`, вызвать
   `equipment_service.change_status(..., commit=False)`, один `commit` в конце;
   `rollback` на уровне сервиса.
-- [ ] Проверить правило последней `ACTIVE`/`OVERDUE` брони: другая активная бронь
+- [x] Проверить правило последней `ACTIVE`/`OVERDUE` брони: другая активная бронь
   удерживает оборудование в `RENTED`.
+
+Отчёт A3: `_bmad-output/specs/backend-refactoring-a3/`. Дополнительно в A3 добавлен
+guard `if commit` для `rollback` в `BaseRepository.update` (путь `change_status(..., commit=False)`)
+и убран дублирующий `rollback` из endpoint `DELETE /api/v1/bookings/{id}`; перед
+удалением брони берётся блокировка строки оборудования `FOR UPDATE`.
 
 ### Шаг 4. A4 — атомарное обновление документа
 
@@ -235,3 +240,4 @@
 | 2026-12-18 | Шаг 0: прогон на одноразовых PostgreSQL 14.25 / Redis 6.2.24 (`TZ=UTC`) на `HEAD 87b21dc7`; миграция `a2d73ec15b94` на отдельной БД; проверка `tests/conftest.py`; таблица переходов состояний | `tests/unit`: 179 passed; `tests/integration`: 244 passed, 1 skipped; сбоев нет; runtime-код не менялся; созданы протокол и таблица состояний в `docs/specs/` | — |
 | 2026-12-21 | Шаг 1 (A1): BMAD-спека и build, атомарное завершение/отмена проекта, четыре слоя ревью | Коммит `451daef1`; `BaseRepository.soft_delete(commit=False)`, guard `rollback` в `BookingRepository.update`, каскад `update_project` с одним `commit`/`rollback`; 24 новых теста; `tests/unit`: 189 passed; `tests/integration`: 258 passed, 1 skipped; сбоев нет | `451daef1` |
 | 2026-12-22 | Шаг 2 (A2): BMAD-спека и build, атомарное удаление проекта, четыре слоя ревью | Коммит `90940322`; `delete_project` вызывает `soft_delete(..., commit=False)` в цикле, удалён дублирующий `flush`, один `commit` и `rollback` в обеих ветках `except`; 3 новых теста; `tests/unit`: 189 passed; `tests/integration`: 261 passed, 1 skipped; сбоев нет | `90940322` |
+| 2026-12-22 | Шаг 3 (A3): BMAD-спека и build, атомарное удаление отдельной брони, четыре слоя ревью | Коммит `e07f4c65`; `BaseRepository.delete(commit=False)`, guard `rollback` в `BaseRepository.update`, `BookingService.delete_booking` с одним `commit`/`rollback`, блокировка оборудования `FOR UPDATE`, убран `rollback` из endpoint; 18 новых тестов; `tests/unit`: 197 passed; `tests/integration`: 271 passed, 1 skipped; сбоев нет | `e07f4c65` |
