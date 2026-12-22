@@ -1,6 +1,6 @@
 # План рефакторинга бэкенда CINERENTAL
 
-Статус: **шаг 0 выполнен; шаг 1 (A1) — `451daef1`; шаг 2 (A2) — `90940322`; шаг 3 (A3) — `e07f4c65`; шаг 4 (A4) — `1f491147`**.
+Статус: **шаг 0 выполнен; шаг 1 (A1) — `451daef1`; шаг 2 (A2) — `90940322`; шаг 3 (A3) — `e07f4c65`; шаг 4 (A4) — `1f491147`; шаг 5 (B2) — `1c8fdd72`**.
 Основание: внешний аудит `CINERENTAL-backend-audit-90d7e97` (архив вне репозитория,
 `/Users/anaskin/Downloads/temp/CINERENTAL-backend-audit-90d7e97.zip`), база аудита
 `90d7e97f894963d1897f3e13cd874d39ebe9069f`.
@@ -146,9 +146,14 @@ guard `if commit` для `rollback` в `BaseRepository.update` (путь `change
 
 Точка входа: `backend/api/v1/endpoints/equipment.py:297-301,337-341`.
 
-- [ ] Не пропускать `HTTPException` через общий `except Exception`: проверять длину
+- [x] Не пропускать `HTTPException` через общий `except Exception`: проверять длину
   до `try` или добавить `except HTTPException: raise` перед общим обработчиком.
-- [ ] HTTP-тесты: запрос длиной 255 → `200`, длиной 256 → `400` (не `500`).
+- [x] HTTP-тесты: запрос длиной 255 → `200`, длиной 256 → `400` (не `500`).
+
+Отчёт B2: `_bmad-output/specs/backend-refactoring-b2/`. Исправлены оба пагинированных
+endpoint каталога (`/paginated` и `/paginated-with-rental-status`), проверка длины
+вынесена до `try`; проверка `available_from >= available_to` на `/paginated` оставлена
+с прежним поведением (вне B2).
 
 ### Шаг 6. B1 — контракт `PATCH /api/v1/bookings/{id}`
 
@@ -246,3 +251,4 @@ guard `if commit` для `rollback` в `BaseRepository.update` (путь `change
 | 2026-12-22 | Шаг 2 (A2): BMAD-спека и build, атомарное удаление проекта, четыре слоя ревью | Коммит `90940322`; `delete_project` вызывает `soft_delete(..., commit=False)` в цикле, удалён дублирующий `flush`, один `commit` и `rollback` в обеих ветках `except`; 3 новых теста; `tests/unit`: 189 passed; `tests/integration`: 261 passed, 1 skipped; сбоев нет | `90940322` |
 | 2026-12-22 | Шаг 3 (A3): BMAD-спека и build, атомарное удаление отдельной брони, четыре слоя ревью | Коммит `e07f4c65`; `BaseRepository.delete(commit=False)`, guard `rollback` в `BaseRepository.update`, `BookingService.delete_booking` с одним `commit`/`rollback`, блокировка оборудования `FOR UPDATE`, убран `rollback` из endpoint; 18 новых тестов; `tests/unit`: 197 passed; `tests/integration`: 271 passed, 1 skipped; сбоев нет | `e07f4c65` |
 | 2026-12-22 | Шаг 4 (A4): BMAD-спека и build, атомарное обновление документа, четыре слоя ревью | Коммит `1f491147`; `DocumentService.update_document` проверяет переход до записи, обновляет `file_path`/`notes`/`status` с `repository.update(commit=False)` и одним `commit`/`rollback`; endpoint `PUT` вызывает сервис один раз; 57 новых тестов; `tests/unit`: 248 passed; `tests/integration`: 277 passed, 1 skipped; сбоев нет | `1f491147` |
+| 2026-12-22 | Шаг 5 (B2): BMAD-спека и build, ошибка длины поиска в каталоге, четыре слоя ревью | Коммит `1c8fdd72`; проверка длины `query` вынесена до `try` в `/equipment/paginated` и `/equipment/paginated-with-rental-status`; 15 новых HTTP-кейсов; на исходном коде 2 failed/11 passed (500 вместо 400); `tests/unit`: 248 passed; `tests/integration`: 292 passed, 1 skipped; сбоев нет | `1c8fdd72` |
