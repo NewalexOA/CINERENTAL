@@ -125,6 +125,14 @@ describe('CategoryTreeNode', () => {
     expect(screen.queryByText('7')).not.toBeInTheDocument();
   });
 
+  it('renders no badge element at all when the count is absent', () => {
+    render(nodeElement({ node: makeNode(1) }));
+
+    const spans = [...row().querySelectorAll('span')];
+    expect(spans).toHaveLength(1);
+    expect(spans[0]).toHaveTextContent('Категория 1');
+  });
+
   it('adds a subcategory via the + button and keeps it out of the tab order unless selected', () => {
     const onAddChild = vi.fn();
     const { rerender } = render(nodeElement({ onAddChild, selectedId: null }));

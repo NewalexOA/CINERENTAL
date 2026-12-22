@@ -229,10 +229,23 @@ describe('CategoryTreeView keyboard navigation', () => {
   it('does not toggle when another key is released after a Space press', () => {
     render(<Harness selectedId={1} />);
 
+    nodeButton(1).focus();
     fireEvent.keyDown(nodeButton(1), { key: ' ' });
     fireEvent.keyUp(nodeButton(1), { key: 'ArrowDown' });
 
     expect(treeItem(1)).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('does not toggle when another key is pressed while Space is held', () => {
+    render(<Harness selectedId={1} />);
+
+    nodeButton(1).focus();
+    fireEvent.keyDown(nodeButton(1), { key: ' ' });
+    fireEvent.keyDown(nodeButton(1), { key: 'a' });
+    fireEvent.keyUp(nodeButton(1), { key: ' ' });
+
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'false');
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]')).toEqual([]);
   });
 
   it('does not toggle when a modifier is held at Space keyup', () => {
@@ -499,6 +512,13 @@ describe('CategoryTreeView roving tabindex consistency', () => {
     expect(tabStops()[0]).toBe(nodeButton(2));
 
     fireEvent.click(screen.getByRole('button', { name: 'Свернуть' }));
+
+    expect(tabStops()).toHaveLength(1);
+    expect(tabStops()[0]).toBe(nodeButton(1));
+  });
+
+  it('gives the first visible row the tab stop when nothing is selected', () => {
+    render(<Harness selectedId={null} />);
 
     expect(tabStops()).toHaveLength(1);
     expect(tabStops()[0]).toBe(nodeButton(1));
