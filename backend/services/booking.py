@@ -65,6 +65,7 @@ class BookingService:
         quantity: int = 1,
         notes: Optional[str] = None,
         project_id: Optional[int] = None,
+        commit: bool = True,
     ) -> Booking:
         """Create new booking.
 
@@ -78,6 +79,9 @@ class BookingService:
             quantity: Quantity of equipment items (default: 1)
             notes: Additional notes (optional)
             project_id: Project ID (optional)
+            commit: Commit the transaction. Pass False to keep the booking
+                in the current transaction and commit it together with the
+                caller's other operations.
 
         Returns:
             Created booking with related objects loaded
@@ -202,7 +206,7 @@ class BookingService:
                 notes=notes,
                 project_id=project_id,
             )
-            created_booking = await self.repository.create(booking)
+            created_booking = await self.repository.create(booking, commit=commit)
 
             # Load related objects
             return await self.get_booking_with_relations(created_booking.id)

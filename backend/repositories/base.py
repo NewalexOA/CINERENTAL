@@ -64,26 +64,36 @@ class BaseRepository(Generic[ModelType]):
         result = await self.session.execute(query)
         return list(result.scalars().all())
 
-    async def create(self, instance: ModelType) -> ModelType:
+    async def create(self, instance: ModelType, commit: bool = True) -> ModelType:
         """Create new record.
 
         Args:
             instance: Model instance to create
+            commit: Commit the transaction. When False the change is only
+                flushed, no internal session.rollback() is performed on
+                exception, and the caller owns the transaction. When True a
+                single commit is performed on success and a single rollback
+                on exception.
 
         Returns:
             Created record
 
         Raises:
-            SQLAlchemyError: If database operation fails
+            SQLAlchemyError: If database operation fails. With commit=False
+                the exception propagates without an internal rollback and the
+                caller owns the transaction; with commit=True the session is
+                rolled back once before the exception is re-raised.
         """
         try:
             self.session.add(instance)
             await self.session.flush()
             await self.session.refresh(instance)
-            await self.session.commit()
+            if commit:
+                await self.session.commit()
             return instance
         except Exception as e:
-            await self.session.rollback()
+            if commit:
+                await self.session.rollback()
             raise e
 
     async def update(self, instance: ModelType, commit: bool = True) -> ModelType:

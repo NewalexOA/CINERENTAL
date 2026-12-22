@@ -2,10 +2,12 @@
 
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from backend.models import (
@@ -19,6 +21,7 @@ from backend.models import (
 )
 from backend.repositories.booking import BookingRepository
 from backend.repositories.project import ProjectRepository
+from backend.services.booking import BookingService
 
 
 async def create_project(db_session: AsyncSession, client: Client) -> Project:
@@ -565,3 +568,346 @@ class TestBaseRepositoryUpdate:
         assert commit_spy.await_count == 0
         assert rollback_spy.await_count == 0
         await db_session.rollback()
+
+
+def make_booking(client: Client, equipment: Equipment) -> Booking:
+    """Build an uncommitted booking for BaseRepository.create tests."""
+    start_date = datetime.now(timezone.utc) + timedelta(days=1)
+    return Booking(
+        client_id=client.id,
+        equipment_id=equipment.id,
+        start_date=start_date,
+        end_date=start_date + timedelta(days=3),
+        booking_status=BookingStatus.PENDING,
+        payment_status=PaymentStatus.PENDING,
+        total_amount=Decimal('0.00'),
+        deposit_amount=Decimal('0.00'),
+    )
+
+
+class TestBaseRepositoryCreate:
+    """CAP-4: BaseRepository.create transaction control."""
+
+    @pytest.mark.asyncio
+    async def test_commit_false_success_flushes_and_external_rollback_cancels(
+        self,
+        db_session: AsyncSession,
+        test_client: Client,
+        test_equipment: Equipment,
+    ) -> None:
+        """commit=False flushes/refreshes without commit; rollback cancels."""
+        booking = make_booking(test_client, test_equipment)
+        repository = BookingRepository(db_session)
+        commit_spy = AsyncMock(wraps=db_session.commit)
+        rollback_spy = AsyncMock(wraps=db_session.rollback)
+        flush_spy = AsyncMock(wraps=db_session.flush)
+        refresh_spy = AsyncMock(wraps=db_session.refresh)
+
+        with (
+            patch.object(db_session, 'commit', commit_spy),
+            patch.object(db_session, 'rollback', rollback_spy),
+            patch.object(db_session, 'flush', flush_spy),
+            patch.object(db_session, 'refresh', refresh_spy),
+        ):
+            created = await repository.create(booking, commit=False)
+
+            assert created is booking
+            assert created.id is not None
+            assert flush_spy.await_count == 1
+            assert refresh_spy.await_count == 1
+            assert commit_spy.await_count == 0
+            assert rollback_spy.await_count == 0
+            visible = await repository.get(created.id)
+            assert visible is not None
+
+        booking_id = booking.id
+        await db_session.rollback()
+
+        after_rollback = await repository.get(booking_id)
+        assert after_rollback is None
+
+    @pytest.mark.asyncio
+    async def test_commit_false_external_commit_persists_row(
+        self,
+        db_session: AsyncSession,
+        engine: AsyncEngine,
+        test_client: Client,
+        test_equipment: Equipment,
+    ) -> None:
+        """commit=False creation is persisted by an external commit."""
+        booking = make_booking(test_client, test_equipment)
+        repository = BookingRepository(db_session)
+        commit_spy = AsyncMock(wraps=db_session.commit)
+        rollback_spy = AsyncMock(wraps=db_session.rollback)
+        flush_spy = AsyncMock(wraps=db_session.flush)
+        refresh_spy = AsyncMock(wraps=db_session.refresh)
+
+        with (
+            patch.object(db_session, 'commit', commit_spy),
+            patch.object(db_session, 'rollback', rollback_spy),
+            patch.object(db_session, 'flush', flush_spy),
+            patch.object(db_session, 'refresh', refresh_spy),
+        ):
+            created = await repository.create(booking, commit=False)
+
+            assert created is booking
+            assert flush_spy.await_count == 1
+            assert refresh_spy.await_count == 1
+            assert commit_spy.await_count == 0
+            assert rollback_spy.await_count == 0
+
+        booking_id = booking.id
+        await db_session.commit()
+
+        session_factory = async_sessionmaker(engine)
+        async with session_factory() as session:
+            stored = await session.get(Booking, booking_id)
+            assert stored is not None
+            assert stored.client_id == test_client.id
+            assert stored.equipment_id == test_equipment.id
+
+    @pytest.mark.asyncio
+    async def test_commit_false_propagates_refresh_error_without_rollback(
+        self,
+        db_session: AsyncSession,
+        test_client: Client,
+        test_equipment: Equipment,
+    ) -> None:
+        """commit=False propagates refresh errors without an internal rollback."""
+        booking = make_booking(test_client, test_equipment)
+        repository = BookingRepository(db_session)
+        commit_spy = AsyncMock(wraps=db_session.commit)
+        rollback_spy = AsyncMock(wraps=db_session.rollback)
+        refresh_mock = AsyncMock(side_effect=RuntimeError('refresh failed'))
+
+        with (
+            patch.object(db_session, 'commit', commit_spy),
+            patch.object(db_session, 'rollback', rollback_spy),
+            patch.object(db_session, 'refresh', refresh_mock),
+        ):
+            with pytest.raises(RuntimeError, match='refresh failed'):
+                await repository.create(booking, commit=False)
+
+        assert commit_spy.await_count == 0
+        assert rollback_spy.await_count == 0
+        await db_session.rollback()
+
+    @pytest.mark.asyncio
+    async def test_commit_false_propagates_flush_error_without_rollback(
+        self,
+        db_session: AsyncSession,
+        test_client: Client,
+        test_equipment: Equipment,
+    ) -> None:
+        """commit=False propagates flush errors without an internal rollback."""
+        booking = make_booking(test_client, test_equipment)
+        repository = BookingRepository(db_session)
+        commit_spy = AsyncMock(wraps=db_session.commit)
+        rollback_spy = AsyncMock(wraps=db_session.rollback)
+        flush_mock = AsyncMock(side_effect=RuntimeError('flush failed'))
+
+        with (
+            patch.object(db_session, 'commit', commit_spy),
+            patch.object(db_session, 'rollback', rollback_spy),
+            patch.object(db_session, 'flush', flush_mock),
+        ):
+            with pytest.raises(RuntimeError, match='flush failed'):
+                await repository.create(booking, commit=False)
+
+        assert commit_spy.await_count == 0
+        assert rollback_spy.await_count == 0
+        await db_session.rollback()
+
+    @pytest.mark.asyncio
+    async def test_default_commit_true_commits_create(
+        self,
+        db_session: AsyncSession,
+        engine: AsyncEngine,
+        test_client: Client,
+        test_equipment: Equipment,
+    ) -> None:
+        """Default commit=True preserves the previous single commit behavior."""
+        booking = make_booking(test_client, test_equipment)
+        repository = BookingRepository(db_session)
+        commit_spy = AsyncMock(wraps=db_session.commit)
+        rollback_spy = AsyncMock(wraps=db_session.rollback)
+
+        with (
+            patch.object(db_session, 'commit', commit_spy),
+            patch.object(db_session, 'rollback', rollback_spy),
+        ):
+            created = await repository.create(booking)
+
+        assert created is booking
+        assert commit_spy.await_count == 1
+        assert rollback_spy.await_count == 0
+
+        session_factory = async_sessionmaker(engine)
+        async with session_factory() as session:
+            stored = await session.get(Booking, created.id)
+            assert stored is not None
+
+    @pytest.mark.asyncio
+    async def test_default_commit_true_rolls_back_on_error(
+        self,
+        db_session: AsyncSession,
+        engine: AsyncEngine,
+        test_client: Client,
+        test_equipment: Equipment,
+    ) -> None:
+        """Default commit=True preserves the previous single rollback on error."""
+        booking = make_booking(test_client, test_equipment)
+        repository = BookingRepository(db_session)
+        commit_spy = AsyncMock(wraps=db_session.commit)
+        rollback_spy = AsyncMock(wraps=db_session.rollback)
+        refresh_mock = AsyncMock(side_effect=RuntimeError('refresh failed'))
+
+        with (
+            patch.object(db_session, 'commit', commit_spy),
+            patch.object(db_session, 'rollback', rollback_spy),
+            patch.object(db_session, 'refresh', refresh_mock),
+        ):
+            with pytest.raises(RuntimeError, match='refresh failed'):
+                await repository.create(booking)
+
+        assert commit_spy.await_count == 0
+        assert rollback_spy.await_count == 1
+
+        session_factory = async_sessionmaker(engine)
+        async with session_factory() as session:
+            stored = await session.get(Booking, booking.id)
+            assert stored is None
+
+    @pytest.mark.asyncio
+    async def test_default_commit_true_commit_error_rolls_back_once(
+        self,
+        db_session: AsyncSession,
+        engine: AsyncEngine,
+        test_client: Client,
+        test_equipment: Equipment,
+    ) -> None:
+        """A failing default commit rolls back once and propagates."""
+        booking = make_booking(test_client, test_equipment)
+        client_id = test_client.id
+        equipment_id = test_equipment.id
+        repository = BookingRepository(db_session)
+        commit_mock = AsyncMock(side_effect=RuntimeError('commit failed'))
+        rollback_spy = AsyncMock(wraps=db_session.rollback)
+
+        with (
+            patch.object(db_session, 'commit', commit_mock),
+            patch.object(db_session, 'rollback', rollback_spy),
+        ):
+            with pytest.raises(RuntimeError, match='commit failed'):
+                await repository.create(booking)
+
+        assert commit_mock.await_count == 1
+        assert rollback_spy.await_count == 1
+
+        session_factory = async_sessionmaker(engine)
+        async with session_factory() as session:
+            stored = await session.scalar(
+                select(Booking.id).where(
+                    Booking.client_id == client_id,
+                    Booking.equipment_id == equipment_id,
+                )
+            )
+            assert stored is None
+
+
+class TestBookingServiceCreateCommitForwarding:
+    """CAP-4: BookingService.create_booking forwards commit to repository."""
+
+    @pytest.mark.asyncio
+    async def test_commit_false_forwarded_without_service_commit_or_rollback(
+        self,
+        db_session: AsyncSession,
+        test_client: Client,
+        test_equipment: Equipment,
+    ) -> None:
+        """commit=False is forwarded and service performs no commit/rollback."""
+        service = BookingService(db_session)
+        commit_spy = AsyncMock(wraps=db_session.commit)
+        rollback_spy = AsyncMock(wraps=db_session.rollback)
+        create_calls: list[bool] = []
+        original_create: Any = BookingRepository.create
+
+        async def recording_create(
+            repository: BookingRepository,
+            instance: Booking,
+            commit: bool = True,
+        ) -> Booking:
+            create_calls.append(commit)
+            result = await original_create(repository, instance, commit=commit)
+            return cast(Booking, result)
+
+        start_date = datetime.now(timezone.utc) + timedelta(days=1)
+        with (
+            patch.object(BookingRepository, 'create', recording_create),
+            patch.object(db_session, 'commit', commit_spy),
+            patch.object(db_session, 'rollback', rollback_spy),
+        ):
+            created = await service.create_booking(
+                client_id=test_client.id,
+                equipment_id=test_equipment.id,
+                start_date=start_date,
+                end_date=start_date + timedelta(days=3),
+                total_amount=100.0,
+                deposit_amount=20.0,
+                commit=False,
+            )
+            assert created.id is not None
+
+        assert create_calls == [False]
+        assert commit_spy.await_count == 0
+        assert rollback_spy.await_count == 0
+        await db_session.rollback()
+
+    @pytest.mark.asyncio
+    async def test_default_commit_true_preserved(
+        self,
+        db_session: AsyncSession,
+        engine: AsyncEngine,
+        test_client: Client,
+        test_equipment: Equipment,
+    ) -> None:
+        """Default call preserves commit=True forwarding and repository commit."""
+        service = BookingService(db_session)
+        commit_spy = AsyncMock(wraps=db_session.commit)
+        rollback_spy = AsyncMock(wraps=db_session.rollback)
+        create_calls: list[bool] = []
+        original_create: Any = BookingRepository.create
+
+        async def recording_create(
+            repository: BookingRepository,
+            instance: Booking,
+            commit: bool = True,
+        ) -> Booking:
+            create_calls.append(commit)
+            result = await original_create(repository, instance, commit=commit)
+            return cast(Booking, result)
+
+        start_date = datetime.now(timezone.utc) + timedelta(days=1)
+        with (
+            patch.object(BookingRepository, 'create', recording_create),
+            patch.object(db_session, 'commit', commit_spy),
+            patch.object(db_session, 'rollback', rollback_spy),
+        ):
+            created = await service.create_booking(
+                client_id=test_client.id,
+                equipment_id=test_equipment.id,
+                start_date=start_date,
+                end_date=start_date + timedelta(days=3),
+                total_amount=100.0,
+                deposit_amount=20.0,
+            )
+            booking_id = created.id
+
+        assert create_calls == [True]
+        assert commit_spy.await_count == 1
+        assert rollback_spy.await_count == 0
+
+        session_factory = async_sessionmaker(engine)
+        async with session_factory() as session:
+            stored = await session.get(Booking, booking_id)
+            assert stored is not None

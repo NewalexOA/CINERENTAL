@@ -195,15 +195,17 @@ async def create_booking(
             quantity=booking.quantity,
             notes=None,
             project_id=booking.project_id,
+            commit=False,
         )
+
+        # Create a proper BookingResponse object with all required fields
+        response = await _booking_to_response(booking_obj, db)
 
         # Commit transaction after booking creation
         logger.debug('Committing transaction after booking creation')
         await db.commit()
         logger.debug('Transaction committed successfully')
 
-        # Create a proper BookingResponse object with all required fields
-        response = await _booking_to_response(booking_obj, db)
         logger.debug('Booking created successfully: ID {}', booking_obj.id)
 
         return response
@@ -551,8 +553,11 @@ async def update_booking_status(
     booking_service = BookingService(db)
     try:
         booking_obj = await booking_service.change_status(
-            booking_id=booking_id, new_status=booking_status
+            booking_id=booking_id, new_status=booking_status, commit=False
         )
+
+        # Convert Booking object to BookingResponse
+        response = await _booking_to_response(booking_obj, db)
 
         # Commit transaction after status update
         logger.debug(
@@ -561,8 +566,6 @@ async def update_booking_status(
         await db.commit()
         logger.debug('Transaction committed successfully')
 
-        # Convert Booking object to BookingResponse
-        response = await _booking_to_response(booking_obj, db)
         logger.debug(
             'Status update successful. Booking ID: {}, New status: {}',
             booking_id,
@@ -572,6 +575,7 @@ async def update_booking_status(
         return response
     except NotFoundError:
         logger.error('Booking not found. ID: {}', booking_id)
+        await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f'Booking with ID {booking_id} not found',
@@ -580,6 +584,7 @@ async def update_booking_status(
         logger.error(
             'Invalid status transition. Booking ID: {}, Error: {}', booking_id, str(e)
         )
+        await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e),
@@ -646,16 +651,17 @@ async def update_payment_status(
                 )
 
         booking_obj = await booking_service.change_payment_status(
-            booking_id=booking_id, status=payment_status
+            booking_id=booking_id, status=payment_status, commit=False
         )
+
+        # Convert Booking object to BookingResponse
+        response = await _booking_to_response(booking_obj, db)
 
         # Commit transaction after payment status update
         logger.debug('Committing transaction after payment status update')
         await db.commit()
         logger.debug('Transaction committed successfully')
 
-        # Convert Booking object to BookingResponse
-        response = await _booking_to_response(booking_obj, db)
         logger.debug(
             'Payment status update successful. Booking ID: {}, New status: {}',
             booking_id,
@@ -665,6 +671,7 @@ async def update_payment_status(
         return response
     except NotFoundError:
         logger.error('Booking not found. ID: {}', booking_id)
+        await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f'Booking with ID {booking_id} not found',
@@ -675,6 +682,7 @@ async def update_payment_status(
             booking_id,
             str(e),
         )
+        await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e),
@@ -722,7 +730,9 @@ async def patch_booking(
     booking_service = BookingService(db)
     try:
         booking_obj = await booking_service.update_booking(
-            booking_id=booking_id, **booking_update.model_dump(exclude_unset=True)
+            booking_id=booking_id,
+            commit=False,
+            **booking_update.model_dump(exclude_unset=True),
         )
 
         if not booking_obj:
@@ -731,10 +741,11 @@ async def patch_booking(
                 detail=f'Booking with id {booking_id} not found',
             )
 
+        response = await _booking_to_response(booking_obj, db)
         await db.commit()
         logger.debug('Successfully updated booking {}', booking_id)
 
-        return await _booking_to_response(booking_obj, db)
+        return response
 
     except ValidationError as e:
         logger.error('Validation error updating booking {}: {}', booking_id, str(e))
