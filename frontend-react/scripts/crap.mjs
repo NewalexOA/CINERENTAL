@@ -95,8 +95,25 @@ export function walk(node, visit, stop = null) {
   }
 }
 
+/** Maps every node to the node that contains it (the parser does not set parents). */
+function indexParents(root) {
+  const parents = new Map();
+  walk(root, (node) => {
+    for (const key of Object.keys(node)) {
+      if (key === 'loc' || key === 'range' || key === 'parent') continue;
+      const value = node[key];
+      const children = Array.isArray(value) ? value : [value];
+      for (const child of children) {
+        if (child && typeof child === 'object' && typeof child.type === 'string') parents.set(child, node);
+      }
+    }
+  });
+  return parents;
+}
+
 /** Collect functions with their cyclomatic complexity (nested functions are counted separately). */
 export function analyzeFunctions(ast) {
+  const parents = indexParents(ast);
   const functions = [];
 
   const fnNodes = [];
@@ -121,22 +138,68 @@ export function analyzeFunctions(ast) {
       nested,
     );
 
-    const name = fn.id?.name ?? '(anonymous)';
+    const name = functionName(fn, parents.get(fn));
     functions.push({
-      name,
+      name: name ?? '(anonymous)',
+      matchName: name,
+      isAnon: name === null,
       line: fn.loc?.start?.line ?? 0,
       complexity,
-      isAnon: name.startsWith('(anonymous'),
+      start: fn.loc?.start ?? null,
+      end: fn.loc?.end ?? null,
+      // istanbul reports the function BODY, not the declaration: for
+      // `const Header = (...) => (\n <div .../>\n)` the body sits several lines
+      // below the declaration, so the body anchor is the reliable one.
+      bodyStart: fn.body?.loc?.start ?? fn.loc?.start ?? null,
     });
   }
 
   return functions;
 }
 
+/**
+ * Name istanbul would report for a function node: the identifier for named
+ * functions and declarations, the member key for class members and object
+ * methods (istanbul names `constructor`, getters and setters after their key),
+ * null when the function is anonymous. TypeScript parses class members as a
+ * FunctionExpression wrapped in a MethodDefinition, so the key lives on the
+ * parent node.
+ */
+function functionName(fn, parent) {
+  if (fn.id?.name) return fn.id.name;
+  const key = fn.key ?? parent?.key;
+  if (key?.type === 'Identifier') return key.name;
+  if (key?.type === 'StringLiteral') return String(key.value);
+  return null;
+}
+
 /** Position comparison of two {line, column} points; missing column counts as 0. */
 function pos(a, b) {
   if (a.line !== b.line) return a.line - b.line;
   return (a.column ?? 0) - (b.column ?? 0);
+}
+
+/** Lexicographic distance used for ranking candidates. */
+function posDist(a, b) {
+  return [Math.abs(a.line - b.line), Math.abs((a.column ?? 0) - (b.column ?? 0))];
+}
+
+/** Is `point` inside [start, end]? A null end column means "to the line end". */
+function within(start, point, end) {
+  if (pos(point, start) < 0) return false;
+  const limit = end.column === null || end.column === undefined
+    ? { line: end.line, column: Infinity }
+    : end;
+  return pos(point, limit) <= 0;
+}
+
+/** 0 for an exact or anonymous-to-anonymous name, 1 for a suffixed duplicate. */
+function nameRank(fn, m) {
+  const metaName = m.name ?? '';
+  if (fn.isAnon) return metaName.startsWith('(anonymous') ? 0 : 2;
+  if (metaName === fn.matchName) return 0;
+  const suffixed = /^(.*)_(\d+)$/.exec(metaName);
+  return suffixed && suffixed[1] === fn.matchName ? 1 : 2;
 }
 
 /**
@@ -147,8 +210,9 @@ function pos(a, b) {
  * once called, since there is nothing left to execute.
  */
 export function computeStatementCoverage(entry) {
-  const metas = Object.entries(entry.fnMap ?? {}).map(([id, meta]) => ({
+  const metas = Object.entries(entry.fnMap ?? {}).map(([id, meta], index) => ({
     id,
+    index,
     name: meta.name,
     line: meta.line ?? meta.loc?.start?.line ?? 0,
     start: meta.loc?.start ?? { line: meta.line ?? 0, column: 0 },
@@ -157,6 +221,10 @@ export function computeStatementCoverage(entry) {
       // A null end column means "any column on the end line"
       column: meta.loc?.end?.column ?? null,
     },
+    // `decl` is where istanbul saw the declaration (identifier or member key),
+    // `loc` is the body. Both are optional in hand-written fixtures.
+    declStart: meta.decl?.start ?? null,
+    bodyStart: meta.loc?.start ?? null,
   }));
 
   const stats = new Map(metas.map((m) => [m.id, { total: 0, covered: 0 }]));
@@ -181,46 +249,53 @@ export function computeStatementCoverage(entry) {
 }
 
 /**
- * One-to-one matching of AST functions to istanbul fnMap entries, ranked by
- * position and name and consumed greedily, so one coverage entry can never
- * be assigned to two functions.
+ * One-to-one matching of AST functions to istanbul fnMap entries.
  *
- * Candidate rules:
- *   - anonymous functions: positional match within LINE_TOLERANCE lines;
- *   - named functions: exact name match at any distance (istanbul may report
- *     the body start of a memo/useCallback-wrapped function instead of the
- *     declaration line);
- *   - fallback for named functions: a coverage entry whose name is
- *     "<fn.name>_<n>" (ast-v8-to-istanbul disambiguates duplicate names in
- *     one file with numeric suffixes, e.g. a second `same` becomes `same_2`).
- *     Suffix candidates rank below exact matches, so a real `same_2`
- *     function still wins its own entry over a suffixed duplicate.
+ * Every candidate pair is ranked by (see `rank`): exact body anchor first,
+ * then whether istanbul's location lies inside the function's own range, then
+ * name compatibility, then position, then the entry id. Pairs are consumed
+ * greedily in that order and each entry is used at most once, so an entry from
+ * another range can never be taken by a merely same-named function.
+ *
+ * Matching is positional, never ordinal: permuting the fnMap records (keeping
+ * ids and counters) yields the same binding. Functions left without a
+ * candidate keep coverage N/A instead of borrowing a distant entry.
  */
 export function matchFunctions(functions, metas) {
-  const pairs = [];
-  functions.forEach((fn, fi) => {
-    for (const m of metas) {
-      const dist = Math.abs(fn.line - m.line);
-      if (fn.isAnon) {
-        if (!m.name.startsWith('(anonymous')) continue;
-        if (dist > LINE_TOLERANCE) continue;
-        pairs.push({ fi, mi: m.id, dist, exact: true });
-        continue;
-      }
-      if (m.name === fn.name) {
-        pairs.push({ fi, mi: m.id, dist, exact: true });
-        continue;
-      }
-      const suffixed = /^(.*)_(\d+)$/.exec(m.name);
-      if (suffixed && suffixed[1] === fn.name) {
-        pairs.push({ fi, mi: m.id, dist, exact: false });
-      }
-    }
-  });
-  pairs.sort((a, b) => Number(b.exact) - Number(a.exact) || a.dist - b.dist);
-
+  const order = new Map(metas.map((m, i) => [m.id, i]));
   const result = new Array(functions.length).fill(null);
   const usedMetas = new Set();
+
+  const pairs = [];
+  functions.forEach((fn, fi) => {
+    const start = fn.start ?? { line: fn.line, column: 0 };
+    const end = fn.end ?? { line: fn.line, column: Infinity };
+    metas.forEach((m) => {
+      // Optional coordinates: a fixture without loc falls back to its line
+      const locStart = m.bodyStart ?? m.start ?? { line: m.line, column: 0 };
+      const anchor = m.bodyStart && fn.bodyStart && pos(m.bodyStart, fn.bodyStart) === 0 ? 0 : 1;
+      // istanbul's body location lies inside this function's own node range
+      const inside = within(start, locStart, end);
+      const name = nameRank(fn, m);
+      const distance = posDist(fn.bodyStart ?? start, locStart);
+      // A pair must be anchored exactly, sit inside the function's own range,
+      // or lie in the declaration region. Otherwise the entry measures another
+      // function and borrowing it would hide the gap instead of showing N/A.
+      if (anchor === 1 && !inside && distance[0] > LINE_TOLERANCE) return;
+      pairs.push({ fi, mi: m.id, anchor, inside: inside ? 0 : 1, name, distance, order: order.get(m.id) ?? 0 });
+    });
+  });
+
+  pairs.sort(
+    (a, b) =>
+      a.anchor - b.anchor ||
+      a.inside - b.inside ||
+      a.name - b.name ||
+      a.distance[0] - b.distance[0] ||
+      a.distance[1] - b.distance[1] ||
+      a.order - b.order,
+  );
+
   for (const p of pairs) {
     if (result[p.fi] !== null || usedMetas.has(p.mi)) continue;
     result[p.fi] = p.mi;
@@ -269,6 +344,7 @@ export function analyzeSource(source, entry, filePath) {
       complexity: fn.complexity,
       coverage,
       matched: metaId !== null,
+      matchedId: metaId,
       // Unmeasured coverage is scored conservatively as 0%
       crap: crap(fn.complexity, coverage ?? 0),
     };

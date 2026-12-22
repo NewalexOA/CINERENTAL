@@ -307,6 +307,235 @@ export function wrap(): number {
   });
 });
 
+// Fixtures below use the exact shape the installed converter emits
+// (ast-v8-to-istanbul): `decl` is the declaration position, `loc` is the
+// function BODY, and duplicate names in one file get numeric suffixes.
+const pt = (line, column) => ({ line, column });
+const stmt = (startLine, startColumn, endLine, endColumn) => ({
+  start: pt(startLine, startColumn),
+  end: pt(endLine, endColumn),
+});
+const record = (name, declLine, declColumn, bodyLine, bodyColumn, endLine, endColumn) => ({
+  name,
+  decl: { start: pt(declLine, declColumn), end: pt(declLine, endColumn) },
+  loc: { start: pt(bodyLine, bodyColumn), end: pt(endLine, endColumn) },
+  line: bodyLine,
+});
+
+// Captured from a real `vitest run --coverage` of this exact source:
+//   export function same(n) { if (n) return 1; return 2 }   -> record 0, 3/3
+//   export function wrapper() { function same(n) {...} }    -> records 1 and 2 (2/3)
+//   export function same_2(n) {...}                         -> record 3, 0/5
+//   export const demo = () => [() => 1, () => 2];           -> records 4, 5, 6
+const DUPLICATE_SOURCE = `export function same(n: boolean) { if (n) return 1; return 2 }
+export function wrapper() {
+  function same(n: boolean) { if (n) return 3; return 4 }
+  return same(true)
+}
+export function same_2(n: boolean) { if (n) return 5; if (!n) return 6; return 7 }
+export const demo = () => [() => 1, () => 2];
+`;
+
+const duplicateEntry = () => ({
+  fnMap: {
+    '0': record('same', 1, 16, 1, 33, 1, null),
+    '1': record('wrapper', 2, 16, 2, 26, 5, null),
+    '2': record('same_2', 3, 11, 3, 28, 3, null),
+    '3': record('same_2_2', 6, 16, 6, 35, 6, null),
+    '4': record('(anonymous_4)', 7, 13, 7, 26, 7, null),
+    '5': record('(anonymous_5)', 7, 26, 7, 33, 7, 34),
+    '6': record('(anonymous_6)', 7, 33, 7, 42, 7, 43),
+  },
+  statementMap: {
+    '0': stmt(1, 35, 1, 52),
+    '1': stmt(1, 42, 1, 52),
+    '2': stmt(1, 52, 1, 61),
+    '3': stmt(3, 30, 3, 47),
+    '4': stmt(3, 37, 3, 47),
+    '5': stmt(3, 47, 3, 56),
+    '6': stmt(4, 2, 4, null),
+    '7': stmt(6, 37, 6, 54),
+    '8': stmt(6, 44, 6, 54),
+    '9': stmt(6, 54, 6, 72),
+    '10': stmt(6, 62, 6, 72),
+    '11': stmt(6, 72, 6, 81),
+    '12': stmt(7, 13, 7, null),
+    '13': stmt(7, 26, 7, null),
+    '14': stmt(7, 33, 7, 34),
+    '15': stmt(7, 42, 7, 43),
+  },
+  s: { 0: 2, 1: 1, 2: 1, 3: 1, 4: 1, 5: 0, 6: 1, 7: 0, 8: 0, 9: 0, 10: 0, 11: 0, 12: 1, 13: 1, 14: 0, 15: 1 },
+  f: { 0: 2, 1: 1, 2: 1, 3: 0, 4: 1, 5: 0, 6: 1 },
+});
+
+describe('regression: duplicate and nested names bind to their own record', () => {
+  it('binds both `same` functions and the real `same_2` to distinct records', () => {
+    const rows = analyzeSource(DUPLICATE_SOURCE, duplicateEntry(), 'sample.ts');
+
+    const outer = rows.find((r) => r.name === 'same' && r.line === 1);
+    const inner = rows.find((r) => r.name === 'same' && r.line === 3);
+    const real = rows.find((r) => r.name === 'same_2');
+
+    // The upper `same` owns three executed instructions
+    expect(outer).toMatchObject({ matchedId: '0', coverage: 1 });
+    // The nested `same` is recorded as `same_2` and covers two of three
+    expect(inner).toMatchObject({ matchedId: '2' });
+    expect(inner.coverage).toBeCloseTo(2 / 3, 10);
+    expect(inner.crap).toBeCloseTo(4 * (1 / 3) ** 3 + 2, 10);
+    // The real `same_2` is recorded as `same_2_2` and is never executed
+    expect(real).toMatchObject({ matchedId: '3', coverage: 0 });
+    expect(real.crap).toBe(12); // C=3, coverage 0% -> 9 + 3
+    // No function of this file is left unmeasured
+    expect(rows.every((r) => r.coverage !== null)).toBe(true);
+  });
+
+  it('binds the same functions when fnMap records are reordered', () => {
+    const original = analyzeSource(DUPLICATE_SOURCE, duplicateEntry(), 'sample.ts');
+    const entry = duplicateEntry();
+    const reversed = Object.fromEntries(Object.entries(entry.fnMap).reverse());
+
+    const permuted = analyzeSource(DUPLICATE_SOURCE, { ...entry, fnMap: reversed }, 'sample.ts');
+
+    const shape = (rows) =>
+      rows.map((r) => `${r.name}@${r.line}:${r.matchedId}:${r.coverage}`).sort();
+    expect(shape(permuted)).toEqual(shape(original));
+  });
+
+  it('reports the never-called arrow of a pair as measured 0%, not N/A', () => {
+    const rows = analyzeSource(DUPLICATE_SOURCE, duplicateEntry(), 'sample.ts');
+    const arrows = rows.filter((r) => r.line === 7);
+
+    // AST order: the demo arrow, the first inner arrow, the second one
+    expect(arrows.map((r) => r.matchedId)).toEqual(['4', '5', '6']);
+    expect(arrows[1].coverage).toBe(0); // first inner arrow never called
+    expect(arrows[2].coverage).toBe(1); // second inner arrow called
+  });
+});
+
+describe('regression: body reported below the declaration is still measured', () => {
+  // `const Header = (...) => (` puts the body four lines below the declaration
+  const COMPONENT_SOURCE = `const Header = ({
+  className,
+  ...props
+}: Props) => (
+  <div
+    className={cn("flex", className)}
+    {...props}
+  />
+);
+`;
+
+  it('measures a component whose body starts below the declaration line', () => {
+    const entry = {
+      fnMap: {
+        // decl on the declaration line, body four lines below it
+        '0': record('(anonymous_0)', 1, 6, 5, 2, 9, 2),
+      },
+      statementMap: { '0': stmt(5, 2, 8, 5) },
+      s: { 0: 1 },
+      f: { 0: 1 },
+    };
+    const rows = analyzeSource(COMPONENT_SOURCE, entry, 'sample.tsx');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].matched).toBe(true);
+    expect(rows[0].coverage).toBe(1);
+    expect(rows[0].crap).toBe(1);
+  });
+
+  it('measures a constructor and getters named after their class keys', () => {
+    const source = `export class ApiError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ApiError';
+  }
+
+  get response(): unknown {
+    return undefined;
+  }
+}
+`;
+    const entry = {
+      fnMap: {
+        '0': record('constructor', 2, 2, 2, 31, 5, 3),
+        '1': record('response', 7, 2, 7, 26, 9, 3),
+      },
+      statementMap: {
+        '0': stmt(3, 4, 3, 20),
+        '1': stmt(4, 4, 4, 24),
+        '2': stmt(8, 4, 8, 22),
+      },
+      s: { 0: 1, 1: 1, 2: 0 },
+      f: { 0: 1, 1: 0 },
+    };
+    const rows = analyzeSource(source, entry, 'sample.ts');
+    const ctor = rows.find((r) => r.name === 'constructor');
+    const getter = rows.find((r) => r.name === 'response');
+
+    expect(ctor).toMatchObject({ matchedId: '0', coverage: 1 });
+    expect(getter).toMatchObject({ matchedId: '1', coverage: 0 });
+    expect(rows.every((r) => r.coverage !== null)).toBe(true);
+  });
+
+  it('binds identical names used in two different scopes separately', () => {
+    const source = `export function outer() {
+  function helper(n: number) {
+    if (n) return 1;
+    return 2;
+  }
+  return helper(1);
+}
+
+export function other() {
+  function helper(n: number) {
+    return n;
+  }
+  return helper(2);
+}
+`;
+    const entry = {
+      fnMap: {
+        '0': record('outer', 1, 16, 1, 24, 7, 1),
+        '1': record('helper', 2, 11, 2, 29, 5, 3),
+        '2': record('other', 9, 16, 9, 24, 14, 1),
+        '3': record('helper_2', 10, 11, 10, 29, 12, 3),
+      },
+      statementMap: {
+        '0': stmt(3, 4, 3, 20), // if (n)
+        '1': stmt(3, 9, 3, 17), // return 1
+        '2': stmt(4, 4, 4, 13), // return 2 (never reached)
+        '3': stmt(6, 2, 6, 17), // return helper(1)
+        '4': stmt(11, 4, 11, 13), // return n
+        '5': stmt(13, 2, 13, 17), // return helper(2)
+      },
+      s: { 0: 1, 1: 1, 2: 0, 3: 1, 4: 1, 5: 1 },
+      f: { 0: 1, 1: 1, 2: 1, 3: 1 },
+    };
+    const rows = analyzeSource(source, entry, 'sample.ts');
+    const first = rows.find((r) => r.name === 'helper' && r.line === 2);
+    const second = rows.find((r) => r.name === 'helper' && r.line === 10);
+
+    // Each helper owns three and one of its own instructions respectively
+    expect(first).toMatchObject({ matchedId: '1' });
+    expect(first.coverage).toBeCloseTo(2 / 3, 10);
+    expect(second).toMatchObject({ matchedId: '3', coverage: 1 });
+  });
+
+  it('does not borrow a same-named record from another range', () => {
+    // The only record sits far away from the function, so nothing matches
+    const source = `export function leaf() {\n  if (x) return 1;\n  return 0;\n}\n`;
+    const entry = {
+      fnMap: { '0': record('elsewhere', 40, 2, 40, 20, 42, null) },
+      statementMap: { '0': stmt(41, 4, 41, 12) },
+      s: { 0: 1 },
+      f: { 0: 1 },
+    };
+    const rows = analyzeSource(source, entry, 'sample.ts');
+    expect(rows[0].matched).toBe(false);
+    expect(rows[0].coverage).toBeNull();
+    expect(rows[0].matchedId).toBeNull();
+  });
+});
+
 describe('source file collection', () => {
   it('includes every categories source and excludes tests', () => {
     const files = collectSourceFiles(process.cwd());
@@ -405,6 +634,27 @@ describe('run()', () => {
     );
     return tmpRoot;
   }
+
+  it('fails the strict gate on a file whose never-called function measures 0%', () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    tmpRoot = mkdtempSync(join(tmpdir(), 'crap-test-'));
+    mkdirSync(join(tmpRoot, 'src'));
+    const filePath = join(tmpRoot, 'src', 'duplicates.ts');
+    writeFileSync(filePath, DUPLICATE_SOURCE);
+
+    const coverageDir = join(tmpRoot, 'coverage');
+    mkdirSync(coverageDir);
+    writeFileSync(
+      join(coverageDir, 'coverage-final.json'),
+      JSON.stringify({ [filePath]: duplicateEntry() }),
+    );
+
+    // same_2 has C=3 and 0% coverage -> CRAP 12, above the threshold of 10
+    expect(run(['--strict', '--scope=src/duplicates.ts', '--threshold=10'], tmpRoot)).toBe(1);
+    // Equality with the threshold is allowed
+    expect(run(['--strict', '--scope=src/duplicates.ts', '--threshold=12'], tmpRoot)).toBe(0);
+    expect(run(['--scope=src/duplicates.ts', '--threshold=10'], tmpRoot)).toBe(0);
+  });
 
   it('exits 0 without --strict even when functions exceed the threshold', () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
