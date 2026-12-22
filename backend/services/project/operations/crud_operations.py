@@ -392,9 +392,7 @@ class CrudOperations:
                 # Use soft delete for bookings instead of physical deletion
                 for booking in project.bookings:
                     log.debug('Soft deleting booking {}', booking.id)
-                    await self.booking_repository.soft_delete(booking.id)
-
-                await self.db_session.flush()
+                    await self.booking_repository.soft_delete(booking.id, commit=False)
 
             # Soft delete the project
             result = await self.repository.delete(project_id)
