@@ -90,6 +90,24 @@ const statusOrder = [
   ProjectStatus.CANCELLED
 ];
 
+function formatProjectPeriod(
+  start: string | null | undefined,
+  end: string | null | undefined
+): string {
+  if (!start || !end) return '—';
+  try {
+    return `${format(parseISO(start), DATE_FORMAT)} - ${format(parseISO(end), DATE_FORMAT)}`;
+  } catch {
+    return '—';
+  }
+}
+
+function periodSortValue(value: string | null | undefined): number {
+  if (!value) return Number.MAX_SAFE_INTEGER;
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? Number.MAX_SAFE_INTEGER : parsed;
+}
+
 function PaymentStatusDot({ status }: { status: ProjectPaymentStatus }) {
   const presentation = getProjectPaymentStatusPresentation(status);
 
@@ -135,7 +153,7 @@ function ProjectCard({ project, onNavigate }: ProjectCardProps) {
           <div className="flex items-center gap-1 text-[0.625rem] text-muted-foreground">
             <Calendar className="h-3 w-3" />
             <span>
-              {format(parseISO(project.start_date), DATE_FORMAT)} - {format(parseISO(project.end_date), DATE_FORMAT)}
+              {formatProjectPeriod(project.start_date, project.end_date)}
             </span>
           </div>
           {project.payment_status && <PaymentStatusDot status={project.payment_status} />}
@@ -279,7 +297,7 @@ export default function ProjectsPage() {
     return statusOrder.reduce((acc, statusKey) => {
       acc[statusKey] = data.items
         .filter((p) => p.status === statusKey)
-        .sort((a, b) => new Date(a.start_date).getTime() - new Date(b.start_date).getTime());
+        .sort((a, b) => periodSortValue(a.start_date) - periodSortValue(b.start_date));
       return acc;
     }, {} as Record<ProjectStatus, Project[]>);
   }, [data?.items]);
@@ -474,7 +492,7 @@ export default function ProjectsPage() {
                   </TableCell>
                   <TableCell className="py-1">
                     <div className="text-[0.625rem] whitespace-nowrap">
-                      {format(parseISO(item.start_date), DATE_FORMAT)} - {format(parseISO(item.end_date), DATE_FORMAT)}
+                      {formatProjectPeriod(item.start_date, item.end_date)}
                     </div>
                   </TableCell>
                   <TableCell className="py-1">

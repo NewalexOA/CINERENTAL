@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.models.equipment import EquipmentStatus
+from backend.models.shipment import Shipment, ShipmentStatus
 from backend.repositories.equipment import EquipmentRepository
 from backend.services.booking import BookingService
 from backend.services.category import CategoryService
@@ -49,6 +50,17 @@ class TestEquipmentRentalStatus:
             start_date=datetime.now(timezone.utc),
             end_date=datetime.now(timezone.utc) + timedelta(days=7),
         )
+        shipment = Shipment(
+            project_id=project.id,
+            number=1,
+            name='Отгрузка №1',
+            contact_client_id=client.id,
+            start_date=project.start_date,
+            end_date=project.end_date,
+            status=ShipmentStatus.DRAFT,
+        )
+        db_session.add(shipment)
+        await db_session.commit()
 
         # Create active booking
         booking_service = BookingService(db_session)
@@ -56,6 +68,7 @@ class TestEquipmentRentalStatus:
             client_id=client.id,
             equipment_id=equipment.id,
             project_id=project.id,
+            shipment_id=shipment.id,
             start_date=datetime.now(timezone.utc),
             end_date=datetime.now(timezone.utc) + timedelta(days=7),
             total_amount=100,
@@ -113,6 +126,17 @@ class TestEquipmentRentalStatus:
             start_date=datetime.now(timezone.utc),
             end_date=datetime.now(timezone.utc) + timedelta(days=7),
         )
+        shipment = Shipment(
+            project_id=project.id,
+            number=1,
+            name='Отгрузка №1',
+            contact_client_id=client.id,
+            start_date=project.start_date,
+            end_date=project.end_date,
+            status=ShipmentStatus.DRAFT,
+        )
+        db_session.add(shipment)
+        await db_session.commit()
 
         # Create active booking
         booking_service = BookingService(db_session)
@@ -120,6 +144,7 @@ class TestEquipmentRentalStatus:
             client_id=client.id,
             equipment_id=equipment.id,
             project_id=project.id,
+            shipment_id=shipment.id,
             start_date=datetime.now(timezone.utc),
             end_date=datetime.now(timezone.utc) + timedelta(days=7),
             total_amount=100,
@@ -169,6 +194,17 @@ class TestEquipmentRentalStatus:
             start_date=datetime.now(timezone.utc),
             end_date=datetime.now(timezone.utc) + timedelta(days=7),
         )
+        shipment = Shipment(
+            project_id=project.id,
+            number=1,
+            name='Отгрузка №1',
+            contact_client_id=client.id,
+            start_date=project.start_date,
+            end_date=project.end_date,
+            status=ShipmentStatus.DRAFT,
+        )
+        db_session.add(shipment)
+        await db_session.commit()
 
         # Create active booking
         booking_service = BookingService(db_session)
@@ -176,6 +212,7 @@ class TestEquipmentRentalStatus:
             client_id=client.id,
             equipment_id=equipment.id,
             project_id=project.id,
+            shipment_id=shipment.id,
             start_date=datetime.now(timezone.utc),
             end_date=datetime.now(timezone.utc) + timedelta(days=7),
             total_amount=100,
@@ -310,6 +347,17 @@ class TestEquipmentRentalStatus:
             start_date=datetime.now(timezone.utc),
             end_date=datetime.now(timezone.utc) + timedelta(days=7),
         )
+        shipment = Shipment(
+            project_id=project.id,
+            number=1,
+            name='Отгрузка №1',
+            contact_client_id=client.id,
+            start_date=project.start_date,
+            end_date=project.end_date,
+            status=ShipmentStatus.DRAFT,
+        )
+        db_session.add(shipment)
+        await db_session.commit()
 
         # Create active booking
         booking_service = BookingService(db_session)
@@ -317,6 +365,7 @@ class TestEquipmentRentalStatus:
             client_id=client.id,
             equipment_id=equipment.id,
             project_id=project.id,
+            shipment_id=shipment.id,
             start_date=datetime.now(timezone.utc),
             end_date=datetime.now(timezone.utc) + timedelta(days=7),
             total_amount=100,

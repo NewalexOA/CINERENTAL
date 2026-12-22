@@ -18,6 +18,9 @@ from backend.models import (
     Equipment,
     EquipmentStatus,
     PaymentStatus,
+    Project,
+    Shipment,
+    ShipmentStatus,
 )
 from backend.services.booking import BookingService
 
@@ -52,9 +55,31 @@ async def _create_booking(
     quantity: int = 1,
 ) -> Booking:
     """Create a booking with explicit dates and status."""
+    project = Project(
+        name=f'Release project {uuid4().hex[:8]}',
+        client_id=client.id,
+        start_date=start_date,
+        end_date=end_date,
+    )
+    db_session.add(project)
+    await db_session.flush()
+    shipment = Shipment(
+        project_id=project.id,
+        number=1,
+        name='Отгрузка №1',
+        contact_client_id=client.id,
+        start_date=start_date,
+        end_date=end_date,
+        status=ShipmentStatus.DRAFT,
+    )
+    db_session.add(shipment)
+    await db_session.flush()
     booking = Booking(
         client_id=client.id,
+        contact_client_id=client.id,
         equipment_id=equipment.id,
+        project_id=project.id,
+        shipment_id=shipment.id,
         start_date=start_date,
         end_date=end_date,
         quantity=quantity,

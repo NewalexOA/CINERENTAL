@@ -33,6 +33,23 @@ let projectsData = []; // Cached projects data
 // Search debouncing timer
 let searchDebounceTimer;
 
+// Planned project dates are nullable: show an em dash when they are absent.
+function formatProjectPeriod(start, end) {
+    if (!start && !end) return '—';
+    const fmt = (value) => {
+        if (!value) return '—';
+        const d = new Date(value);
+        return Number.isNaN(d.getTime()) ? '—' : d.toLocaleDateString('ru-RU');
+    };
+    return `${fmt(start)} - ${fmt(end)}`;
+}
+
+function projectPeriodSortValue(value) {
+    if (!value) return Number.MAX_SAFE_INTEGER;
+    const ts = new Date(value).getTime();
+    return Number.isNaN(ts) ? Number.MAX_SAFE_INTEGER : ts;
+}
+
 // Initialize collapse icons animation
 function initCollapseAnimations() {
     const collapseElements = document.querySelectorAll('[data-bs-toggle="collapse"]');
@@ -545,7 +562,7 @@ function renderTableView(projects) {
         }
 
         // Within same status, sort by start date (chronological order)
-        return new Date(a.start_date) - new Date(b.start_date);
+        return projectPeriodSortValue(a.start_date) - projectPeriodSortValue(b.start_date);
     });
 
     // Formatting functions
@@ -576,7 +593,7 @@ function renderTableView(projects) {
                 <strong>${project.name}</strong>
             </td>
             <td>${project.client_name}</td>
-            <td>${formatDate(project.start_date)} - ${formatDate(project.end_date)}</td>
+            <td>${formatProjectPeriod(project.start_date, project.end_date)}</td>
             <td>
                 <span class="badge bg-${statusColor}">${project.status}</span>
                 <span class="badge ${paymentStatusBadgeClass} ms-1">${paymentStatusName}</span>
@@ -626,10 +643,10 @@ function renderCardView(projects) {
     cancelledProjectsList.innerHTML = '';
 
     // Group and sort projects by status, then by date
-    const draftProjects = projects.filter(p => p.status === 'DRAFT').sort((a, b) => new Date(a.start_date) - new Date(b.start_date));
-    const activeProjects = projects.filter(p => p.status === 'ACTIVE').sort((a, b) => new Date(a.start_date) - new Date(b.start_date));
-    const completedProjects = projects.filter(p => p.status === 'COMPLETED').sort((a, b) => new Date(a.start_date) - new Date(b.start_date));
-    const cancelledProjects = projects.filter(p => p.status === 'CANCELLED').sort((a, b) => new Date(a.start_date) - new Date(b.start_date));
+    const draftProjects = projects.filter(p => p.status === 'DRAFT').sort((a, b) => projectPeriodSortValue(a.start_date) - projectPeriodSortValue(b.start_date));
+    const activeProjects = projects.filter(p => p.status === 'ACTIVE').sort((a, b) => projectPeriodSortValue(a.start_date) - projectPeriodSortValue(b.start_date));
+    const completedProjects = projects.filter(p => p.status === 'COMPLETED').sort((a, b) => projectPeriodSortValue(a.start_date) - projectPeriodSortValue(b.start_date));
+    const cancelledProjects = projects.filter(p => p.status === 'CANCELLED').sort((a, b) => projectPeriodSortValue(a.start_date) - projectPeriodSortValue(b.start_date));
 
     // Date formatting
     const formatDate = typeof formatProjectDate === 'function' ? formatProjectDate :
@@ -673,7 +690,7 @@ function renderCardView(projects) {
                     <div class="d-flex justify-content-between align-items-center mt-3">
                         <p class="project-period text-muted mb-0">
                             <i class="fa-solid fa-calendar-alt me-1"></i>
-                            ${formatDate(project.start_date)} - ${formatDate(project.end_date)}
+                            ${formatProjectPeriod(project.start_date, project.end_date)}
                         </p>
                         <span class="badge ${paymentStatusBadgeClass}">${paymentStatusName}</span>
                     </div>

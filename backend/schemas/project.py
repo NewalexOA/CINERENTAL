@@ -11,7 +11,7 @@ from typing import List, Optional
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 from backend.core.timezone_utils import MOSCOW_TZ, ensure_timezone_aware
-from backend.models import ProjectPaymentStatus, ProjectStatus
+from backend.models import ProjectPaymentStatus, ProjectStatus, ShipmentStatus
 
 
 def _validate_year(v: Optional[datetime]) -> Optional[datetime]:
@@ -60,11 +60,11 @@ class ProjectBase(BaseModel):
     client_id: int = Field(
         ..., title='Client ID', description='ID of the client for the project'
     )
-    start_date: datetime = Field(
-        ..., title='Start Date', description='Start date of the project'
+    start_date: Optional[datetime] = Field(
+        None, title='Start Date', description='Planned start date of the project'
     )
-    end_date: datetime = Field(
-        ..., title='End Date', description='End date of the project'
+    end_date: Optional[datetime] = Field(
+        None, title='End Date', description='Planned end date of the project'
     )
     description: Optional[str] = Field(
         None, title='Description', description='Description of the project'
@@ -156,6 +156,9 @@ class BookingInProject(BaseModel):
     """Simplified booking schema for project response."""
 
     id: int
+    project_id: Optional[int] = None
+    shipment_id: Optional[int] = None
+    contact_client_id: Optional[int] = None
     equipment_id: int
     equipment_name: str
     serial_number: Optional[str] = None
@@ -207,10 +210,31 @@ class BookingInProjectFuture(BookingInProject):
     )
 
 
+class ShipmentSummary(BaseModel):
+    """Shipment summary embedded into the project card response."""
+
+    id: int
+    number: int
+    name: str
+    contact_client_id: int
+    contact_client_name: str
+    start_date: datetime
+    end_date: datetime
+    status: ShipmentStatus
+
+    model_config = ConfigDict(
+        from_attributes=True,
+        ser_json_bytes='utf8',
+        ser_json_timedelta='iso8601',
+        validate_default=True,
+    )
+
+
 class ProjectWithBookings(ProjectResponse):
-    """Project response schema with bookings."""
+    """Project response schema with bookings and shipments."""
 
     bookings: List[BookingInProject]
+    shipments: List[ShipmentSummary] = Field(default_factory=list)
 
     model_config = ConfigDict(
         from_attributes=True,

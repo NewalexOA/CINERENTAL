@@ -35,7 +35,7 @@ import { cn } from '../../../lib/utils';
 import { Link } from 'react-router-dom';
 
 import { Equipment } from '../../../types/equipment';
-import { Project } from '../../../types/project';
+import { Project, ShipmentSummary } from '../../../types/project';
 import { equipmentService } from '../../../services/equipment';
 import { bookingsService } from '../../../services/bookings';
 import { EquipmentPicker } from '../../equipment/components/EquipmentPicker';
@@ -64,6 +64,8 @@ import {
 
 interface AddEquipmentPanelProps {
   project: Project;
+  /** The shipment (number = 1) that receives the equipment. */
+  shipment: ShipmentSummary;
   /** Called after the whole cart has been added and the page should close. */
   onDone: () => void;
 }
@@ -245,22 +247,22 @@ function CartItemRow({
           <div className="flex items-center gap-1.5 text-[0.625rem] text-muted-foreground">
             <Checkbox
               checked={entry.use_project_dates}
-              aria-label={`Даты проекта для ${entry.name}`}
+              aria-label={`Даты отгрузки для ${entry.name}`}
               onCheckedChange={(checked) =>
                 onToggleProjectDates(entry.equipment_id, checked === true)
               }
             />
             <span
               title={
-                entry.use_project_dates ? `Даты проекта · ${projectPeriod}` : 'Свои даты'
+                entry.use_project_dates ? `Даты отгрузки · ${projectPeriod}` : 'Свои даты'
               }
             >
-              {entry.use_project_dates ? 'Проект' : 'Свои'}
+              {entry.use_project_dates ? 'Отгрузка' : 'Свои'}
             </span>
             {!entry.use_project_dates && (
               <Hint label={`Даты бронирования для ${entry.name}`}>
                 Позиция будет забронирована только на выбранный период, а не на весь
-                проект.
+                период отгрузки.
               </Hint>
             )}
           </div>
@@ -414,7 +416,7 @@ function ScanResultStrip({
           </div>
           {!isError && !isPreview && (
             <p className="mt-1.5 text-xs leading-snug text-foreground/80">
-              Даты проекта: <b>{projectPeriod}</b>.
+              Даты отгрузки: <b>{projectPeriod}</b>.
             </p>
           )}
         </div>
@@ -467,7 +469,7 @@ function ScanResultStrip({
   );
 }
 
-export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
+export function AddEquipmentPanel({ project, shipment, onDone }: AddEquipmentPanelProps) {
   const queryClient = useQueryClient();
   const [entries, setEntries] = useState<CartEntry[]>([]);
   const [barcode, setBarcode] = useState('');
@@ -514,7 +516,7 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
     target?.focus({ preventScroll: true });
   }, [highlightedId, dockOpen, entries]);
 
-  const projectPeriod = formatPeriod(project.start_date, project.end_date);
+  const projectPeriod = formatPeriod(shipment.start_date, shipment.end_date);
   const inCartIds = new Set(entries.map((entry) => entry.equipment_id));
 
   const clearFailure = (equipmentId: number) => {
@@ -600,9 +602,10 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
       const result = await addEquipmentBatchToProject({
         entries: submitted,
         projectId: project.id,
+        shipmentId: shipment.id,
         clientId: project.client_id,
-        projectStart: project.start_date,
-        projectEnd: project.end_date,
+        projectStart: shipment.start_date,
+        projectEnd: shipment.end_date,
         existingBookings: project.bookings ?? [],
         deps: {
           checkAvailability: (id, start, end) =>
@@ -666,8 +669,8 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
     commit(
       setCartDates(entriesRef.current, equipmentId, {
         useProjectDates,
-        start: project.start_date,
-        end: project.end_date
+        start: shipment.start_date,
+        end: shipment.end_date
       })
     );
     clearFailure(equipmentId);
@@ -688,8 +691,8 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
     commit(
       setCartDates(entriesRef.current, equipmentId, {
         useProjectDates: false,
-        start: project.start_date,
-        end: project.end_date
+        start: shipment.start_date,
+        end: shipment.end_date
       })
     );
     clearFailure(equipmentId);
@@ -712,12 +715,12 @@ export function AddEquipmentPanel({ project, onDone }: AddEquipmentPanelProps) {
   };
 
   const totalUnits = cartTotalUnits(entries);
-  const breakdown = cartBreakdown(entries, project.start_date, project.end_date);
+  const breakdown = cartBreakdown(entries, shipment.start_date, shipment.end_date);
   const hasFailures = Object.keys(failedReasons).length > 0;
   const submitHint = `${
     breakdown.customDatePositions === 0
-      ? `После добавления ${breakdown.positions === 1 ? 'позиция появится' : 'позиции появятся'} в проекте на периоде ${projectPeriod}.`
-      : `Позиции по датам проекта получат период ${projectPeriod}; позиции со своими датами — свой период.`
+      ? `После добавления ${breakdown.positions === 1 ? 'позиция появится' : 'позиции появятся'} в отгрузке на периоде ${projectPeriod}.`
+      : `Позиции по датам отгрузки получат период ${projectPeriod}; позиции со своими датами — свой период.`
   } Доступность серийных проверим при добавлении: недоступные останутся в корзине с причиной.`;
   const submitLabel = hasFailures && entries.length
     ? `Повторить для ${entries.length} ${positionsGenitive(entries.length)}`

@@ -22,6 +22,8 @@ from backend.models.booking import Booking
 from backend.models.category import Category
 from backend.models.client import Client
 from backend.models.equipment import Equipment
+from backend.models.project import Project
+from backend.models.shipment import Shipment, ShipmentStatus
 from backend.services.booking import BookingService
 from backend.services.category import CategoryService
 from backend.services.client import ClientService
@@ -184,10 +186,31 @@ async def test_booking(
     test_client: Client,
     test_equipment: Equipment,
 ) -> AsyncGenerator[Booking, None]:
-    """Create test booking."""
+    """Create test booking inside a project shipment."""
     booking_service = BookingService(db_session)
     start_date = datetime.now(timezone.utc) + timedelta(days=1)
     end_date = start_date + timedelta(days=4)
+
+    project = Project(
+        name='Test Project',
+        client_id=test_client.id,
+        start_date=start_date,
+        end_date=end_date,
+    )
+    db_session.add(project)
+    await db_session.flush()
+    shipment = Shipment(
+        project_id=project.id,
+        number=1,
+        name='Отгрузка №1',
+        contact_client_id=test_client.id,
+        start_date=start_date,
+        end_date=end_date,
+        status=ShipmentStatus.DRAFT,
+    )
+    db_session.add(shipment)
+    await db_session.commit()
+
     booking = await booking_service.create_booking(
         client_id=test_client.id,
         equipment_id=test_equipment.id,
@@ -195,6 +218,8 @@ async def test_booking(
         end_date=end_date,
         total_amount=500.00,
         deposit_amount=100.00,
+        project_id=project.id,
+        shipment_id=shipment.id,
         notes='Test booking',
     )
     yield booking

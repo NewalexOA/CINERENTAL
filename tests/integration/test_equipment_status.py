@@ -13,6 +13,8 @@ from backend.models import (
     Equipment,
     EquipmentStatus,
     PaymentStatus,
+    Project,
+    Shipment,
 )
 from backend.services import BookingService, EquipmentService
 from tests.conftest import async_test
@@ -34,7 +36,12 @@ class TestEquipmentStatusManagement:
 
     @async_test
     async def test_equipment_status_during_booking_lifecycle(
-        self, services: Dict[str, Any], test_client: Client, test_equipment: Equipment
+        self,
+        services: Dict[str, Any],
+        test_client: Client,
+        test_equipment: Equipment,
+        test_project: Project,
+        test_shipment: Shipment,
     ) -> None:
         """Test equipment status changes during the complete booking lifecycle."""
         booking_service = services['booking']
@@ -54,6 +61,8 @@ class TestEquipmentStatusManagement:
             end_date=end_date,
             total_amount=300.0,
             deposit_amount=100.0,
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
             notes='Test booking lifecycle',
         )
 
@@ -87,7 +96,12 @@ class TestEquipmentStatusManagement:
 
     @async_test
     async def test_equipment_status_on_booking_cancellation(
-        self, services: Dict[str, Any], test_client: Client, test_equipment: Equipment
+        self,
+        services: Dict[str, Any],
+        test_client: Client,
+        test_equipment: Equipment,
+        test_project: Project,
+        test_shipment: Shipment,
     ) -> None:
         """Test equipment status changes when booking is cancelled."""
         booking_service = services['booking']
@@ -103,6 +117,8 @@ class TestEquipmentStatusManagement:
             end_date=end_date,
             total_amount=300.0,
             deposit_amount=100.0,
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
         )
 
         # Refresh equipment status to update it to RENTED
@@ -121,7 +137,12 @@ class TestEquipmentStatusManagement:
 
     @async_test
     async def test_equipment_status_on_multiple_bookings(
-        self, services: Dict[str, Any], test_client: Client, test_equipment: Equipment
+        self,
+        services: Dict[str, Any],
+        test_client: Client,
+        test_equipment: Equipment,
+        test_project: Project,
+        test_shipment: Shipment,
     ) -> None:
         """Test equipment status with multiple sequential bookings."""
         booking_service = services['booking']
@@ -137,6 +158,8 @@ class TestEquipmentStatusManagement:
             end_date=end_date1,
             total_amount=300.0,
             deposit_amount=100.0,
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
         )
 
         # Create second booking (after first one)
@@ -149,6 +172,8 @@ class TestEquipmentStatusManagement:
             end_date=end_date2,
             total_amount=200.0,
             deposit_amount=100.0,
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
         )
 
         # Refresh equipment status to update it to RENTED based on first booking
@@ -194,7 +219,12 @@ class TestEquipmentStatusManagement:
 
     @async_test
     async def test_equipment_maintenance_during_booking(
-        self, services: Dict[str, Any], test_client: Client, test_equipment: Equipment
+        self,
+        services: Dict[str, Any],
+        test_client: Client,
+        test_equipment: Equipment,
+        test_project: Project,
+        test_shipment: Shipment,
     ) -> None:
         """Test handling equipment maintenance status during booking process."""
         booking_service = services['booking']
@@ -210,6 +240,8 @@ class TestEquipmentStatusManagement:
             end_date=end_date,
             total_amount=300.0,
             deposit_amount=100.0,
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
         )
 
         # Then try to put equipment in maintenance

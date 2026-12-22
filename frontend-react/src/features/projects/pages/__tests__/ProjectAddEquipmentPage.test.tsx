@@ -7,7 +7,7 @@ import ProjectAddEquipmentPage from '../ProjectAddEquipmentPage';
 import { categoriesService } from '../../../../services/categories';
 import { equipmentService } from '../../../../services/equipment';
 import { projectsService } from '../../../../services/projects';
-import { Project, ProjectStatus } from '../../../../types/project';
+import { Project, ProjectStatus, ShipmentStatus } from '../../../../types/project';
 
 vi.mock('sonner', () => ({
   toast: {
@@ -51,6 +51,18 @@ function makeProject(overrides: Partial<Project> = {}): Project {
       { id: 2 },
       { id: 3 },
     ] as Project['bookings'],
+    shipments: [
+      {
+        id: 101,
+        number: 1,
+        name: 'Отгрузка №1',
+        contact_client_id: 1,
+        contact_client_name: 'Черных Максим',
+        start_date: '2026-02-12T09:00:00Z',
+        end_date: '2026-05-31T12:00:00Z',
+        status: ShipmentStatus.DRAFT,
+      },
+    ],
     ...overrides,
   };
 }
@@ -108,7 +120,7 @@ describe('ProjectAddEquipmentPage', () => {
     expect(meta).toHaveTextContent('Активен');
     expect(meta).toHaveTextContent('Клиент:');
     expect(meta).toHaveTextContent('Черных Максим');
-    expect(meta).toHaveTextContent('Период проекта:');
+    expect(meta).toHaveTextContent('Период отгрузки:');
     expect(meta).toHaveTextContent('12.02.2026 – 31.05.2026');
     expect(meta).toHaveTextContent('В проекте:');
     expect(meta).toHaveTextContent('3 позиции');
@@ -136,5 +148,13 @@ describe('ProjectAddEquipmentPage', () => {
     // The cart repeats nothing the header already says.
     expect(cart).not.toHaveTextContent('В проект «Шахты»');
     expect(cart).not.toHaveTextContent('Черных Максим');
+  });
+
+  it('asks to create a shipment when the project has none', async () => {
+    renderPage(makeProject({ shipments: [] }));
+
+    expect(await screen.findByTestId('add-equipment-no-shipment')).toHaveTextContent(
+      'Создайте отгрузку'
+    );
   });
 });

@@ -204,12 +204,19 @@ export function renderProjectDetails(project) {
     const projectClient = document.getElementById('projectClient');
     if (projectClient) projectClient.textContent = project.client_name || 'Не указан';
 
+    const formatPeriod = (start, end) => {
+        if (!start && !end) return '—';
+        const formatOne = (value) => (value ? formatDateTime(value) : '—');
+        return `${formatOne(start)} – ${formatOne(end)}`;
+    };
+    const projectPeriodText = formatPeriod(project.start_date, project.end_date);
+
     const projectDates = document.getElementById('projectDates');
-    if (projectDates) projectDates.textContent = `${formatDateTime(project.start_date)} - ${formatDateTime(project.end_date)}`;
+    if (projectDates) projectDates.textContent = projectPeriodText;
 
     // Update project dates display in the main project card
     const projectDatesDisplay = document.getElementById('project-dates-display');
-    if (projectDatesDisplay) projectDatesDisplay.textContent = `${formatDateTime(project.start_date)} - ${formatDateTime(project.end_date)}`;
+    if (projectDatesDisplay) projectDatesDisplay.textContent = projectPeriodText;
 
     const projectStatus = document.getElementById('projectStatus');
     if (projectStatus) {
@@ -235,15 +242,34 @@ export function renderProjectDetails(project) {
     if (projectUpdated) projectUpdated.textContent = formatDateTime(project.updated_at);
 
     // Update hidden fields with project dates (keep ISO format for JavaScript processing)
+    const shipments = Array.isArray(project.shipments) ? project.shipments : [];
+    const firstShipment = shipments.find((shipment) => shipment.number === 1);
+
+    // The booking-period pickers default to the first shipment's dates when
+    // planned project dates are absent.
+    const pickerStart = firstShipment?.start_date || project.start_date || '';
+    const pickerEnd = firstShipment?.end_date || project.end_date || '';
     const projectStartDateField = document.getElementById('project-start-date');
     const projectEndDateField = document.getElementById('project-end-date');
 
-    if (projectStartDateField && project.start_date) {
-        projectStartDateField.value = project.start_date; // Keep ISO format
+    if (projectStartDateField) {
+        projectStartDateField.value = pickerStart; // Keep ISO format
     }
 
-    if (projectEndDateField && project.end_date) {
-        projectEndDateField.value = project.end_date; // Keep ISO format
+    if (projectEndDateField) {
+        projectEndDateField.value = pickerEnd; // Keep ISO format
+    }
+
+    // «Добавить» is available only when the project has a shipment
+    const hasShipment = Boolean(firstShipment);
+    const addEquipmentBtn = document.getElementById('addEquipmentBtn');
+    if (addEquipmentBtn) {
+        addEquipmentBtn.disabled = !hasShipment;
+        addEquipmentBtn.title = hasShipment ? '' : 'Создайте отгрузку';
+        const hint = document.getElementById('createShipmentHint');
+        if (hint) {
+            hint.classList.toggle('d-none', hasShipment);
+        }
     }
 
     // Update status buttons

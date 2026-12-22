@@ -64,11 +64,13 @@ class BaseRepository(Generic[ModelType]):
         result = await self.session.execute(query)
         return list(result.scalars().all())
 
-    async def create(self, instance: ModelType) -> ModelType:
+    async def create(self, instance: ModelType, commit: bool = True) -> ModelType:
         """Create new record.
 
         Args:
             instance: Model instance to create
+            commit: Commit the transaction. When False the change is only
+                flushed, so a caller can commit several writes atomically.
 
         Returns:
             Created record
@@ -80,10 +82,12 @@ class BaseRepository(Generic[ModelType]):
             self.session.add(instance)
             await self.session.flush()
             await self.session.refresh(instance)
-            await self.session.commit()
+            if commit:
+                await self.session.commit()
             return instance
         except Exception as e:
-            await self.session.rollback()
+            if commit:
+                await self.session.rollback()
             raise e
 
     async def update(self, instance: ModelType, commit: bool = True) -> ModelType:

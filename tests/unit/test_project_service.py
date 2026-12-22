@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.exceptions import DateError, NotFoundError
+from backend.exceptions import DateError, NotFoundError, ValidationError
 from backend.models.client import Client
 from backend.models.equipment import Equipment
 from backend.models.project import Project, ProjectStatus
@@ -193,7 +193,7 @@ class TestProjectServiceCreateProjectWithBookings:
         project_service: ProjectService,
         test_client: Client,
     ) -> None:
-        """Test project creation with invalid equipment in bookings."""
+        """Unknown equipment rolls back the whole project creation."""
         # Arrange
         start_date = datetime.now(timezone.utc) + timedelta(days=1)
         end_date = start_date + timedelta(days=7)
@@ -206,21 +206,20 @@ class TestProjectServiceCreateProjectWithBookings:
             }
         ]
 
-        # Act
-        result = await project_service.create_project_with_bookings(
-            name='Project with Invalid Equipment',
-            client_id=test_client.id,
-            start_date=start_date,
-            end_date=end_date,
-            bookings=bookings_data,
-        )
+        # Act & Assert
+        with pytest.raises(NotFoundError):
+            await project_service.create_project_with_bookings(
+                name='Project with Invalid Equipment',
+                client_id=test_client.id,
+                start_date=start_date,
+                end_date=end_date,
+                bookings=bookings_data,
+            )
 
-        # Assert
-        # Project should be created even if bookings fail
-        assert result is not None
-        assert result.name == 'Project with Invalid Equipment'
-        # Bookings should be empty since equipment doesn't exist
-        assert len(result.bookings) == 0
+        projects, _ = await project_service.get_projects(
+            query='Project with Invalid Equipment'
+        )
+        assert projects == []
 
     @pytest.mark.asyncio
     async def test_create_project_with_bookings_mixed_success_failure(
@@ -230,7 +229,7 @@ class TestProjectServiceCreateProjectWithBookings:
         test_client: Client,
         test_equipment: Equipment,
     ) -> None:
-        """Test project creation with mix of valid and invalid bookings."""
+        """Any position error rolls back the project, shipment and all bookings."""
         # Arrange
         start_date = datetime.now(timezone.utc) + timedelta(days=1)
         end_date = start_date + timedelta(days=7)
@@ -248,21 +247,20 @@ class TestProjectServiceCreateProjectWithBookings:
             },
         ]
 
-        # Act
-        result = await project_service.create_project_with_bookings(
-            name='Project with Mixed Bookings',
-            client_id=test_client.id,
-            start_date=start_date,
-            end_date=end_date,
-            bookings=bookings_data,
-        )
+        # Act & Assert
+        with pytest.raises(NotFoundError):
+            await project_service.create_project_with_bookings(
+                name='Project with Mixed Bookings',
+                client_id=test_client.id,
+                start_date=start_date,
+                end_date=end_date,
+                bookings=bookings_data,
+            )
 
-        # Assert
-        assert result is not None
-        assert result.name == 'Project with Mixed Bookings'
-        # Only valid booking should be created
-        assert len(result.bookings) == 1
-        assert result.bookings[0].equipment_id == test_equipment.id
+        projects, _ = await project_service.get_projects(
+            query='Project with Mixed Bookings'
+        )
+        assert projects == []
 
     @pytest.mark.asyncio
     async def test_create_project_with_bookings_invalid_booking_dates(
@@ -272,7 +270,7 @@ class TestProjectServiceCreateProjectWithBookings:
         test_client: Client,
         test_equipment: Equipment,
     ) -> None:
-        """Test project creation with invalid booking dates."""
+        """Invalid booking dates are rejected before any writes."""
         # Arrange
         start_date = datetime.now(timezone.utc) + timedelta(days=1)
         end_date = start_date + timedelta(days=7)
@@ -285,21 +283,20 @@ class TestProjectServiceCreateProjectWithBookings:
             }
         ]
 
-        # Act
-        result = await project_service.create_project_with_bookings(
-            name='Project with Invalid Booking Dates',
-            client_id=test_client.id,
-            start_date=start_date,
-            end_date=end_date,
-            bookings=bookings_data,
-        )
+        # Act & Assert
+        with pytest.raises(ValidationError):
+            await project_service.create_project_with_bookings(
+                name='Project with Invalid Booking Dates',
+                client_id=test_client.id,
+                start_date=start_date,
+                end_date=end_date,
+                bookings=bookings_data,
+            )
 
-        # Assert
-        # Project should be created even if bookings fail
-        assert result is not None
-        assert result.name == 'Project with Invalid Booking Dates'
-        # Bookings should be empty since dates are invalid
-        assert len(result.bookings) == 0
+        projects, _ = await project_service.get_projects(
+            query='Project with Invalid Booking Dates'
+        )
+        assert projects == []
 
 
 class TestProjectServiceGetProject:
@@ -391,6 +388,7 @@ class TestProjectServiceUpdateProject:
     ) -> None:
         """Test updating project with invalid dates."""
         # Arrange
+        assert test_project.end_date is not None
         invalid_start_date = test_project.end_date + timedelta(days=1)
 
         # Act & Assert

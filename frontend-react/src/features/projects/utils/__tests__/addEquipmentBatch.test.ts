@@ -25,6 +25,7 @@ function makeBooking(overrides: Partial<Booking> = {}): Booking {
   return {
     id: 500,
     project_id: 10,
+    shipment_id: 1,
     client_id: 3,
     equipment_id: 1,
     start_date: PROJECT_START,
@@ -54,6 +55,7 @@ function run(entries: CartEntry[], existingBookings: Booking[], deps: BatchDeps)
   return addEquipmentBatchToProject({
     entries,
     projectId: 10,
+    shipmentId: 1,
     clientId: 3,
     projectStart: PROJECT_START,
     projectEnd: PROJECT_END,
@@ -77,7 +79,13 @@ describe('addEquipmentBatchToProject', () => {
 
     expect(result).toEqual({ successCount: 1, errorCount: 0, errors: [] });
     expect(deps.createBooking).toHaveBeenCalledWith(
-      expect.objectContaining({ equipment_id: 1, quantity: 3, start_date: PROJECT_START })
+      expect.objectContaining({
+        project_id: 10,
+        shipment_id: 1,
+        equipment_id: 1,
+        quantity: 3,
+        start_date: PROJECT_START
+      })
     );
     expect(deps.checkAvailability).not.toHaveBeenCalled();
   });
@@ -87,7 +95,11 @@ describe('addEquipmentBatchToProject', () => {
     const result = await run([makeEntry({ quantity: 3 })], [makeBooking()], deps);
 
     expect(result.successCount).toBe(1);
-    expect(deps.updateBooking).toHaveBeenCalledWith(500, { quantity: 5 });
+    expect(deps.updateBooking).toHaveBeenCalledWith(500, {
+      quantity: 5,
+      project_id: 10,
+      shipment_id: 1
+    });
     expect(deps.createBooking).not.toHaveBeenCalled();
   });
 
@@ -111,7 +123,13 @@ describe('addEquipmentBatchToProject', () => {
     // must not move a fresh quantity onto it.
     expect(deps.updateBooking).not.toHaveBeenCalled();
     expect(deps.createBooking).toHaveBeenCalledWith(
-      expect.objectContaining({ equipment_id: 1, quantity: 3, start_date: PROJECT_START })
+      expect.objectContaining({
+        project_id: 10,
+        shipment_id: 1,
+        equipment_id: 1,
+        quantity: 3,
+        start_date: PROJECT_START
+      })
     );
   });
 

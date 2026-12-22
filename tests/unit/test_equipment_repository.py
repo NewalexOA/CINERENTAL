@@ -7,10 +7,39 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.models.booking import Booking, BookingStatus
 from backend.models.equipment import EquipmentStatus
+from backend.models.project import Project
+from backend.models.shipment import Shipment, ShipmentStatus
 from backend.repositories.equipment import EquipmentRepository
-from tests.factories.booking import BookingFactory
 from tests.factories.client import ClientFactory
 from tests.factories.equipment import EquipmentFactory
+
+
+async def _make_project_shipment(
+    db_session: AsyncSession, client_id: int
+) -> tuple[int, int]:
+    """Create a project and its first shipment for a booking in tests."""
+    start_date = datetime.now(timezone.utc) + timedelta(days=1)
+    end_date = start_date + timedelta(days=7)
+    project = Project(
+        name='Test Project',
+        client_id=client_id,
+        start_date=start_date,
+        end_date=end_date,
+    )
+    db_session.add(project)
+    await db_session.flush()
+    shipment = Shipment(
+        project_id=project.id,
+        number=1,
+        name='Отгрузка №1',
+        contact_client_id=client_id,
+        start_date=start_date,
+        end_date=end_date,
+        status=ShipmentStatus.DRAFT,
+    )
+    db_session.add(shipment)
+    await db_session.flush()
+    return project.id, shipment.id
 
 
 class TestEquipmentRepositorySoftDelete:
@@ -40,14 +69,22 @@ class TestEquipmentRepositorySoftDelete:
         # Create date range for test
         start_date = datetime.now(timezone.utc) + timedelta(days=1)
         end_date = start_date + timedelta(days=7)
+        project_id, shipment_id = await _make_project_shipment(db_session, client.id)
 
         # Create a booking for this period and then soft delete it
-        booking = BookingFactory(
+        booking = Booking(
             equipment_id=equipment.id,
             client_id=client.id,
+            contact_client_id=client.id,
+            project_id=project_id,
+            shipment_id=shipment_id,
             start_date=start_date,
             end_date=end_date,
             booking_status=BookingStatus.CONFIRMED,
+            quantity=1,
+            total_amount=100.00,
+            deposit_amount=50.00,
+            paid_amount=0.00,
         )
         db_session.add(booking)
         await db_session.commit()
@@ -88,11 +125,15 @@ class TestEquipmentRepositorySoftDelete:
         # Create date range for test
         start_date = datetime.now(timezone.utc) + timedelta(days=1)
         end_date = start_date + timedelta(days=7)
+        project_id, shipment_id = await _make_project_shipment(db_session, client.id)
 
         # Create an ACTIVE booking (not soft-deleted)
         booking = Booking(
             equipment_id=equipment.id,
             client_id=client.id,
+            contact_client_id=client.id,
+            project_id=project_id,
+            shipment_id=shipment_id,
             start_date=start_date,
             end_date=end_date,
             booking_status=BookingStatus.CONFIRMED,
@@ -136,11 +177,15 @@ class TestEquipmentRepositorySoftDelete:
         # Create date range for test
         start_date = datetime.now(timezone.utc) + timedelta(days=1)
         end_date = start_date + timedelta(days=7)
+        project_id, shipment_id = await _make_project_shipment(db_session, client.id)
 
         # Create a booking and soft delete it
         booking = Booking(
             equipment_id=equipment.id,
             client_id=client.id,
+            contact_client_id=client.id,
+            project_id=project_id,
+            shipment_id=shipment_id,
             start_date=start_date,
             end_date=end_date,
             booking_status=BookingStatus.CONFIRMED,
@@ -190,11 +235,15 @@ class TestEquipmentRepositorySoftDelete:
         # Create date range for test
         start_date = datetime.now(timezone.utc) + timedelta(days=1)
         end_date = start_date + timedelta(days=7)
+        project_id, shipment_id = await _make_project_shipment(db_session, client.id)
 
         # Create active booking for this equipment (should not affect availability)
         booking = Booking(
             equipment_id=equipment.id,
             client_id=client.id,
+            contact_client_id=client.id,
+            project_id=project_id,
+            shipment_id=shipment_id,
             start_date=start_date,
             end_date=end_date,
             booking_status=BookingStatus.CONFIRMED,

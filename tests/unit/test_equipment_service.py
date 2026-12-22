@@ -18,6 +18,8 @@ from backend.models import (
     Equipment,
     EquipmentStatus,
     PaymentStatus,
+    Project,
+    Shipment,
 )
 from backend.repositories import BookingRepository
 from backend.schemas import EquipmentResponse
@@ -180,6 +182,8 @@ class TestEquipmentService:
         test_equipment: Equipment,
         booking_service: BookingService,
         test_client: Client,
+        test_project: Project,
+        test_shipment: Shipment,
         test_dates: dict[str, datetime],
     ) -> None:
         """Test checking equipment availability."""
@@ -199,6 +203,8 @@ class TestEquipmentService:
             end_date=test_dates['end_date'],
             total_amount=float(Decimal('300.00')),
             deposit_amount=float(Decimal('100.00')),
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
         )
 
         # Should not be available after booking
@@ -244,12 +250,17 @@ class TestEquipmentService:
         test_equipment: Equipment,
         booking_repository: BookingRepository,
         test_client: Client,
+        test_project: Project,
+        test_shipment: Shipment,
         test_dates: dict[str, datetime],
     ) -> None:
         """Test changing status with completed booking."""
         # Create completed booking
         booking = Booking(
             client_id=test_client.id,
+            contact_client_id=test_client.id,
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
             equipment_id=test_equipment.id,
             start_date=test_dates['past_date'] - timedelta(days=1),
             end_date=test_dates['past_date'],
@@ -274,6 +285,8 @@ class TestEquipmentService:
         test_equipment: Equipment,
         booking_service: BookingService,
         test_client: Client,
+        test_project: Project,
+        test_shipment: Shipment,
         test_dates: dict[str, datetime],
     ) -> None:
         """Test changing status with active booking."""
@@ -285,6 +298,8 @@ class TestEquipmentService:
             end_date=test_dates['end_date'],
             total_amount=float(Decimal('300.00')),
             deposit_amount=float(Decimal('100.00')),
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
         )
 
         # Set payment status to PAID to make booking fully active
@@ -618,6 +633,8 @@ class TestEquipmentService:
         test_equipment: Equipment,
         booking_service: BookingService,
         test_client: Client,
+        test_project: Project,
+        test_shipment: Shipment,
         test_dates: dict[str, datetime],
     ) -> None:
         """Test equipment status transition with active bookings."""
@@ -629,6 +646,8 @@ class TestEquipmentService:
             end_date=test_dates['end_date'],
             total_amount=float(Decimal('300.00')),
             deposit_amount=float(Decimal('100.00')),
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
         )
 
         # Set payment status to PAID to make booking fully active
@@ -808,6 +827,8 @@ class TestEquipmentService:
         test_equipment: Equipment,
         booking_service: BookingService,
         test_client: Client,
+        test_project: Project,
+        test_shipment: Shipment,
         test_dates: dict[str, datetime],
     ) -> None:
         """Test checking equipment availability with overlapping bookings."""
@@ -819,6 +840,8 @@ class TestEquipmentService:
             end_date=test_dates['end_date'],
             total_amount=float(Decimal('300.00')),
             deposit_amount=float(Decimal('100.00')),
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
         )
 
         # Create another booking for future dates
@@ -831,6 +854,8 @@ class TestEquipmentService:
             end_date=future_end,
             total_amount=float(Decimal('200.00')),
             deposit_amount=float(Decimal('50.00')),
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
         )
 
         # Check availability for dates that overlap with the first booking

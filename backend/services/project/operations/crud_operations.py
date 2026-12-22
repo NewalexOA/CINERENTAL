@@ -21,6 +21,8 @@ from backend.exceptions.messages import DateErrorMessages, ProjectErrorMessages
 from backend.models import BookingStatus, Project, ProjectPaymentStatus, ProjectStatus
 from backend.repositories import BookingRepository, ClientRepository, ProjectRepository
 
+UNSET: Any = object()
+
 
 class CrudOperations:
     """CRUD operations for projects."""
@@ -40,20 +42,26 @@ class CrudOperations:
         self,
         name: str,
         client_id: int,
-        start_date: datetime,
-        end_date: datetime,
+        start_date: Optional[datetime] = None,
+        end_date: Optional[datetime] = None,
         description: Optional[str] = None,
         notes: Optional[str] = None,
+        commit: bool = True,
     ) -> Project:
         """Create new project.
+
+        Planned dates are optional, but must be supplied together: either both
+        are ``None`` or both are set with ``start_date < end_date``.
 
         Args:
             name: Project name
             client_id: Client ID
-            start_date: Start date of project
-            end_date: End date of project
+            start_date: Planned start date of project (optional)
+            end_date: Planned end date of project (optional)
             description: Project description
             notes: Additional notes
+            commit: Commit the transaction. When False the project is only
+                flushed, so a caller can build the whole scenario atomically.
 
         Returns:
             Created project
@@ -68,20 +76,30 @@ class CrudOperations:
         )
 
         try:
-            # Normalize timezone and clamp to business day boundaries
-            start_date, end_date = normalize_project_period(start_date, end_date)
-
-            # Extra safety to ensure tz-aware datetimes
-            start_date = ensure_timezone_aware(start_date)
-            end_date = ensure_timezone_aware(end_date)
-
-            # Validate dates
-            if start_date > end_date:
+            if (start_date is None) != (end_date is None):
                 raise DateError(
                     DateErrorMessages.INVALID_DATES,
-                    start_date=start_date,
-                    end_date=end_date,
+                    details={
+                        'start_date': start_date.isoformat() if start_date else None,
+                        'end_date': end_date.isoformat() if end_date else None,
+                    },
                 )
+
+            if start_date is not None and end_date is not None:
+                # Normalize timezone and clamp to business day boundaries
+                start_date, end_date = normalize_project_period(start_date, end_date)
+
+                # Extra safety to ensure tz-aware datetimes
+                start_date = ensure_timezone_aware(start_date)
+                end_date = ensure_timezone_aware(end_date)
+
+                # Validate dates: both dates must form a strict period
+                if start_date >= end_date:
+                    raise DateError(
+                        DateErrorMessages.INVALID_DATES,
+                        start_date=start_date,
+                        end_date=end_date,
+                    )
 
             # Check if client exists
             client = await self.client_repository.get(client_id)
@@ -106,7 +124,8 @@ class CrudOperations:
             created_project = await self.repository.create(project)
 
             # Commit transaction
-            await self.db_session.commit()
+            if commit:
+                await self.db_session.commit()
 
             log.info(
                 ProjectLogMessages.PROJECT_CREATED, created_project.id, client.name
@@ -116,11 +135,13 @@ class CrudOperations:
 
         except (ValidationError, NotFoundError, DateError):
             # Re-raise domain exceptions without wrapping
-            await self.db_session.rollback()
+            if commit:
+                await self.db_session.rollback()
             raise
         except Exception as e:
             # Rollback in case of error
-            await self.db_session.rollback()
+            if commit:
+                await self.db_session.rollback()
             log.error(ErrorLogMessages.CREATE_PROJECT_ERROR, str(e))
             raise
 
@@ -202,20 +223,23 @@ class CrudOperations:
         project_id: int,
         name: Optional[str] = None,
         client_id: Optional[int] = None,
-        start_date: Optional[datetime] = None,
-        end_date: Optional[datetime] = None,
+        start_date: Any = UNSET,
+        end_date: Any = UNSET,
         status: Optional[ProjectStatus] = None,
-        description: Optional[str] = None,
-        notes: Optional[str] = None,
+        description: Any = UNSET,
+        notes: Any = UNSET,
     ) -> Project:
         """Update project.
+
+        Planned dates may be cleared by sending both as ``None``.  Sending
+        only one date without the other, or leaving one NULL, is a DateError.
 
         Args:
             project_id: Project ID
             name: Project name
             client_id: Client ID
-            start_date: Start date of project
-            end_date: End date of project
+            start_date: Planned start date (sentinel UNSET when omitted)
+            end_date: Planned end date (sentinel UNSET when omitted)
             status: Project status
             description: Project description
             notes: Additional notes
@@ -232,8 +256,8 @@ class CrudOperations:
             project_id=project_id,
             name=name,
             client_id=client_id,
-            start_date=start_date,
-            end_date=end_date,
+            start_date=None if start_date is UNSET else start_date,
+            end_date=None if end_date is UNSET else end_date,
             status=status.value if status else None,
         )
 
@@ -257,46 +281,62 @@ class CrudOperations:
                         details={'client_id': client_id},
                     )
 
-            # Prepare update data - only include non-None values
+            # Prepare update data - only include explicitly provided values
             update_data: Dict[str, Any] = {}
 
-            # Only add fields that are explicitly provided (not None)
             if name is not None:
                 update_data['name'] = name
             if client_id is not None:
                 update_data['client_id'] = client_id
-            if start_date is not None:
-                update_data['start_date'] = start_date
-            if end_date is not None:
-                update_data['end_date'] = end_date
             if status is not None:
                 update_data['status'] = status
-            if description is not None:
+            if description is not UNSET:
                 update_data['description'] = description
-            if notes is not None:
+            if notes is not UNSET:
                 update_data['notes'] = notes
 
-            # Check dates if both provided
-            if start_date is not None and end_date is not None:
-                if start_date > end_date:
+            # Resolve the planned date pair; both NULL or both start < end.
+            start_provided = start_date is not UNSET
+            end_provided = end_date is not UNSET
+            if start_provided or end_provided:
+                candidate_start = start_date if start_provided else project.start_date
+                candidate_end = end_date if end_provided else project.end_date
+                if (candidate_start is None) != (candidate_end is None):
                     raise DateError(
                         DateErrorMessages.INVALID_DATES,
-                        start_date=start_date,
-                        end_date=end_date,
+                        details={
+                            'start_date': (
+                                candidate_start.isoformat()
+                                if candidate_start is not None
+                                else None
+                            ),
+                            'end_date': (
+                                candidate_end.isoformat()
+                                if candidate_end is not None
+                                else None
+                            ),
+                        },
                     )
-            elif start_date is not None and project.end_date:
-                if start_date > project.end_date:
-                    raise DateError(
-                        DateErrorMessages.INVALID_DATES,
-                        start_date=start_date,
-                        end_date=project.end_date,
+                if candidate_start is not None and candidate_end is not None:
+                    candidate_start = ensure_timezone_aware(candidate_start)
+                    candidate_end = ensure_timezone_aware(candidate_end)
+                    if candidate_start >= candidate_end:
+                        raise DateError(
+                            DateErrorMessages.INVALID_DATES,
+                            start_date=candidate_start,
+                            end_date=candidate_end,
+                        )
+                if start_provided:
+                    update_data['start_date'] = (
+                        ensure_timezone_aware(candidate_start)
+                        if candidate_start is not None
+                        else None
                     )
-            elif end_date is not None and project.start_date:
-                if project.start_date > end_date:
-                    raise DateError(
-                        DateErrorMessages.INVALID_DATES,
-                        start_date=project.start_date,
-                        end_date=end_date,
+                if end_provided:
+                    update_data['end_date'] = (
+                        ensure_timezone_aware(candidate_end)
+                        if candidate_end is not None
+                        else None
                     )
 
             # Update project

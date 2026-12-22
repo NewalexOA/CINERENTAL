@@ -21,13 +21,16 @@ from backend.api.v1.decorators import (
 )
 from backend.core.database import get_db
 from backend.exceptions import (
+    AvailabilityError,
     BusinessError,
     CaptchaError,
     DateError,
+    DurationError,
     NotFoundError,
     ValidationError,
 )
 from backend.models import ProjectPaymentStatus, ProjectStatus
+from backend.repositories import ShipmentRepository
 from backend.schemas import (
     ClientInfo,
     DateFilterType,
@@ -297,55 +300,31 @@ async def create_project(
     try:
         log.debug('Project data: {}', project.model_dump())
 
-        # Check if we have bookings data
-        has_bookings = hasattr(project, 'bookings') and project.bookings
-
-        if has_bookings:
-            # Log the attempt to create project with bookings
-            log.info(
-                'Creating project "{}" with {} bookings',
-                project.name,
-                len(project.bookings),
-            )
-            log.debug('Bookings data: {}', [b.model_dump() for b in project.bookings])
-
-            # Create project with bookings
-            created_project = await service.create_project_with_bookings(
-                name=project.name,
-                client_id=project.client_id,
-                start_date=project.start_date,
-                end_date=project.end_date,
-                description=project.description,
-                notes=project.notes,
-                bookings=[booking.model_dump() for booking in project.bookings],
-            )
-        else:
-            # Determine why bookings are not detected
-            log.warning(
-                'No bookings found: hasattr(project, "bookings")={}, '
-                'project.bookings={}',
-                hasattr(project, 'bookings'),
-                getattr(project, 'bookings', None),
-            )
-
-            # Create simple project without bookings
-            log.info('Creating project "{}" without bookings', project.name)
-            created_project = await service.create_project(
-                name=project.name,
-                client_id=project.client_id,
-                start_date=project.start_date,
-                end_date=project.end_date,
-                description=project.description,
-                notes=project.notes,
-            )
+        # Empty project or project with the first shipment and bookings are
+        # created atomically by one service operation.
+        bookings = (
+            [booking.model_dump() for booking in project.bookings]
+            if hasattr(project, 'bookings')
+            else []
+        )
+        created_project = await service.create_project_with_bookings(
+            name=project.name,
+            client_id=project.client_id,
+            start_date=project.start_date,
+            end_date=project.end_date,
+            description=project.description,
+            notes=project.notes,
+            bookings=bookings,
+        )
 
         log.info('Project created successfully, ID: {}', created_project.id)
 
-        await db.refresh(created_project, ['client'])
-
+        client = await service.client_repository.get(
+            created_project.client_id, include_deleted=True
+        )
         response_data = {
             **created_project.__dict__,
-            'client_name': created_project.client.name,
+            'client_name': client.name if client is not None else '',
         }
 
         return ProjectResponse.model_validate(response_data)
@@ -356,7 +335,14 @@ async def create_project(
             detail=str(e),
             headers={'X-Error-Details': str(getattr(e, 'details', {}))},
         )
-    except (ValidationError, DateError) as e:
+    except AvailabilityError as e:
+        log.error('Availability error: {}', str(e))
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(e),
+            headers={'X-Error-Details': str(getattr(e, 'details', {}))},
+        )
+    except (ValidationError, DateError, DurationError) as e:
         log.error('Validation error: {}', str(e))
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -401,20 +387,14 @@ async def update_project(
     """
     service = ProjectService(db)
     try:
+        update_data = project.model_dump(exclude_unset=True)
         updated_project = await service.update_project(
-            project_id=project_id,
-            name=project.name,
-            client_id=project.client_id,
-            start_date=project.start_date,
-            end_date=project.end_date,
-            status=project.status,
-            description=project.description,
-            notes=project.notes,
+            project_id=project_id, **update_data
         )
         return ProjectResponse.model_validate(updated_project)
     except NotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
-    except ValidationError as e:
+    except (ValidationError, DateError) as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
@@ -446,68 +426,6 @@ async def delete_project(
 
 @typed_post(
     projects_router,
-    '/{project_id}/bookings/{booking_id}',
-    response_model=ProjectWithBookings,
-    summary='Add booking to project',
-)
-async def add_booking_to_project(
-    project_id: int,
-    booking_id: int,
-    db: Annotated[AsyncSession, Depends(get_db)],
-) -> ProjectWithBookings:
-    """Add booking to project.
-
-    Args:
-        project_id: Project ID
-        booking_id: Booking ID
-        db: Database session
-
-    Returns:
-        Updated project
-    """
-    service = ProjectService(db)
-    try:
-        project = await service.add_booking_to_project(project_id, booking_id)
-        return ProjectWithBookings.model_validate(project)
-    except NotFoundError as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
-    except ValidationError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
-
-
-@typed_delete(
-    projects_router,
-    '/{project_id}/bookings/{booking_id}',
-    response_model=ProjectWithBookings,
-    summary='Remove booking from project',
-)
-async def remove_booking_from_project(
-    project_id: int,
-    booking_id: int,
-    db: Annotated[AsyncSession, Depends(get_db)],
-) -> ProjectWithBookings:
-    """Remove booking from project.
-
-    Args:
-        project_id: Project ID
-        booking_id: Booking ID
-        db: Database session
-
-    Returns:
-        Updated project
-    """
-    service = ProjectService(db)
-    try:
-        project = await service.remove_booking_from_project(project_id, booking_id)
-        return ProjectWithBookings.model_validate(project)
-    except NotFoundError as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
-    except ValidationError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
-
-
-@typed_post(
-    projects_router,
     '/{project_id}/acceptance',
     response_model=ProjectWithBookings,
     summary='Apply project equipment acceptance',
@@ -525,18 +443,19 @@ async def apply_project_acceptance(
         db: Database session
 
     Returns:
-        Project with bookings
+        Project with bookings and shipments
     """
     service = ProjectService(db)
     try:
-        project = await service.apply_acceptance(
+        await service.apply_acceptance(
             project_id=project_id,
             acceptance_date=payload.acceptance_date,
             accepted_booking_ids=payload.accepted_booking_ids,
             reverted_booking_ids=payload.reverted_booking_ids,
             accepted_booking_dates=payload.accepted_booking_dates,
         )
-        return ProjectWithBookings.model_validate(project)
+        project_dict = await service.get_project_as_dict(project_id)
+        return ProjectWithBookings.model_validate(project_dict)
     except NotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except ValidationError as e:
@@ -620,6 +539,16 @@ async def get_project_print_data(
         total_liability = 0.0
         show_dates_column = False
 
+        reference_start = project.start_date
+        reference_end = project.end_date
+        if reference_start is None or reference_end is None:
+            first_shipment = await ShipmentRepository(db).get_first_by_project(
+                project_id
+            )
+            if first_shipment is not None:
+                reference_start = first_shipment.start_date
+                reference_end = first_shipment.end_date
+
         for booking in project.bookings:
             # Ensure equipment data is loaded
             await db.refresh(booking, ['equipment'])
@@ -630,17 +559,19 @@ async def get_project_print_data(
             liability_amount = getattr(equipment, 'liability_amount', 0.0) or 0.0
             quantity = getattr(booking, 'quantity', 1) or 1
 
-            # Check if booking dates differ from project dates
-            # (compare only dates, not time)
-            booking_start_date = booking.start_date.date()
-            booking_end_date = booking.end_date.date()
-            project_start_date = project.start_date.date()
-            project_end_date = project.end_date.date()
+            # Check if booking dates differ from the reference period
+            # (compare only dates, not time; skip when no period is set)
+            has_different_dates = False
+            if reference_start is not None and reference_end is not None:
+                booking_start_date = booking.start_date.date()
+                booking_end_date = booking.end_date.date()
+                reference_start_date = reference_start.date()
+                reference_end_date = reference_end.date()
 
-            has_different_dates = (
-                booking_start_date != project_start_date
-                or booking_end_date != project_end_date
-            )
+                has_different_dates = (
+                    booking_start_date != reference_start_date
+                    or booking_end_date != reference_end_date
+                )
 
             # If any equipment has different dates, we need to show the dates column
             if has_different_dates:

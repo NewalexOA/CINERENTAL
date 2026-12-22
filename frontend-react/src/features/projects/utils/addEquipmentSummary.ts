@@ -41,6 +41,7 @@ export function formatPeriod(
   start: string | null | undefined,
   end: string | null | undefined
 ): string {
+  if (!start && !end) return '—';
   return `${formatDay(start)} – ${formatDay(end)}`;
 }
 

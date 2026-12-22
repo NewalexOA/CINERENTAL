@@ -7,9 +7,9 @@ import { toast } from 'sonner';
 import { AddEquipmentPanel } from '../AddEquipmentPanel';
 import { categoriesService } from '../../../../services/categories';
 import { equipmentService } from '../../../../services/equipment';
-import { Booking, BookingStatus, bookingsService } from '../../../../services/bookings';
+import { Booking, BookingStatus, PaymentStatus, bookingsService } from '../../../../services/bookings';
 import { Equipment, EquipmentStatus } from '../../../../types/equipment';
-import { Project, ProjectStatus } from '../../../../types/project';
+import { Project, ProjectStatus, ShipmentStatus, ShipmentSummary } from '../../../../types/project';
 
 vi.mock('sonner', () => ({
   toast: {
@@ -41,8 +41,21 @@ function makeEquipment(id: number, name: string): Equipment {
   } as Equipment;
 }
 
-function makeProject(): Project {
+function makeShipment(project: Project): ShipmentSummary {
   return {
+    id: 101,
+    number: 1,
+    name: 'Отгрузка №1',
+    contact_client_id: project.client_id,
+    contact_client_name: project.client_name ?? '',
+    start_date: project.start_date ?? '2026-02-12T09:00:00Z',
+    end_date: project.end_date ?? '2026-05-31T12:00:00Z',
+    status: ShipmentStatus.DRAFT,
+  };
+}
+
+function makeProject(): Project {
+  const project: Project = {
     id: 10,
     name: 'Шахты',
     client_id: 1,
@@ -52,9 +65,11 @@ function makeProject(): Project {
     status: ProjectStatus.ACTIVE,
     bookings: [],
   };
+  project.shipments = [makeShipment(project)];
+  return project;
 }
 
-function renderPanel(project = makeProject()) {
+function renderPanel(project = makeProject(), shipment = makeShipment(project)) {
   const onDone = vi.fn();
   vi.spyOn(categoriesService, 'getAll').mockResolvedValue([]);
   vi.spyOn(equipmentService, 'getPaginated').mockResolvedValue({
@@ -72,7 +87,7 @@ function renderPanel(project = makeProject()) {
   const utils = render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
-        <AddEquipmentPanel project={project} onDone={onDone} />
+        <AddEquipmentPanel project={project} shipment={shipment} onDone={onDone} />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -191,6 +206,76 @@ describe('AddEquipmentPanel — partial success', () => {
     expect(toast.success).not.toHaveBeenCalledWith('Добавлено в корзину: Камера Sony', {
       duration: 2000,
     });
+  });
+
+  it('uses the shipment period for cart and submit defaults when project plan dates are null', async () => {
+    const project: Project = {
+      ...makeProject(),
+      start_date: null,
+      end_date: null,
+    };
+    const shipment: ShipmentSummary = {
+      id: 101,
+      number: 1,
+      name: 'Отгрузка №1',
+      contact_client_id: 1,
+      contact_client_name: 'Черных Максим',
+      start_date: '2026-02-12T09:00:00Z',
+      end_date: '2026-05-31T12:00:00Z',
+      status: ShipmentStatus.DRAFT,
+    };
+    const create = vi.spyOn(bookingsService, 'create').mockResolvedValue({} as Booking);
+    renderPanel(project, shipment);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Добавить в корзину: Кабель BNC' }));
+    const cart = screen.getByTestId('add-equipment-cart');
+    expect(cart).toHaveTextContent('12.02.2026 – 31.05.2026');
+
+    fireEvent.click(screen.getByTestId('add-to-project'));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    expect(create.mock.calls[0][0]).toMatchObject({
+      project_id: 10,
+      shipment_id: 101,
+      start_date: shipment.start_date,
+      end_date: shipment.end_date,
+    });
+  });
+
+  it('sends project and shipment membership assertions when merging quantity', async () => {
+    const project = makeProject();
+    const existing = {
+      id: 501,
+      project_id: 10,
+      shipment_id: 101,
+      client_id: 1,
+      equipment_id: 2,
+      start_date: '2026-02-12T09:00:00Z',
+      end_date: '2026-05-31T12:00:00Z',
+      quantity: 2,
+      total_amount: 0,
+      booking_status: BookingStatus.ACTIVE,
+      payment_status: PaymentStatus.PENDING,
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+      equipment_name: 'Кабель BNC',
+      client_name: 'Черных Максим',
+    } as Booking;
+    project.bookings = [existing];
+    const create = vi.spyOn(bookingsService, 'create');
+    const update = vi.spyOn(bookingsService, 'update').mockResolvedValue({} as Booking);
+
+    renderPanel(project);
+    fireEvent.click(await screen.findByRole('button', { name: 'Добавить в корзину: Кабель BNC' }));
+    fireEvent.click(screen.getByTestId('add-to-project'));
+
+    await waitFor(() =>
+      expect(update).toHaveBeenCalledWith(501, {
+        quantity: 3,
+        project_id: 10,
+        shipment_id: 101,
+      }),
+    );
+    expect(create).not.toHaveBeenCalled();
   });
 
   it('keeps only the failed positions, attaches the reason, and retries just those', async () => {

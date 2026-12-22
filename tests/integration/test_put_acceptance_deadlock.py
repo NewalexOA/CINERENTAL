@@ -33,6 +33,8 @@ from backend.models import (
     PaymentStatus,
     Project,
     ProjectStatus,
+    Shipment,
+    ShipmentStatus,
 )
 
 ACCEPTANCE_DATE = datetime(2026, 11, 20, 0, 0, tzinfo=timezone.utc)
@@ -81,10 +83,24 @@ async def create_accepted_project(
     await db_session.refresh(equipment)
     await db_session.refresh(project)
 
+    shipment = Shipment(
+        project_id=project.id,
+        number=1,
+        name='Отгрузка №1',
+        contact_client_id=client.id,
+        start_date=project.start_date,
+        end_date=project.end_date,
+        status=ShipmentStatus.DRAFT,
+    )
+    db_session.add(shipment)
+    await db_session.flush()
+
     booking = Booking(
         client_id=client.id,
+        contact_client_id=client.id,
         equipment_id=equipment.id,
         project_id=project.id,
+        shipment_id=shipment.id,
         start_date=start_date,
         end_date=start_date + timedelta(days=3),
         booking_status=BookingStatus.ACTIVE,
@@ -130,10 +146,9 @@ def requests_override(
 
 
 def put_payload(booking: Booking) -> dict[str, str]:
-    """Payload of the mixed PUT: new end date plus COMPLETED status."""
+    """Payload of the mixed PUT: a new end date."""
     return {
         'end_date': (booking.end_date + timedelta(days=1)).isoformat(),
-        'booking_status': BookingStatus.COMPLETED.value,
     }
 
 
@@ -285,8 +300,8 @@ async def test_parallel_acceptance_and_mixed_put_both_succeed(
     """Acceptance and the mixed PUT run in parallel without a deadlock.
 
     Both requests start together behind a barrier and target the same
-    booking: acceptance completes it, the PUT changes its end date and
-    repeats the COMPLETED status. Each of the five rounds must return 200.
+    booking: acceptance completes it and the PUT changes its end date.
+    Each of the five rounds must return 200.
     """
     sessions = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
     barrier = asyncio.Barrier(2)

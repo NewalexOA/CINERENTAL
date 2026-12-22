@@ -224,6 +224,9 @@ export function useSessionSync({
     }, SCANNER_CONSTANTS.SYNC_DEBOUNCE_MS);
 
     return () => clearTimeout(timeoutId);
+    // Re-arm the debounce only when the session's updatedAt changes; depending
+    // on the whole session object would restart the timer on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enableAutoSync, session?.updatedAt, performSync]);
 
   /**

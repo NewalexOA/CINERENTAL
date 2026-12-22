@@ -23,6 +23,7 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from loguru import logger
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -43,6 +44,8 @@ from backend.models import (
     Equipment,
     Project,
     ScanSession,
+    Shipment,
+    ShipmentStatus,
     User,
 )
 from backend.models.core import Base
@@ -315,15 +318,22 @@ async def test_equipment(
 
 @pytest_asyncio.fixture
 async def test_booking(
-    db_session: AsyncSession, test_equipment: Equipment, test_client: Client
+    db_session: AsyncSession,
+    test_equipment: Equipment,
+    test_client: Client,
+    test_project: Project,
+    test_shipment: Shipment,
 ) -> Booking:
-    """Create a test booking."""
+    """Create a test booking inside the test project's first shipment."""
     start_date = datetime.now(timezone.utc) + timedelta(days=1)
     end_date = start_date + timedelta(days=1)
 
     booking = Booking(
         equipment_id=test_equipment.id,
         client_id=test_client.id,
+        contact_client_id=test_client.id,
+        project_id=test_project.id,
+        shipment_id=test_shipment.id,
         start_date=start_date,
         end_date=end_date,
         booking_status=BookingStatus.PENDING,
@@ -393,6 +403,8 @@ async def cleanup_test_data(engine) -> AsyncGenerator[None, None]:
             tables = [
                 'documents',
                 'bookings',
+                'shipments',
+                'projects',
                 'equipment',
                 'categories',
                 'clients',
@@ -662,7 +674,7 @@ async def test_scan_session(
 async def test_project(
     db_session: AsyncSession, test_client: Client
 ) -> AsyncGenerator[Project, None]:
-    """Create a test project."""
+    """Create a test project with its migrated first shipment."""
     from datetime import datetime, timedelta, timezone
 
     start_date = datetime.now(timezone.utc) + timedelta(days=1)
@@ -680,7 +692,31 @@ async def test_project(
     await db_session.commit()
     await db_session.refresh(project)
 
+    shipment = Shipment(
+        project_id=project.id,
+        number=1,
+        name='Отгрузка №1',
+        contact_client_id=test_client.id,
+        start_date=start_date,
+        end_date=end_date,
+        status=ShipmentStatus.DRAFT,
+    )
+    db_session.add(shipment)
+    await db_session.commit()
+
     yield project
+
+
+@pytest_asyncio.fixture
+async def test_shipment(db_session: AsyncSession, test_project: Project) -> Shipment:
+    """Return the first shipment of the test project."""
+    result = await db_session.execute(
+        select(Shipment).where(
+            Shipment.project_id == test_project.id, Shipment.number == 1
+        )
+    )
+    shipment = result.scalar_one()
+    return shipment
 
 
 @pytest_asyncio.fixture

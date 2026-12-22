@@ -18,6 +18,7 @@ from backend.services.project.operations import (
     CrudOperations,
     QueryOperations,
 )
+from backend.services.project.operations.crud_operations import UNSET
 
 
 class ProjectService:
@@ -44,24 +45,19 @@ class ProjectService:
         self,
         name: str,
         client_id: int,
-        start_date: datetime,
-        end_date: datetime,
-        bookings: List[Dict[str, Any]],
+        start_date: Optional[datetime] = None,
+        end_date: Optional[datetime] = None,
+        bookings: Optional[List[Dict[str, Any]]] = None,
         description: Optional[str] = None,
         notes: Optional[str] = None,
     ) -> Project:
-        """Create new project with bookings.
-
-        This method creates a project and associated bookings in a single transaction.
-        If the project creation succeeds but some bookings fail, the transaction will
-        still be committed and the method will return the project with the successfully
-        created bookings.
+        """Create new project with optional shipments/bookings atomically.
 
         Args:
             name: Project name
             client_id: Client ID
-            start_date: Start date of project
-            end_date: End date of project
+            start_date: Planned start date of project (optional)
+            end_date: Planned end date of project (optional)
             bookings: List of booking data (equipment_id, start_date, end_date)
             description: Project description
             notes: Additional notes
@@ -73,13 +69,15 @@ class ProjectService:
             ValidationError: If validation fails
             NotFoundError: If client or equipment not found
             DateError: If date validation fails
+            DurationError: If booking duration is out of range
+            AvailabilityError: If equipment is unavailable
         """
         return await self.booking_operations.create_project_with_bookings(
             name=name,
             client_id=client_id,
             start_date=start_date,
             end_date=end_date,
-            bookings=bookings,
+            bookings=bookings or [],
             description=description,
             notes=notes,
         )
@@ -166,11 +164,11 @@ class ProjectService:
         project_id: int,
         name: Optional[str] = None,
         client_id: Optional[int] = None,
-        start_date: Optional[datetime] = None,
-        end_date: Optional[datetime] = None,
+        start_date: Any = UNSET,
+        end_date: Any = UNSET,
         status: Optional[ProjectStatus] = None,
-        description: Optional[str] = None,
-        notes: Optional[str] = None,
+        description: Any = UNSET,
+        notes: Any = UNSET,
     ) -> Project:
         """Update project.
 
@@ -221,8 +219,8 @@ class ProjectService:
         self,
         name: str,
         client_id: int,
-        start_date: datetime,
-        end_date: datetime,
+        start_date: Optional[datetime] = None,
+        end_date: Optional[datetime] = None,
         description: Optional[str] = None,
         notes: Optional[str] = None,
     ) -> Project:
@@ -269,43 +267,6 @@ class ProjectService:
             NotFoundError: If project not found
         """
         return await self.crud_operations.get_project(project_id, with_bookings)
-
-    async def add_booking_to_project(self, project_id: int, booking_id: int) -> Project:
-        """Add booking to project.
-
-        Args:
-            project_id: Project ID
-            booking_id: Booking ID
-
-        Returns:
-            Updated project
-
-        Raises:
-            NotFoundError: If project or booking not found
-        """
-        return await self.booking_operations.add_booking_to_project(
-            project_id, booking_id
-        )
-
-    async def remove_booking_from_project(
-        self, project_id: int, booking_id: int
-    ) -> Project:
-        """Remove booking from project.
-
-        Args:
-            project_id: Project ID
-            booking_id: Booking ID
-
-        Returns:
-            Updated project
-
-        Raises:
-            NotFoundError: If project or booking not found
-            ValidationError: If booking does not belong to project
-        """
-        return await self.booking_operations.remove_booking_from_project(
-            project_id, booking_id
-        )
 
     async def apply_acceptance(
         self,

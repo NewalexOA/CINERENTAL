@@ -27,6 +27,7 @@ import { Input } from '../../../components/ui/input';
 import { Label } from '../../../components/ui/label';
 import { comparePrintOrder } from '../utils/bookingOrder';
 import { getPositionStatus } from '../utils/positionStatus';
+import { formatPeriod } from '../utils/addEquipmentSummary';
 import { projectStatusPresentation } from '../utils/statusPresentation';
 import { StatusBadge } from '../../../design-system/components/StatusBadge';
 import { PageHeader } from '../../../design-system/components/PageHeader';
@@ -61,11 +62,17 @@ export default function ProjectDetailsPage() {
   }, [projectId, queryClient]);
 
   // Edit Form State
-  const [editForm, setEditForm] = useState({
+  const [editForm, setEditForm] = useState<{
+    name: string;
+    client_id: string;
+    start_date: string | null;
+    end_date: string | null;
+    description: string;
+  }>({
     name: '',
     client_id: '',
-    start_date: '',
-    end_date: '',
+    start_date: null,
+    end_date: null,
     description: ''
   });
 
@@ -102,6 +109,14 @@ export default function ProjectDetailsPage() {
     () => [...(project?.bookings ?? [])].sort(comparePrintOrder),
     [project?.bookings]
   );
+
+  const firstShipment = useMemo(
+    () => project?.shipments?.find((shipment) => shipment.number === 1),
+    [project?.shipments]
+  );
+
+  const referenceStart = firstShipment?.start_date ?? project?.start_date ?? null;
+  const referenceEnd = firstShipment?.end_date ?? project?.end_date ?? null;
 
   // Mutations
   const updateProjectMutation = useMutation({
@@ -198,25 +213,21 @@ export default function ProjectDetailsPage() {
 
     setIsSubmitting(true);
 
-    // Validate dates
-    const parsedOldStart = parseISO(project.start_date);
-    const parsedOldEnd = parseISO(project.end_date);
-    const parsedNewStart = parseISO(editForm.start_date);
-    const parsedNewEnd = parseISO(editForm.end_date);
+    // Planned dates are optional, but must be sent as a pair: both set or both null
+    const newStart = editForm.start_date ? parseISO(editForm.start_date) : null;
+    const newEnd = editForm.end_date ? parseISO(editForm.end_date) : null;
 
-    if (!isValid(parsedOldStart) || !isValid(parsedOldEnd) ||
-        !isValid(parsedNewStart) || !isValid(parsedNewEnd)) {
+    if (
+      (newStart === null) !== (newEnd === null) ||
+      (newStart !== null && !isValid(newStart)) ||
+      (newEnd !== null && !isValid(newEnd))
+    ) {
       toast.error('Некорректный формат даты');
       setIsSubmitting(false);
       return;
     }
 
-    const datesChanged =
-      !isSameMinute(parsedNewStart, parsedOldStart) ||
-      !isSameMinute(parsedNewEnd, parsedOldEnd);
-
     try {
-      // 1. Update project
       await updateProjectMutation.mutateAsync({
         name: editForm.name,
         // Guard against Number('') === 0 wiping client_id if the field is empty
@@ -226,71 +237,8 @@ export default function ProjectDetailsPage() {
         description: editForm.description,
       });
 
-      // 2. Cascade booking dates if project dates changed
-      if (datesChanged && project.bookings?.length) {
-        const matching = project.bookings.filter(b =>
-          isSameMinute(parseISO(b.start_date), parsedOldStart) &&
-          isSameMinute(parseISO(b.end_date), parsedOldEnd)
-        );
-        const customDatesCount = project.bookings.length - matching.length;
-
-        let updatedCount = 0;
-        const failedItems: { name: string; barcode: string }[] = [];
-
-        // Sequential loop — one PUT /bookings/{id} per matching booking
-        for (const b of matching) {
-          try {
-            await bookingsService.update(b.id, {
-              start_date: editForm.start_date,
-              end_date: editForm.end_date,
-            });
-            updatedCount += 1;
-          } catch (err) {
-            failedItems.push({
-              name: b.equipment_name || `Позиция #${b.equipment_id}`,
-              barcode: b.barcode || '—',
-            });
-            console.error(`Failed to cascade booking ${b.id}:`, err);
-          }
-        }
-
-        const failedCount = failedItems.length;
-
-        // Results (mirrors legacy showBookingUpdateResults)
-        if (failedCount > 0) {
-          // Persistent toast (no auto-dismiss) listing the conflicting items
-          // so the manager can review each one. Closed manually.
-          toast.error(
-            updatedCount > 0
-              ? `Обновлено ${updatedCount}, конфликт дат у ${failedCount}. Проверьте вручную:`
-              : `Конфликт дат: не удалось обновить ${failedCount} позиций. Проверьте вручную:`,
-            {
-              description: (
-                <ul className="mt-1 list-disc pl-4 space-y-0.5">
-                  {failedItems.map((it, i) => (
-                    <li key={`${it.barcode}-${i}`}>
-                      {it.name} — <span className="font-mono select-all">{it.barcode}</span>
-                    </li>
-                  ))}
-                </ul>
-              ),
-              duration: Infinity,
-              closeButton: true,
-            }
-          );
-        }
-        if (updatedCount > 0 && customDatesCount === 0 && failedCount === 0) {
-          toast.success(`Обновлены даты для ${updatedCount} позиций`, { duration: 2000 });
-        } else if (updatedCount > 0 && customDatesCount > 0 && failedCount === 0) {
-          toast.warning(
-            `Обновлено: ${updatedCount}. Индивидуальные даты: ${customDatesCount}`
-          );
-        } else if (updatedCount === 0 && customDatesCount > 0 && failedCount === 0) {
-          toast.info(`${customDatesCount} позиций имеют индивидуальные даты`);
-        }
-      } else {
-        toast.success('Проект обновлен', { duration: 2000 });
-      }
+      // Project dates changing must not cascade onto shipment positions.
+      toast.success('Проект обновлен', { duration: 2000 });
 
       // Always refresh from server so the UI reflects true post-update state
       queryClient.invalidateQueries({ queryKey: ['project', projectId] });
@@ -368,19 +316,25 @@ export default function ProjectDetailsPage() {
           </span>
           <span className="flex items-baseline gap-x-1 whitespace-nowrap">
             Период:
-            <time dateTime={project.start_date} className="flex items-baseline gap-x-1">
-              <b className="font-semibold text-foreground">
-                {format(parseISO(project.start_date), DATE_FORMAT)}
-              </b>
-              <span>{format(parseISO(project.start_date), TIME_FORMAT)}</span>
-            </time>
-            <span aria-hidden="true">–</span>
-            <time dateTime={project.end_date} className="flex items-baseline gap-x-1">
-              <b className="font-semibold text-foreground">
-                {format(parseISO(project.end_date), DATE_FORMAT)}
-              </b>
-              <span>{format(parseISO(project.end_date), TIME_FORMAT)}</span>
-            </time>
+            {project.start_date && project.end_date ? (
+              <>
+                <time dateTime={project.start_date} className="flex items-baseline gap-x-1">
+                  <b className="font-semibold text-foreground">
+                    {format(parseISO(project.start_date), DATE_FORMAT)}
+                  </b>
+                  <span>{format(parseISO(project.start_date), TIME_FORMAT)}</span>
+                </time>
+                <span aria-hidden="true">–</span>
+                <time dateTime={project.end_date} className="flex items-baseline gap-x-1">
+                  <b className="font-semibold text-foreground">
+                    {format(parseISO(project.end_date), DATE_FORMAT)}
+                  </b>
+                  <span>{format(parseISO(project.end_date), TIME_FORMAT)}</span>
+                </time>
+              </>
+            ) : (
+              <span>—</span>
+            )}
           </span>
           {project.payment_status && (
             <PaymentStatusChanger
@@ -416,6 +370,42 @@ export default function ProjectDetailsPage() {
         </div>
       </div>
 
+      {/* Shipments */}
+      <div className="bg-card border rounded-md shadow-sm shrink-0" data-testid="project-shipments">
+        <div className="p-2 border-b flex justify-between items-center bg-muted/20">
+          <h2 className="text-sm font-semibold flex items-center gap-2">
+            Отгрузки
+            <span className="bg-secondary text-secondary-foreground px-1.5 py-0.5 rounded-full text-[0.625rem]">
+              {project.shipments?.length || 0}
+            </span>
+          </h2>
+        </div>
+        {project.shipments && project.shipments.length > 0 ? (
+          <Table className="text-xs">
+            <TableHeader>
+              <TableRow className="h-8">
+                <TableHead className="h-8 py-0">Название</TableHead>
+                <TableHead className="h-8 py-0">Контакт</TableHead>
+                <TableHead className="h-8 py-0">Период</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {project.shipments.map((shipment) => (
+                <TableRow key={shipment.id} className="h-8" data-testid={`shipment-row-${shipment.number}`}>
+                  <TableCell className="py-1 font-medium">{shipment.name}</TableCell>
+                  <TableCell className="py-1">{shipment.contact_client_name || '—'}</TableCell>
+                  <TableCell className="py-1">
+                    {formatPeriod(shipment.start_date, shipment.end_date)}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        ) : (
+          <div className="p-4 text-center text-xs text-muted-foreground">Отгрузок пока нет</div>
+        )}
+      </div>
+
       {/* Equipment List */}
       <div className="bg-card border rounded-md shadow-sm flex-1 flex flex-col min-h-[300px] overflow-hidden">
         <div className="p-2 border-b flex justify-between items-center shrink-0 bg-muted/20">
@@ -441,10 +431,15 @@ export default function ProjectDetailsPage() {
               size="sm"
               className="h-6 text-xs"
               data-testid="add-equipment-open"
+              disabled={!firstShipment}
+              title={!firstShipment ? 'Создайте отгрузку' : undefined}
               onClick={() => navigate(`/projects/${project.id}/add-equipment`)}
             >
               <Plus className="mr-1 h-3 w-3" /> Добавить
             </Button>
+            {!firstShipment && (
+              <span className="text-[0.625rem] text-muted-foreground">Создайте отгрузку</span>
+            )}
           </div>
         </div>
 
@@ -465,8 +460,10 @@ export default function ProjectDetailsPage() {
                 <TableRow><TableCell colSpan={6} className="h-24 text-center text-muted-foreground">Нет оборудования</TableCell></TableRow>
               ) : sortedBookings.map((booking) => {
                 const isDifferentDates =
-                  !isSameMinute(parseISO(booking.start_date), parseISO(project.start_date)) ||
-                  !isSameMinute(parseISO(booking.end_date), parseISO(project.end_date));
+                  referenceStart !== null &&
+                  referenceEnd !== null &&
+                  (!isSameMinute(parseISO(booking.start_date), parseISO(referenceStart)) ||
+                    !isSameMinute(parseISO(booking.end_date), parseISO(referenceEnd)));
                 const positionStatus = getPositionStatus(
                   project.status,
                   booking.booking_status,
@@ -575,8 +572,8 @@ export default function ProjectDetailsPage() {
                 setDate={(range) => {
                   setEditForm({
                     ...editForm,
-                    start_date: range?.from ? range.from.toISOString() : editForm.start_date,
-                    end_date: range?.to ? range.to.toISOString() : editForm.end_date
+                    start_date: range?.from ? range.from.toISOString() : null,
+                    end_date: range?.to ? range.to.toISOString() : null
                   });
                 }}
               />

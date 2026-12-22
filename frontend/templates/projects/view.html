@@ -19,10 +19,12 @@
 <input type="hidden" id="project-id" value="{{ project_data.id }}">
 <input type="hidden" id="project-name" value="{{ project_data.name|e }}">
 <input type="hidden" id="project-client-id" value="{{ project_data.client_id }}">
-<input type="hidden" id="project-start-date" value="{{ project_data.start_date }}">
-<input type="hidden" id="project-end-date" value="{{ project_data.end_date }}">
-<input type="hidden" id="project-start-date-formatted" value="{{ project_data.start_date | format_date }}">
-<input type="hidden" id="project-end-date-formatted" value="{{ project_data.end_date | format_date }}">
+{% set number_one_shipments = project_data.shipments | selectattr('number', 'equalto', 1) | list if project_data.shipments else [] %}
+{% set first_shipment = number_one_shipments[0] if number_one_shipments else none %}
+<input type="hidden" id="project-start-date" value="{{ (first_shipment.start_date if first_shipment else '') or project_data.start_date or '' }}">
+<input type="hidden" id="project-end-date" value="{{ (first_shipment.end_date if first_shipment else '') or project_data.end_date or '' }}">
+<input type="hidden" id="project-start-date-formatted" value="{{ (project_data.start_date | format_date) or '—' }}">
+<input type="hidden" id="project-end-date-formatted" value="{{ (project_data.end_date | format_date) or '—' }}">
 <input type="hidden" id="project-description" value="{{ project_data.description|default('')|e }}">
 <input type="hidden" id="project-notes" value="{{ project_data.notes|default('')|e }}">
 <input type="hidden" id="project-status" value="{{ project_data.status }}">
@@ -62,7 +64,7 @@
                         <div class="card bg-light">
                             <div class="card-body">
                                 <h6 class="card-title">Период проекта</h6>
-                                <p class="card-text" id="project-dates-display">{{ project_data.start_date | format_datetime }} - {{ project_data.end_date | format_datetime }}</p>
+                                <p class="card-text" id="project-dates-display">{% if project_data.start_date and project_data.end_date %}{{ project_data.start_date | format_datetime }} – {{ project_data.end_date | format_datetime }}{% else %}—{% endif %}</p>
                             </div>
                         </div>
                     </div>
@@ -194,7 +196,8 @@
                 <h5 class="card-title mb-0">Оборудование в проекте</h5>
                 <div class="d-flex align-items-center">
                     <div class="text-muted me-3" id="equipmentCount">{{ project_data.bookings|length }} позиций</div>
-                    <button id="addEquipmentBtn" class="btn btn-sm btn-success">
+                    <span id="createShipmentHint" class="text-muted small me-2 {% if first_shipment %}d-none{% endif %}">Создайте отгрузку</span>
+                    <button id="addEquipmentBtn" class="btn btn-sm btn-success" {% if not first_shipment %}disabled title="Создайте отгрузку"{% endif %}>
                         <i class="fas fa-plus"></i> Добавить позицию
                     </button>
                 </div>
@@ -436,10 +439,9 @@
                     <div class="mb-3">
                         <label class="form-label" for="edit-project-dates">Период проекта</label>
                         <input type="text" class="form-control" id="edit-project-dates" name="project_dates"
-                               data-start-date="{{ project_data.start_date }}"
-                               data-end-date="{{ project_data.end_date }}"
-                               value="{{ project_data.start_date|format_datetime }} - {{ project_data.end_date|format_datetime }}"
-                               required>
+                               data-start-date="{{ project_data.start_date or '' }}"
+                               data-end-date="{{ project_data.end_date or '' }}"
+                               value="{% if project_data.start_date and project_data.end_date %}{{ project_data.start_date|format_datetime }} - {{ project_data.end_date|format_datetime }}{% endif %}">
                     </div>
                     <div class="mb-3">
                         <label class="form-label" for="edit-project-description">Описание</label>

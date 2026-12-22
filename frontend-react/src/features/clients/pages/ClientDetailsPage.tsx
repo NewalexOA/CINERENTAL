@@ -17,6 +17,18 @@ import { Badge } from '@/components/ui/badge';
 import { format, parseISO } from 'date-fns';
 import { DATE_FORMAT } from '@/lib/date-formats';
 
+function formatProjectPeriod(
+  start: string | null | undefined,
+  end: string | null | undefined
+): string {
+  if (!start || !end) return '—';
+  try {
+    return `${format(parseISO(start), DATE_FORMAT)} - ${format(parseISO(end), DATE_FORMAT)}`;
+  } catch {
+    return '—';
+  }
+}
+
 export default function ClientDetailsPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -103,7 +115,7 @@ export default function ClientDetailsPage() {
                     >
                       <TableCell className="font-medium">{project.name}</TableCell>
                       <TableCell>
-                        {format(parseISO(project.start_date), DATE_FORMAT)} - {format(parseISO(project.end_date), DATE_FORMAT)}
+                        {formatProjectPeriod(project.start_date, project.end_date)}
                       </TableCell>
                       <TableCell>
                         <Badge variant="outline">{project.status}</Badge>

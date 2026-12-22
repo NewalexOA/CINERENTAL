@@ -28,7 +28,12 @@ from backend.models import (
     EquipmentStatus,
     PaymentStatus,
 )
-from backend.repositories import BookingRepository, EquipmentRepository
+from backend.repositories import (
+    BookingRepository,
+    EquipmentRepository,
+    ProjectRepository,
+    ShipmentRepository,
+)
 from backend.schemas import BookingWithDetails
 from backend.services.equipment import EquipmentService
 
@@ -52,48 +57,115 @@ class BookingService:
         """
         self.repository = BookingRepository(db_session)
         self.equipment_repository = EquipmentRepository(db_session)
+        self.project_repository = ProjectRepository(db_session)
+        self.shipment_repository = ShipmentRepository(db_session)
         self.equipment_service = EquipmentService(db_session)
+
+    async def resolve_project_and_shipment(
+        self, project_id: int, shipment_id: int
+    ) -> tuple[Any, Any]:
+        """Resolve and validate the project/shipment context for a booking.
+
+        Args:
+            project_id: Project ID from the request context
+            shipment_id: Shipment ID from the request context
+
+        Returns:
+            Tuple ``(project, shipment)``
+
+        Raises:
+            ValidationError: Non-positive IDs
+            NotFoundError: Project or shipment missing or soft-deleted
+            ValidationError: Shipment belongs to another project
+        """
+        if project_id <= 0:
+            raise ValidationError('Project ID must be positive')
+        if shipment_id <= 0:
+            raise ValidationError('Shipment ID must be positive')
+
+        project = await self.project_repository.get_by_id(project_id)
+        if project is None:
+            raise NotFoundError(
+                f'Project with ID {project_id} not found',
+                details={'project_id': project_id},
+            )
+        shipment = await self.shipment_repository.get_by_id(shipment_id)
+        if shipment is None:
+            raise NotFoundError(
+                f'Shipment with ID {shipment_id} not found',
+                details={'shipment_id': shipment_id},
+            )
+        if shipment.project_id != project_id:
+            raise ValidationError(
+                'Shipment does not belong to the specified project',
+                details={
+                    'project_id': project_id,
+                    'shipment_id': shipment_id,
+                    'shipment_project_id': shipment.project_id,
+                },
+            )
+        return project, shipment
 
     async def create_booking(
         self,
-        client_id: int,
+        client_id: Optional[int],
         equipment_id: int,
         start_date: datetime,
         end_date: datetime,
         total_amount: float,
         deposit_amount: float,
+        project_id: int,
+        shipment_id: int,
         quantity: int = 1,
         notes: Optional[str] = None,
-        project_id: Optional[int] = None,
+        commit: bool = True,
     ) -> Booking:
-        """Create new booking.
+        """Create new booking inside a project shipment.
 
         Args:
-            client_id: Client ID
+            client_id: Optional client ID; when given, must equal the project
+                main client. The server always stores the project main client.
             equipment_id: Equipment ID
             start_date: Start date of booking
             end_date: End date of booking
             total_amount: Total booking amount
             deposit_amount: Required deposit amount
+            project_id: Project ID (required)
+            shipment_id: Shipment ID of the same project (required)
             quantity: Quantity of equipment items (default: 1)
             notes: Additional notes (optional)
-            project_id: Project ID (optional)
+            commit: Commit the transaction. When False the booking is only
+                flushed, so a caller can commit the whole scenario atomically.
 
         Returns:
             Created booking with related objects loaded
 
         Raises:
-            ValueError: If any validation fails
-            NotFoundError: If equipment is not found
+            ValidationError: If any validation fails
+            DateError: If dates are invalid
+            DurationError: If duration is out of range
+            NotFoundError: If project, shipment or equipment is not found
+            AvailabilityError: If equipment is not available
         """
+        # Validate IDs
+        if equipment_id <= 0:
+            raise ValidationError('Equipment ID must be positive')
+        if quantity <= 0:
+            raise ValidationError('Quantity must be positive')
+
+        project, shipment = await self.resolve_project_and_shipment(
+            project_id, shipment_id
+        )
+        if client_id is not None and client_id != project.client_id:
+            raise ValidationError(
+                'client_id must match the project main client',
+                details={
+                    'client_id': client_id,
+                    'project_client_id': project.client_id,
+                },
+            )
+        resolved_client_id = project.client_id
         try:
-            # Validate IDs
-            if client_id <= 0:
-                raise ValidationError('Client ID must be positive')
-            if equipment_id <= 0:
-                raise ValidationError('Equipment ID must be positive')
-            if quantity <= 0:
-                raise ValidationError('Quantity must be positive')
 
             # Ensure dates are timezone-aware (assume Moscow TZ for naive inputs)
             try:
@@ -192,7 +264,8 @@ class BookingService:
 
             # Create booking
             booking = Booking(
-                client_id=client_id,
+                client_id=resolved_client_id,
+                contact_client_id=shipment.contact_client_id,
                 equipment_id=equipment_id,
                 quantity=quantity,
                 start_date=start_date,
@@ -201,8 +274,9 @@ class BookingService:
                 deposit_amount=Decimal(str(deposit_amount)),
                 notes=notes,
                 project_id=project_id,
+                shipment_id=shipment_id,
             )
-            created_booking = await self.repository.create(booking)
+            created_booking = await self.repository.create(booking, commit=commit)
 
             # Load related objects
             return await self.get_booking_with_relations(created_booking.id)
@@ -211,11 +285,8 @@ class BookingService:
             DateError,
             DurationError,
             StateError,
-        ) as e:
-            # Convert domain-specific errors to ValueError for compatibility
-            raise ValueError(str(e)) from e
-        except AvailabilityError:
-            # Re-raise AvailabilityError without converting
+            AvailabilityError,
+        ):
             raise
 
     async def update_booking(

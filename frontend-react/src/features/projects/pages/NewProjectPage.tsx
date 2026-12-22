@@ -18,7 +18,6 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { projectsService } from '../../../services/projects';
 import { clientsService } from '../../../services/clients';
 import { equipmentService } from '../../../services/equipment';
-import { bookingsService } from '../../../services/bookings';
 import { toast } from 'sonner';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Popover, PopoverContent, PopoverTrigger } from '../../../components/ui/popover';
@@ -94,37 +93,26 @@ export default function NewProjectPage() {
 
   const createProjectMutation = useMutation({
     mutationFn: async () => {
-      // 1. Create Project
-      const project = await projectsService.create({
+      // One atomic request: project + «Отгрузка №1» + bookings.
+      return projectsService.create({
         name,
         client_id: Number(clientId),
-        start_date: dates.start || new Date().toISOString(),
-        end_date: dates.end || new Date().toISOString(),
+        start_date: dates.start || null,
+        end_date: dates.end || null,
         description,
-        status: ProjectStatus.DRAFT
-      });
-
-      // 2. Add Bookings (Batch)
-      if (items.length > 0) {
-        const bookingsData = items.map(i => ({
-          project_id: project.id,
-          client_id: Number(clientId),
+        status: ProjectStatus.DRAFT,
+        bookings: items.map(i => ({
           equipment_id: i.id,
           start_date: i.start_date!,
           end_date: i.end_date!,
-          quantity: i.quantity,
-          total_amount: 0 // Logic for price calculation needed
-        }));
-
-        await bookingsService.createBatch(bookingsData, project.id);
-      }
-
-      return project;
+          quantity: i.quantity
+        }))
+      });
     },
-    onSuccess: () => {
+    onSuccess: (project) => {
       toast.success('Проект успешно создан');
       clearCart();
-      navigate('/projects');
+      navigate(`/projects/${project.id}`);
     },
     onError: (err) => {
       toast.error('Ошибка при создании проекта');
@@ -134,11 +122,11 @@ export default function NewProjectPage() {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name || !clientId || items.length === 0) {
-      toast.error('Заполните обязательные поля и добавьте оборудование');
+    if (!name || !clientId) {
+      toast.error('Заполните название и основного клиента');
       return;
     }
-    // Check if items have dates
+    // Positions are optional; if present, every position needs its dates.
     const missingDates = items.some(i => !i.start_date || !i.end_date);
     if (missingDates) {
       toast.warning('У некоторых позиций не указаны даты бронирования');
@@ -195,7 +183,7 @@ export default function NewProjectPage() {
             </div>
 
             <div className="space-y-2">
-              <Label>Период проекта *</Label>
+              <Label>Период проекта</Label>
               <DateTimeRangePicker
                  date={{
                    from: dates.start ? parseISO(dates.start) : undefined,

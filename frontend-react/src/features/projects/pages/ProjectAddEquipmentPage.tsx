@@ -35,6 +35,29 @@ export default function ProjectAddEquipmentPage() {
     return <div className="p-8 text-center text-destructive">Ошибка загрузки проекта</div>;
   }
 
+  const shipment = project.shipments?.find((item) => item.number === 1);
+  if (!shipment) {
+    return (
+      <div className="flex h-full flex-col gap-4">
+        <div className="flex shrink-0 flex-col gap-2">
+          <Button
+            variant="ghost"
+            size="sm"
+            className="-ml-2 h-6 w-fit text-xs text-muted-foreground"
+            data-testid="add-equipment-back"
+            onClick={goBack}
+          >
+            <ArrowLeft className="mr-1 h-3 w-3" /> Назад к проекту
+          </Button>
+          <h1 className="text-2xl font-bold tracking-tight">Добавить оборудование</h1>
+        </div>
+        <div className="p-8 text-center text-muted-foreground" data-testid="add-equipment-no-shipment">
+          Создайте отгрузку, чтобы добавить оборудование.
+        </div>
+      </div>
+    );
+  }
+
   const clientName = project.client_name ?? project.client?.name;
   const projectPositions = project.bookings?.length ?? 0;
 
@@ -72,8 +95,8 @@ export default function ProjectAddEquipmentPage() {
             <span aria-hidden="true" className="text-border">
               ·
             </span>
-            <span className="text-muted-foreground">Период проекта:</span>
-            <span>{formatPeriod(project.start_date, project.end_date)}</span>
+            <span className="text-muted-foreground">Период отгрузки:</span>
+            <span>{formatPeriod(shipment.start_date, shipment.end_date)}</span>
             <span aria-hidden="true" className="text-border">
               ·
             </span>
@@ -86,7 +109,7 @@ export default function ProjectAddEquipmentPage() {
       </div>
 
       <div className="min-h-0 flex-1">
-        <AddEquipmentPanel project={project} onDone={goBack} />
+        <AddEquipmentPanel project={project} shipment={shipment} onDone={goBack} />
       </div>
     </div>
   );

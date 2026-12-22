@@ -16,6 +16,7 @@ from starlette.requests import Request
 
 from backend.core.database import get_db
 from backend.core.templates import templates
+from backend.repositories import ShipmentRepository
 from backend.schemas import ClientInfo, EquipmentPrintItem, ProjectResponse
 from backend.services.category import CategoryService
 from backend.services.project import ProjectService
@@ -189,6 +190,16 @@ async def print_project(
         total_liability = 0.0
         show_dates_column = False
 
+        reference_start = project.start_date
+        reference_end = project.end_date
+        if reference_start is None or reference_end is None:
+            first_shipment = await ShipmentRepository(db).get_first_by_project(
+                project_id
+            )
+            if first_shipment is not None:
+                reference_start = first_shipment.start_date
+                reference_end = first_shipment.end_date
+
         for booking in project.bookings:
             await db.refresh(booking, ['equipment'])
             equipment = booking.equipment
@@ -201,17 +212,19 @@ async def print_project(
             quantity = getattr(booking, 'quantity', 1) or 1
             booking_liability = replacement_cost * quantity
 
-            # Check if booking dates differ from project dates
-            # (compare only dates, not time)
-            booking_start_date = booking.start_date.date()
-            booking_end_date = booking.end_date.date()
-            project_start_date = project.start_date.date()
-            project_end_date = project.end_date.date()
+            # Check if booking dates differ from the reference period
+            # (compare only dates, not time; skip when no period is set)
+            has_different_dates = False
+            if reference_start is not None and reference_end is not None:
+                booking_start_date = booking.start_date.date()
+                booking_end_date = booking.end_date.date()
+                reference_start_date = reference_start.date()
+                reference_end_date = reference_end.date()
 
-            has_different_dates = (
-                booking_start_date != project_start_date
-                or booking_end_date != project_end_date
-            )
+                has_different_dates = (
+                    booking_start_date != reference_start_date
+                    or booking_end_date != reference_end_date
+                )
 
             # If any equipment has different dates, we need to show the dates column
             if has_different_dates:

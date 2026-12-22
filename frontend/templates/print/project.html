@@ -3,10 +3,10 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title id="document-title">{{ project.name }}_{{ client.name }}_{{ project.start_date | format_date }}-{{ project.end_date | format_date }}</title>
+    <title id="document-title">{{ project.name }}_{{ client.name }}_{{ (project.start_date | format_date) or '—' }}-{{ (project.end_date | format_date) or '—' }}</title>
     <link rel="stylesheet" href="{{ url_for('static', path='css/print.css') }}">
 </head>
-<body data-project-name="{{ project.name }}" data-client-name="{{ client.name }}" data-start-date="{{ project.start_date }}" data-end-date="{{ project.end_date }}">
+<body data-project-name="{{ project.name }}" data-client-name="{{ client.name }}" data-start-date="{{ project.start_date or '' }}" data-end-date="{{ project.end_date or '' }}">
     <div class="print-container">
         <!-- Header -->
         <header class="print-header">
@@ -27,7 +27,7 @@
                     </div>
                     <div class="detail-row">
                         <span class="detail-label">Период:</span>
-                        <span class="detail-value">{{ project.start_date | format_date }} - {{ project.end_date | format_date }}</span>
+                        <span class="detail-value">{{ (project.start_date | format_date) or '—' }} - {{ (project.end_date | format_date) or '—' }}</span>
                     </div>
                 </div>
             </div>

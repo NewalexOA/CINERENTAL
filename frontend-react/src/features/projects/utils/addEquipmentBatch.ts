@@ -38,6 +38,7 @@ export interface BatchDeps {
 export interface BatchInput {
   entries: CartEntry[];
   projectId: number;
+  shipmentId: number;
   clientId: number;
   projectStart: string;
   projectEnd: string;
@@ -102,6 +103,7 @@ const NON_MERGEABLE_STATUSES: string[] = [
 export async function addEquipmentBatchToProject({
   entries,
   projectId,
+  shipmentId,
   clientId,
   projectStart,
   projectEnd,
@@ -110,6 +112,9 @@ export async function addEquipmentBatchToProject({
 }: BatchInput): Promise<BatchResult> {
   let successCount = 0;
   const errors: BatchError[] = [];
+  const shipmentBookings = existingBookings.filter(
+    (booking) => booking.shipment_id == null || booking.shipment_id === shipmentId
+  );
 
   for (const entry of entries) {
     const { start, end } = resolveEntryDates(entry, projectStart, projectEnd);
@@ -131,6 +136,7 @@ export async function addEquipmentBatchToProject({
 
         await deps.createBooking({
           project_id: projectId,
+          shipment_id: shipmentId,
           client_id: clientId,
           equipment_id: entry.equipment_id,
           start_date: start,
@@ -142,7 +148,7 @@ export async function addEquipmentBatchToProject({
         continue;
       }
 
-      const mergeTarget = existingBookings.find(
+      const mergeTarget = shipmentBookings.find(
         (booking) =>
           booking.equipment_id === entry.equipment_id &&
           !booking.actual_return_date &&
@@ -152,11 +158,14 @@ export async function addEquipmentBatchToProject({
 
       if (mergeTarget) {
         await deps.updateBooking(mergeTarget.id, {
-          quantity: mergeTarget.quantity + entry.quantity
+          quantity: mergeTarget.quantity + entry.quantity,
+          project_id: projectId,
+          shipment_id: shipmentId
         });
       } else {
         await deps.createBooking({
           project_id: projectId,
+          shipment_id: shipmentId,
           client_id: clientId,
           equipment_id: entry.equipment_id,
           start_date: start,

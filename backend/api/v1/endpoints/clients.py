@@ -428,6 +428,8 @@ async def get_client_bookings(
                 'equipment_id': booking.equipment_id,
                 'client_id': booking.client_id,
                 'project_id': booking.project_id,
+                'shipment_id': booking.shipment_id,
+                'contact_client_id': booking.contact_client_id,
                 'start_date': booking.start_date,
                 'end_date': booking.end_date,
                 'booking_status': booking.booking_status,

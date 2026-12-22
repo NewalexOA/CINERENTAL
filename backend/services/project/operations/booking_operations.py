@@ -1,6 +1,7 @@
 """Booking operations for project service.
 
-This module contains methods for managing project bookings.
+This module contains methods for creating a project together with its first
+shipment and bookings.
 """
 
 from datetime import datetime
@@ -9,16 +10,23 @@ from typing import Any, Dict, List, Optional
 from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.constants.log_messages import (
-    BookingLogMessages,
-    ErrorLogMessages,
-    ProjectLogMessages,
-)
+from backend.constants.log_messages import BookingLogMessages, ErrorLogMessages
 from backend.core.timezone_utils import ensure_timezone_aware, normalize_project_period
-from backend.exceptions import NotFoundError, ValidationError
+from backend.exceptions import (
+    AvailabilityError,
+    DateError,
+    DurationError,
+    NotFoundError,
+    StateError,
+    ValidationError,
+)
 from backend.exceptions.messages import ProjectErrorMessages
-from backend.models import Project
-from backend.repositories import BookingRepository, ProjectRepository
+from backend.models import Project, Shipment, ShipmentStatus
+from backend.repositories import (
+    BookingRepository,
+    ProjectRepository,
+    ShipmentRepository,
+)
 from backend.services.booking import BookingService
 from backend.services.project.operations.crud_operations import CrudOperations
 
@@ -35,181 +43,135 @@ class BookingOperations:
         self.db_session = db_session
         self.repository = ProjectRepository(db_session)
         self.booking_repository = BookingRepository(db_session)
+        self.shipment_repository = ShipmentRepository(db_session)
         self.booking_service = BookingService(db_session)
         self.crud_operations = CrudOperations(db_session)
 
-    async def add_booking_to_project(self, project_id: int, booking_id: int) -> Project:
-        """Add booking to project.
+    @staticmethod
+    def _validate_booking_item(
+        index: int, booking_data: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Validate one requested project position before any write.
 
         Args:
-            project_id: Project ID
-            booking_id: Booking ID
+            index: Position index for error details
+            booking_data: Raw booking payload
 
         Returns:
-            Updated project
+            Normalized payload with integer equipment_id/quantity and tz-aware dates
 
         Raises:
-            NotFoundError: If project or booking not found
+            ValidationError: If a field is missing or has an invalid type
+            DateError: If the position period is not positive
         """
-        log = logger.bind(project_id=project_id, booking_id=booking_id)
-
-        try:
-            # Check if project exists
-            project = await self.repository.get_by_id(project_id)
-            if project is None:
-                log.warning(ProjectLogMessages.PROJECT_NOT_FOUND, project_id)
-                raise NotFoundError(
-                    ProjectErrorMessages.PROJECT_NOT_FOUND.format(project_id),
-                    details={'project_id': project_id},
-                )
-
-            # Check if booking exists
-            booking = await self.booking_repository.get(booking_id)
-            if booking is None:
-                log.warning(BookingLogMessages.BOOKING_NOT_FOUND, booking_id)
-                raise NotFoundError(
-                    ProjectErrorMessages.BOOKING_NOT_FOUND.format(booking_id),
-                    details={'booking_id': booking_id},
-                )
-
-            # Update booking with project_id
-            booking.project_id = project_id
-            await self.db_session.flush()
-
-            # Commit transaction
-            await self.db_session.commit()
-
-            log.info(BookingLogMessages.BOOKING_ADDED, booking_id, project_id)
-
-            # Refresh project with bookings
-            return await self.crud_operations.get_project(
-                project_id, with_bookings=True
+        if not isinstance(booking_data, dict):
+            raise ValidationError(
+                ProjectErrorMessages.INCOMPLETE_BOOKING_DATA,
+                details={'index': index},
             )
 
-        except NotFoundError:
-            # Re-raise domain exceptions
-            await self.db_session.rollback()
-            raise
-        except Exception as e:
-            # Handle unexpected errors
-            await self.db_session.rollback()
-            log.error(ErrorLogMessages.CREATE_BOOKING_ERROR, str(e))
-            raise
-
-    async def remove_booking_from_project(
-        self, project_id: int, booking_id: int
-    ) -> Project:
-        """Remove booking from project.
-
-        Args:
-            project_id: Project ID
-            booking_id: Booking ID
-
-        Returns:
-            Updated project
-
-        Raises:
-            NotFoundError: If project or booking not found
-            ValidationError: If booking does not belong to project
-        """
-        log = logger.bind(project_id=project_id, booking_id=booking_id)
-
+        equipment_raw = booking_data.get('equipment_id')
         try:
-            # Check if project exists
-            project = await self.repository.get_by_id(project_id)
-            if project is None:
-                log.warning(ProjectLogMessages.PROJECT_NOT_FOUND, project_id)
-                raise NotFoundError(
-                    ProjectErrorMessages.PROJECT_NOT_FOUND.format(project_id),
-                    details={'project_id': project_id},
-                )
-
-            # Check if booking exists
-            booking = await self.booking_repository.get(booking_id)
-            if booking is None:
-                log.warning(BookingLogMessages.BOOKING_NOT_FOUND, booking_id)
-                raise NotFoundError(
-                    ProjectErrorMessages.BOOKING_NOT_FOUND.format(booking_id),
-                    details={'booking_id': booking_id},
-                )
-
-            # Check if booking belongs to project
-            if booking.project_id != project_id:
-                log.warning(
-                    BookingLogMessages.BOOKING_NOT_IN_PROJECT,
-                    booking_id,
-                    project_id,
-                    booking.project_id,
-                )
-                error_msg = ProjectErrorMessages.BOOKING_NOT_IN_PROJECT.format(
-                    booking_id, project_id
-                )
-                raise ValidationError(
-                    error_msg,
-                    details={
-                        'booking_id': booking_id,
-                        'project_id': project_id,
-                        'actual_project_id': booking.project_id,
-                    },
-                )
-
-            # Update booking to remove project_id
-            booking.project_id = None
-            await self.db_session.flush()
-
-            # Commit transaction
-            await self.db_session.commit()
-
-            log.info(BookingLogMessages.BOOKING_REMOVED, booking_id, project_id)
-
-            # Refresh project with bookings
-            return await self.crud_operations.get_project(
-                project_id, with_bookings=True
+            equipment_id = int(str(equipment_raw))
+        except (ValueError, TypeError):
+            raise ValidationError(
+                ProjectErrorMessages.INVALID_EQUIPMENT_ID.format(equipment_raw),
+                details={'index': index, 'equipment_id': equipment_raw},
+            )
+        if equipment_id <= 0:
+            raise ValidationError(
+                ProjectErrorMessages.INVALID_EQUIPMENT_ID.format(equipment_raw),
+                details={'index': index, 'equipment_id': equipment_raw},
             )
 
-        except (NotFoundError, ValidationError):
-            # Re-raise domain exceptions
-            await self.db_session.rollback()
-            raise
-        except Exception as e:
-            # Handle unexpected errors
-            await self.db_session.rollback()
-            log.error(ErrorLogMessages.CREATE_BOOKING_ERROR, str(e))
-            raise
+        start_date = booking_data.get('start_date')
+        end_date = booking_data.get('end_date')
+        if not isinstance(start_date, datetime):
+            raise ValidationError(
+                ProjectErrorMessages.INVALID_DATE_TYPE.format(start_date),
+                details={'index': index, 'start_date': str(start_date)},
+            )
+        if not isinstance(end_date, datetime):
+            raise ValidationError(
+                ProjectErrorMessages.INVALID_DATE_TYPE.format(end_date),
+                details={'index': index, 'end_date': str(end_date)},
+            )
+        # Normalize only if end is 00:00 (date-only);
+        # otherwise keep explicit times
+        if (
+            end_date.hour == 0
+            and end_date.minute == 0
+            and end_date.second == 0
+            and end_date.microsecond == 0
+        ):
+            start_date, end_date = normalize_project_period(start_date, end_date)
+        start_date = ensure_timezone_aware(start_date)
+        end_date = ensure_timezone_aware(end_date)
+        if start_date >= end_date:
+            raise DateError(
+                'End date must be after start date',
+                start_date=start_date,
+                end_date=end_date,
+            )
+
+        quantity_raw = booking_data.get('quantity', 1)
+        try:
+            quantity = int(quantity_raw)
+        except (ValueError, TypeError):
+            raise ValidationError(
+                'Quantity must be a positive integer',
+                details={'index': index, 'quantity': quantity_raw},
+            )
+        if quantity <= 0:
+            raise ValidationError(
+                'Quantity must be positive',
+                details={'index': index, 'quantity': quantity_raw},
+            )
+
+        return {
+            'equipment_id': equipment_id,
+            'start_date': start_date,
+            'end_date': end_date,
+            'quantity': quantity,
+        }
 
     async def create_project_with_bookings(
         self,
         name: str,
         client_id: int,
-        start_date: datetime,
-        end_date: datetime,
+        start_date: Optional[datetime],
+        end_date: Optional[datetime],
         bookings: List[Dict[str, Any]],
         description: Optional[str] = None,
         notes: Optional[str] = None,
     ) -> Project:
-        """Create new project with bookings.
+        """Create a project, its first shipment and all positions atomically.
 
-        This method creates a project and associated bookings in a single transaction.
-        If the project creation succeeds but some bookings fail, the transaction will
-        still be committed and the method will return the project with the successfully
-        created bookings.
+        Without positions only the project is created (no shipments).  With
+        positions one «Отгрузка №1» in ``DRAFT`` status is created together
+        with all bookings; the shipment period is the project planned period
+        when set, otherwise ``MIN(booking.start_date)``/``MAX(booking.end_date)``.
+        Individual position dates are preserved.  Any error rolls the whole
+        scenario back.
 
         Args:
             name: Project name
-            client_id: Client ID
-            start_date: Start date of project
-            end_date: End date of project
-            bookings: List of booking data (equipment_id, start_date, end_date)
+            client_id: Project main client ID
+            start_date: Planned project start date (optional)
+            end_date: Planned project end date (optional)
+            bookings: Position payloads (equipment_id, start_date, end_date, quantity)
             description: Project description
-            notes: Additional notes
+            notes: Additional project notes
 
         Returns:
-            Created project with bookings
+            Created project with bookings loaded
 
         Raises:
-            ValidationError: If validation fails
-            NotFoundError: If client or equipment not found
-            DateError: If date validation fails
+            ValidationError: Invalid payload fields
+            DateError: Invalid project or position dates
+            DurationError: Position duration is out of range
+            NotFoundError: Client or equipment not found
+            AvailabilityError: Equipment is unavailable on the position period
         """
         log = logger.bind(
             client_id=client_id,
@@ -221,12 +183,13 @@ class BookingOperations:
         try:
             log.info(BookingLogMessages.CREATING_WITH_BOOKINGS, len(bookings))
 
-            # Normalize project period boundaries and tz
-            start_date, end_date = normalize_project_period(start_date, end_date)
-            start_date = ensure_timezone_aware(start_date)
-            end_date = ensure_timezone_aware(end_date)
+            # Validate every position before the transaction does any writes
+            normalized_bookings = [
+                self._validate_booking_item(index, booking_data)
+                for index, booking_data in enumerate(bookings)
+            ]
 
-            # Create the project first
+            # Project creation is flush-only; this operation owns the transaction
             project = await self.crud_operations.create_project(
                 name=name,
                 client_id=client_id,
@@ -234,157 +197,66 @@ class BookingOperations:
                 end_date=end_date,
                 description=description,
                 notes=notes,
+                commit=False,
             )
 
-            created_bookings = []
-            failed_bookings = []
-
-            # Create bookings for each piece of equipment
-            for booking_data in bookings:
-                equipment_id = booking_data.get('equipment_id')
-                booking_start = booking_data.get('start_date')
-                booking_end = booking_data.get('end_date')
-
-                if not all([equipment_id, booking_start, booking_end]):
-                    log.warning('Incomplete booking data: {}', booking_data)
-                    failed_bookings.append(
-                        {
-                            'data': booking_data,
-                            'reason': ProjectErrorMessages.INCOMPLETE_BOOKING_DATA,
-                        }
+            if normalized_bookings:
+                if project.start_date is not None and project.end_date is not None:
+                    shipment_start = project.start_date
+                    shipment_end = project.end_date
+                else:
+                    shipment_start = min(
+                        item['start_date'] for item in normalized_bookings
                     )
-                    continue
+                    shipment_end = max(item['end_date'] for item in normalized_bookings)
 
-                try:
-                    # Validate and convert types
-                    try:
-                        equipment_id_str = str(equipment_id)
-                        equipment_id_int = int(equipment_id_str)
-                    except (ValueError, TypeError):
-                        log.warning('Invalid equipment ID: {}', equipment_id)
-                        failed_bookings.append(
-                            {
-                                'data': booking_data,
-                                'reason': (
-                                    ProjectErrorMessages.INVALID_EQUIPMENT_ID.format(
-                                        equipment_id
-                                    )
-                                ),
-                            }
-                        )
-                        continue
+                shipment = Shipment(
+                    project_id=project.id,
+                    number=1,
+                    name='Отгрузка №1',
+                    contact_client_id=project.client_id,
+                    start_date=shipment_start,
+                    end_date=shipment_end,
+                    status=ShipmentStatus.DRAFT,
+                )
+                await self.shipment_repository.create(shipment)
 
-                    if not isinstance(booking_start, datetime):
-                        log.warning('Invalid start date type: {}', booking_start)
-                        failed_bookings.append(
-                            {
-                                'data': booking_data,
-                                'reason': (
-                                    ProjectErrorMessages.INVALID_DATE_TYPE.format(
-                                        booking_start
-                                    )
-                                ),
-                            }
-                        )
-                        continue
-
-                    if not isinstance(booking_end, datetime):
-                        log.warning('Invalid end date type: {}', booking_end)
-                        failed_bookings.append(
-                            {
-                                'data': booking_data,
-                                'reason': (
-                                    ProjectErrorMessages.INVALID_DATE_TYPE.format(
-                                        booking_end
-                                    )
-                                ),
-                            }
-                        )
-                        continue
-
-                    # Normalize only if end is 00:00 (date-only);
-                    # otherwise keep explicit times
-                    if (
-                        isinstance(booking_end, datetime)
-                        and booking_end.hour == 0
-                        and booking_end.minute == 0
-                        and booking_end.second == 0
-                        and booking_end.microsecond == 0
-                    ):
-                        booking_start, booking_end = normalize_project_period(
-                            booking_start, booking_end
-                        )
-                    # Ensure tz-aware (assume Moscow for naive)
-                    booking_start = ensure_timezone_aware(booking_start)
-                    booking_end = ensure_timezone_aware(booking_end)
-
-                    # Create booking with verified data
-                    booking = await self.booking_service.create_booking(
-                        client_id=client_id,
-                        equipment_id=equipment_id_int,
-                        start_date=booking_start,
-                        end_date=booking_end,
+                for item in normalized_bookings:
+                    await self.booking_service.create_booking(
+                        client_id=project.client_id,
+                        equipment_id=item['equipment_id'],
+                        start_date=item['start_date'],
+                        end_date=item['end_date'],
                         total_amount=0,
                         deposit_amount=0,
-                        quantity=booking_data.get('quantity', 1),
+                        project_id=project.id,
+                        shipment_id=shipment.id,
+                        quantity=item['quantity'],
                         notes=None,
+                        commit=False,
                     )
-
-                    # Link booking to project
-                    booking.project_id = project.id
-                    await self.db_session.flush()
-
-                    created_bookings.append(booking)
-
                     log.info(
-                        BookingLogMessages.BOOKING_CREATED, equipment_id, project.id
-                    )
-                except Exception as e:
-                    log.error(
-                        'Failed to create booking for equipment {}: {}',
-                        equipment_id,
-                        str(e),
-                    )
-                    failed_bookings.append(
-                        {
-                            'data': booking_data,
-                            'reason': (
-                                ProjectErrorMessages.BOOKING_CREATION_FAILED.format(
-                                    equipment_id, str(e)
-                                )
-                            ),
-                        }
+                        BookingLogMessages.BOOKING_CREATED,
+                        item['equipment_id'],
+                        project.id,
                     )
 
-            if not created_bookings and bookings:
-                log.warning(
-                    BookingLogMessages.NO_BOOKINGS_CREATED, project.id, len(bookings)
-                )
-                # Log that all booking attempts failed
-                log.info(
-                    'Project {} has no bookings: all {} booking attempts failed',
-                    project.id,
-                    len(bookings),
-                )
-
-            # Log the results of the operation
-            log.info(
-                BookingLogMessages.BOOKING_RESULT,
-                project.id,
-                len(created_bookings),
-                len(failed_bookings),
-            )
-
-            # Commit the transaction
             await self.db_session.commit()
-
-            # Update project with loaded bookings
             return await self.crud_operations.get_project(
-                project.id, with_bookings=True
+                project.id, with_bookings=True, include_deleted_client=True
             )
 
+        except (
+            ValidationError,
+            DateError,
+            DurationError,
+            NotFoundError,
+            AvailabilityError,
+            StateError,
+        ):
+            await self.db_session.rollback()
+            raise
         except Exception as e:
-            # In case of an error, rollback the transaction
             await self.db_session.rollback()
             log.error(ErrorLogMessages.CREATE_PROJECT_ERROR, str(e))
             raise

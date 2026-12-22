@@ -9,7 +9,7 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 from httpx import AsyncClient, Response
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -25,6 +25,8 @@ from backend.models import (
     PaymentStatus,
     Project,
     ProjectStatus,
+    Shipment,
+    ShipmentStatus,
 )
 
 ACCEPTANCE_DATE = datetime(2026, 11, 20, 0, 0, tzinfo=timezone.utc)
@@ -97,10 +99,27 @@ async def create_booking_for_acceptance(
 ) -> Booking:
     """Create a booking in the requested acceptance state."""
     start_date = datetime.now(timezone.utc) + timedelta(days=1)
+    shipment = await db_session.scalar(
+        select(Shipment).where(Shipment.project_id == project.id, Shipment.number == 1)
+    )
+    if shipment is None:
+        shipment = Shipment(
+            project_id=project.id,
+            number=1,
+            name='Отгрузка №1',
+            contact_client_id=project.client_id,
+            start_date=project.start_date or start_date,
+            end_date=project.end_date or start_date + timedelta(days=3),
+            status=ShipmentStatus.DRAFT,
+        )
+        db_session.add(shipment)
+        await db_session.flush()
     booking = Booking(
         client_id=client.id,
+        contact_client_id=client.id,
         equipment_id=equipment.id,
         project_id=project.id,
+        shipment_id=shipment.id,
         start_date=start_date,
         end_date=start_date + timedelta(days=3),
         booking_status=status,
@@ -165,15 +184,14 @@ class TestProjectAcceptanceAPI:
             actual_return_date=PREVIOUS_ACCEPTANCE_DATE,
         )
         path = f'/api/v1/bookings/{booking.id}'
-        for method, url in [('PUT', path), ('PATCH', path + '/status')]:
-            result = await async_client.request(
-                method, url, json={'booking_status': 'ACTIVE'}
-            )
-            assert result.status_code == 400, result.text
-            assert 'откатите возврат' in result.text
-            await db_session.refresh(booking)
-            assert booking.actual_return_date == PREVIOUS_ACCEPTANCE_DATE
-            assert booking.booking_status == BookingStatus.COMPLETED
+        result = await async_client.patch(
+            path + '/status', json={'booking_status': 'ACTIVE'}
+        )
+        assert result.status_code == 400, result.text
+        assert 'откатите возврат' in result.text
+        await db_session.refresh(booking)
+        assert booking.actual_return_date == PREVIOUS_ACCEPTANCE_DATE
+        assert booking.booking_status == BookingStatus.COMPLETED
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

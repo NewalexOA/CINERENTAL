@@ -784,6 +784,8 @@ async def get_equipment_bookings_paginated(
                     id=booking.id,
                     equipment_id=booking.equipment_id,
                     project_id=booking.project_id,
+                    shipment_id=booking.shipment_id,
+                    contact_client_id=booking.contact_client_id,
                     client_id=booking.client_id,
                     start_date=booking.start_date,
                     end_date=booking.end_date,

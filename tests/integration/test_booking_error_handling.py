@@ -6,13 +6,20 @@ from typing import Any, Dict
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.exceptions import AvailabilityError, NotFoundError
+from backend.exceptions import (
+    AvailabilityError,
+    DateError,
+    NotFoundError,
+    ValidationError,
+)
 from backend.models import (
     BookingStatus,
     Client,
     Equipment,
     EquipmentStatus,
     PaymentStatus,
+    Project,
+    Shipment,
 )
 from backend.services import BookingService, EquipmentService
 from tests.conftest import async_test
@@ -34,7 +41,12 @@ class TestBookingErrorHandling:
 
     @async_test
     async def test_booking_invalid_dates(
-        self, services: Dict[str, Any], test_client: Client, test_equipment: Equipment
+        self,
+        services: Dict[str, Any],
+        test_client: Client,
+        test_equipment: Equipment,
+        test_project: Project,
+        test_shipment: Shipment,
     ) -> None:
         """Test booking with invalid dates."""
         booking_service = services['booking']
@@ -43,7 +55,7 @@ class TestBookingErrorHandling:
         start_date = datetime.now(timezone.utc) + timedelta(days=3)
         end_date = datetime.now(timezone.utc) + timedelta(days=1)
 
-        with pytest.raises(ValueError):
+        with pytest.raises(DateError):
             await booking_service.create_booking(
                 client_id=test_client.id,
                 equipment_id=test_equipment.id,
@@ -51,6 +63,8 @@ class TestBookingErrorHandling:
                 end_date=end_date,
                 total_amount=300.0,
                 deposit_amount=100.0,
+                project_id=test_project.id,
+                shipment_id=test_shipment.id,
             )
 
         # Test with start date in the past - now allowed
@@ -65,6 +79,8 @@ class TestBookingErrorHandling:
             end_date=end_date,
             total_amount=300.0,
             deposit_amount=100.0,
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
         )
 
         # Verify booking was created successfully
@@ -73,7 +89,11 @@ class TestBookingErrorHandling:
 
     @async_test
     async def test_booking_nonexistent_equipment(
-        self, services: Dict[str, Any], test_client: Client
+        self,
+        services: Dict[str, Any],
+        test_client: Client,
+        test_project: Project,
+        test_shipment: Shipment,
     ) -> None:
         """Test booking with nonexistent equipment."""
         booking_service = services['booking']
@@ -89,44 +109,44 @@ class TestBookingErrorHandling:
                 end_date=end_date,
                 total_amount=300.0,
                 deposit_amount=100.0,
+                project_id=test_project.id,
+                shipment_id=test_shipment.id,
             )
 
     @async_test
     async def test_booking_nonexistent_client(
-        self, services: Dict[str, Any], test_equipment: Equipment
+        self,
+        services: Dict[str, Any],
+        test_equipment: Equipment,
+        test_project: Project,
+        test_shipment: Shipment,
     ) -> None:
-        """Test booking with nonexistent client."""
+        """client_id that differs from the project main client is rejected."""
         booking_service = services['booking']
-        client_service = services.get('client')
 
-        # If client service is not available, we'll need to modify our test
-        if client_service is None:
-            # We can't test for NotFoundError directly since the service doesn't check
-            # for client existence before trying to create the booking
-            # Instead, we'll test for the database constraint error
-            start_date = datetime.now(timezone.utc) + timedelta(days=1)
-            end_date = start_date + timedelta(days=3)
+        start_date = datetime.now(timezone.utc) + timedelta(days=1)
+        end_date = start_date + timedelta(days=3)
 
-            # This should raise an IntegrityError due to foreign key constraint
-            with pytest.raises(Exception) as excinfo:
-                await booking_service.create_booking(
-                    client_id=9999,  # Non-existent ID
-                    equipment_id=test_equipment.id,
-                    start_date=start_date,
-                    end_date=end_date,
-                    total_amount=300.0,
-                    deposit_amount=100.0,
-                )
-            # Verify that the error is related to foreign key constraint
-            assert 'foreign key constraint' in str(excinfo.value).lower()
-        else:
-            # If client service is available, we should test the proper way
-            # by mocking or using a proper test client
-            pytest.skip('Client service validation test requires modification')
+        with pytest.raises(ValidationError):
+            await booking_service.create_booking(
+                client_id=9999,  # Not the project main client
+                equipment_id=test_equipment.id,
+                start_date=start_date,
+                end_date=end_date,
+                total_amount=300.0,
+                deposit_amount=100.0,
+                project_id=test_project.id,
+                shipment_id=test_shipment.id,
+            )
 
     @async_test
     async def test_booking_unavailable_equipment(
-        self, services: Dict[str, Any], test_client: Client, test_equipment: Equipment
+        self,
+        services: Dict[str, Any],
+        test_client: Client,
+        test_equipment: Equipment,
+        test_project: Project,
+        test_shipment: Shipment,
     ) -> None:
         """Test booking equipment that is not available."""
         booking_service = services['booking']
@@ -149,6 +169,8 @@ class TestBookingErrorHandling:
                 end_date=end_date,
                 total_amount=300.0,
                 deposit_amount=100.0,
+                project_id=test_project.id,
+                shipment_id=test_shipment.id,
             )
 
         # Set equipment back to available
@@ -159,7 +181,12 @@ class TestBookingErrorHandling:
 
     @async_test
     async def test_booking_overlapping_dates(
-        self, services: Dict[str, Any], test_client: Client, test_equipment: Equipment
+        self,
+        services: Dict[str, Any],
+        test_client: Client,
+        test_equipment: Equipment,
+        test_project: Project,
+        test_shipment: Shipment,
     ) -> None:
         """Test booking with overlapping dates."""
         booking_service = services['booking']
@@ -174,6 +201,8 @@ class TestBookingErrorHandling:
             end_date=end_date1,
             total_amount=300.0,
             deposit_amount=100.0,
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
         )
 
         # Set payment status to PAID to make booking fully active and
@@ -199,6 +228,8 @@ class TestBookingErrorHandling:
                 end_date=end_date2,
                 total_amount=300.0,
                 deposit_amount=100.0,
+                project_id=test_project.id,
+                shipment_id=test_shipment.id,
             )
 
         # Try another overlapping scenario - make sure start date is in the future
@@ -215,6 +246,8 @@ class TestBookingErrorHandling:
                 end_date=end_date3,
                 total_amount=300.0,
                 deposit_amount=100.0,
+                project_id=test_project.id,
+                shipment_id=test_shipment.id,
             )
 
     @async_test

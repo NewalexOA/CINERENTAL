@@ -61,6 +61,7 @@ function makeProject(overrides: Partial<Project> = {}): Project {
       {
         id: 1,
         project_id: 10,
+        shipment_id: 101,
         client_id: 1,
         equipment_id: 100,
         start_date: '2026-05-10T09:00:00Z',
