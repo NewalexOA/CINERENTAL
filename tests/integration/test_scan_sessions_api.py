@@ -1,10 +1,12 @@
 """Integration tests for scan sessions API."""
 
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
 from fastapi import status
 from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from backend.models import Equipment, ScanSession
 
@@ -293,3 +295,186 @@ async def test_scan_session_quantity_defaults_to_one(
 
     assert response.status_code == status.HTTP_201_CREATED
     assert response.json()['items'][0]['quantity'] == 1
+
+
+async def test_get_scan_sessions_hides_expired_and_deleted(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_user: Any,
+) -> None:
+    """Both list endpoints hide expired and soft-deleted sessions."""
+    now = datetime.now(timezone.utc)
+    active = ScanSession(
+        name='Active API Session',
+        user_id=test_user.id,
+        items=[],
+        expires_at=now + timedelta(days=1),
+    )
+    expired = ScanSession(
+        name='Expired API Session',
+        user_id=test_user.id,
+        items=[],
+        expires_at=now - timedelta(days=1),
+    )
+    deleted = ScanSession(
+        name='Deleted API Session',
+        user_id=test_user.id,
+        items=[],
+        expires_at=now + timedelta(days=1),
+        deleted_at=now,
+    )
+    created = [active, expired, deleted]
+    db_session.add_all(created)
+    await db_session.commit()
+    for item in created:
+        await db_session.refresh(item)
+
+    try:
+        response = await async_client.get('/api/v1/scan-sessions/')
+        assert response.status_code == status.HTTP_200_OK
+        all_ids = {item['id'] for item in response.json()}
+        assert active.id in all_ids
+        assert expired.id not in all_ids
+        assert deleted.id not in all_ids
+
+        response = await async_client.get(
+            '/api/v1/scan-sessions/',
+            params={'user_id': test_user.id},
+        )
+        assert response.status_code == status.HTTP_200_OK
+        user_ids = {item['id'] for item in response.json()}
+        assert active.id in user_ids
+        assert expired.id not in user_ids
+        assert deleted.id not in user_ids
+    finally:
+        for item in created:
+            await db_session.delete(item)
+        await db_session.commit()
+
+
+async def test_create_scan_session_returns_utc_expires_at(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    engine: AsyncEngine,
+    test_user: Any,
+    test_equipment: Equipment,
+) -> None:
+    """POST returns UTC-offset expires_at and the DB row is aware UTC."""
+    session_data = {
+        'name': 'UTC Session',
+        'user_id': test_user.id,
+        'items': [{'equipment_id': test_equipment.id}],
+    }
+
+    response = await async_client.post('/api/v1/scan-sessions/', json=session_data)
+
+    assert response.status_code == status.HTTP_201_CREATED
+    data = response.json()
+    response_expires_at = datetime.fromisoformat(
+        data['expires_at'].replace('Z', '+00:00')
+    )
+    assert response_expires_at.utcoffset() == timedelta(0)
+
+    session_id = data['id']
+    session_factory = async_sessionmaker(
+        engine, class_=AsyncSession, expire_on_commit=False, autoflush=False
+    )
+    try:
+        async with session_factory() as fresh_session:
+            row = await fresh_session.get(ScanSession, session_id)
+            assert row is not None
+            assert row.expires_at.tzinfo is not None
+            assert row.expires_at.utcoffset() == timedelta(0)
+    finally:
+        created = await db_session.get(ScanSession, session_id)
+        if created is not None:
+            await db_session.delete(created)
+            await db_session.commit()
+
+
+async def test_clean_expired_endpoint_cleans_and_is_idempotent(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    engine: AsyncEngine,
+    test_user: Any,
+) -> None:
+    """POST /clean-expired soft-deletes expired rows and then returns 0."""
+    now = datetime.now(timezone.utc)
+    expired_one = ScanSession(
+        name='Expired API Session 1',
+        user_id=test_user.id,
+        items=[],
+        expires_at=now - timedelta(days=2),
+    )
+    expired_two = ScanSession(
+        name='Expired API Session 2',
+        user_id=test_user.id,
+        items=[],
+        expires_at=now - timedelta(days=1),
+    )
+    created = [expired_one, expired_two]
+    db_session.add_all(created)
+    await db_session.commit()
+    for item in created:
+        await db_session.refresh(item)
+
+    session_factory = async_sessionmaker(
+        engine, class_=AsyncSession, expire_on_commit=False, autoflush=False
+    )
+    try:
+        response = await async_client.post('/api/v1/scan-sessions/clean-expired')
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()['cleaned_count'] >= 2
+
+        async with session_factory() as fresh_session:
+            for item in created:
+                row = await fresh_session.get(ScanSession, item.id)
+                assert row is not None
+                assert row.deleted_at is not None
+
+        response = await async_client.post('/api/v1/scan-sessions/clean-expired')
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json() == {'cleaned_count': 0}
+    finally:
+        for item in created:
+            await db_session.delete(item)
+        await db_session.commit()
+
+
+async def test_expired_scan_session_by_id_crud_still_works(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_user: Any,
+) -> None:
+    """GET, PUT and DELETE by ID still work for an expired non-deleted row."""
+    now = datetime.now(timezone.utc)
+    expired = ScanSession(
+        name='Expired Session By Id',
+        user_id=test_user.id,
+        items=[],
+        expires_at=now - timedelta(days=1),
+    )
+    db_session.add(expired)
+    await db_session.commit()
+    await db_session.refresh(expired)
+    session_id = expired.id
+
+    try:
+        response = await async_client.get(f'/api/v1/scan-sessions/{session_id}')
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()['id'] == session_id
+
+        response = await async_client.put(
+            f'/api/v1/scan-sessions/{session_id}',
+            json={'name': 'Renamed Expired Session'},
+        )
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()['name'] == 'Renamed Expired Session'
+
+        response = await async_client.delete(f'/api/v1/scan-sessions/{session_id}')
+        assert response.status_code == status.HTTP_204_NO_CONTENT
+    finally:
+        row = await db_session.get(ScanSession, session_id)
+        if row is not None:
+            await db_session.delete(row)
+            await db_session.commit()

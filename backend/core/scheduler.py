@@ -7,8 +7,9 @@ import logging
 from typing import Callable
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from apscheduler.triggers.interval import IntervalTrigger
+from apscheduler.triggers.cron import CronTrigger
 from fastapi import FastAPI
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.repositories import ScanSessionRepository
 from backend.services import ScanSessionService
@@ -17,38 +18,43 @@ logger = logging.getLogger(__name__)
 
 
 async def clean_expired_scan_sessions(
-    repository: ScanSessionRepository,
+    session_factory: Callable[[], AsyncSession],
 ) -> None:
-    """Clean expired scan sessions.
+    """Clean expired scan sessions using a fresh database session.
 
     Args:
-        repository: Scan session repository
+        session_factory: Factory creating a new database session
     """
-    service = ScanSessionService(repository)
-    count = await service.clean_expired_sessions()
-    logger.info(f'Cleaned {count} expired scan sessions')
+    session = session_factory()
+    try:
+        repository = ScanSessionRepository(session)
+        service = ScanSessionService(repository)
+        count = await service.clean_expired_sessions()
+        logger.info(f'Cleaned {count} expired scan sessions')
+    finally:
+        await session.close()
 
 
 def setup_scheduler(
     app: FastAPI,
-    get_scan_session_repository: Callable[[], ScanSessionRepository],
+    session_factory: Callable[[], AsyncSession],
 ) -> None:
     """Setup scheduler for periodic tasks.
 
     Args:
         app: FastAPI application
-        get_scan_session_repository: Function to get scan session repository
+        session_factory: Factory creating a new database session per run
     """
     scheduler = AsyncIOScheduler()
 
     # Trigger to run every day at midnight
-    trigger = IntervalTrigger(days=1)
+    trigger = CronTrigger(hour=0)
 
     # Add job to clean expired scan sessions
     scheduler.add_job(
         clean_expired_scan_sessions,
         trigger=trigger,
-        args=[get_scan_session_repository()],
+        args=[session_factory],
         id='clean_expired_scan_sessions',
         name='Clean expired scan sessions',
         replace_existing=True,
