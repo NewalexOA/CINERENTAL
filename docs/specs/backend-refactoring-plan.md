@@ -1,6 +1,6 @@
 # План рефакторинга бэкенда CINERENTAL
 
-Статус: **шаг 0 выполнен; шаг 1 (A1) — `451daef1`; шаг 2 (A2) — `90940322`; шаг 3 (A3) — `e07f4c65`**.
+Статус: **шаг 0 выполнен; шаг 1 (A1) — `451daef1`; шаг 2 (A2) — `90940322`; шаг 3 (A3) — `e07f4c65`; шаг 4 (A4) — `1f491147`**.
 Основание: внешний аудит `CINERENTAL-backend-audit-90d7e97` (архив вне репозитория,
 `/Users/anaskin/Downloads/temp/CINERENTAL-backend-audit-90d7e97.zip`), база аудита
 `90d7e97f894963d1897f3e13cd874d39ebe9069f`.
@@ -133,10 +133,14 @@ guard `if commit` для `rollback` в `BaseRepository.update` (путь `change
 - `backend/services/document.py:115-208`
 - `backend/repositories/base.py:89-112`
 
-- [ ] Красный тест: `PUT` с новым `file_path` и запрещённым переходом
+- [x] Красный тест: `PUT` с новым `file_path` и запрещённым переходом
   `DRAFT → APPROVED` возвращает `400`, старый `file_path` и `DRAFT` сохраняются.
-- [ ] Проверять `_is_valid_status_transition` до записи любых полей; изменения
+- [x] Проверять `_is_valid_status_transition` до записи любых полей; изменения
   `file_path`, `notes`, `status` выполнять в одной транзакции.
+
+Отчёт A4: `_bmad-output/specs/backend-refactoring-a4/`. Владелец транзакции —
+`DocumentService.update_document`; endpoint `PUT` вызывает его один раз; `DocumentUpdate`,
+`change_status` и `POST /documents/{id}/status` не менялись.
 
 ### Шаг 5. B2 — ошибка длины поиска в каталоге
 
@@ -241,3 +245,4 @@ guard `if commit` для `rollback` в `BaseRepository.update` (путь `change
 | 2026-12-21 | Шаг 1 (A1): BMAD-спека и build, атомарное завершение/отмена проекта, четыре слоя ревью | Коммит `451daef1`; `BaseRepository.soft_delete(commit=False)`, guard `rollback` в `BookingRepository.update`, каскад `update_project` с одним `commit`/`rollback`; 24 новых теста; `tests/unit`: 189 passed; `tests/integration`: 258 passed, 1 skipped; сбоев нет | `451daef1` |
 | 2026-12-22 | Шаг 2 (A2): BMAD-спека и build, атомарное удаление проекта, четыре слоя ревью | Коммит `90940322`; `delete_project` вызывает `soft_delete(..., commit=False)` в цикле, удалён дублирующий `flush`, один `commit` и `rollback` в обеих ветках `except`; 3 новых теста; `tests/unit`: 189 passed; `tests/integration`: 261 passed, 1 skipped; сбоев нет | `90940322` |
 | 2026-12-22 | Шаг 3 (A3): BMAD-спека и build, атомарное удаление отдельной брони, четыре слоя ревью | Коммит `e07f4c65`; `BaseRepository.delete(commit=False)`, guard `rollback` в `BaseRepository.update`, `BookingService.delete_booking` с одним `commit`/`rollback`, блокировка оборудования `FOR UPDATE`, убран `rollback` из endpoint; 18 новых тестов; `tests/unit`: 197 passed; `tests/integration`: 271 passed, 1 skipped; сбоев нет | `e07f4c65` |
+| 2026-12-22 | Шаг 4 (A4): BMAD-спека и build, атомарное обновление документа, четыре слоя ревью | Коммит `1f491147`; `DocumentService.update_document` проверяет переход до записи, обновляет `file_path`/`notes`/`status` с `repository.update(commit=False)` и одним `commit`/`rollback`; endpoint `PUT` вызывает сервис один раз; 57 новых тестов; `tests/unit`: 248 passed; `tests/integration`: 277 passed, 1 skipped; сбоев нет | `1f491147` |
