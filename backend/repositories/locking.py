@@ -43,6 +43,71 @@ async def lock_shipment_row(
     return result.scalars().first()
 
 
+async def lock_shipment_of_project(
+    session: AsyncSession,
+    project_id: int,
+    shipment_id: int,
+    *,
+    include_deleted: bool = False,
+) -> Optional[Shipment]:
+    """Lock one shipment only after verifying its project and deletion state."""
+    conditions = [
+        Shipment.id == shipment_id,
+        Shipment.project_id == project_id,
+    ]
+    if not include_deleted:
+        conditions.append(Shipment.deleted_at.is_(None))
+    result = await session.execute(
+        select(Shipment)
+        .where(*conditions)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return result.unique().scalar_one_or_none()
+
+
+async def lock_shipments_for_project(
+    session: AsyncSession, project_id: int
+) -> List[Shipment]:
+    """Lock all shipments of a project, including soft-deleted, ascending id."""
+    result = await session.execute(
+        select(Shipment)
+        .where(Shipment.project_id == project_id)
+        .order_by(Shipment.id.asc())
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return list(result.scalars().all())
+
+
+async def lock_bookings_for_project(
+    session: AsyncSession, project_id: int
+) -> List[Booking]:
+    """Lock all bookings of a project, ascending id, fresh entities."""
+    result = await session.execute(
+        select(Booking)
+        .where(Booking.project_id == project_id)
+        .order_by(Booking.id.asc())
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return list(result.scalars().all())
+
+
+async def lock_bookings_for_shipment(
+    session: AsyncSession, shipment_id: int
+) -> List[Booking]:
+    """Lock all bookings of a shipment, ascending id, fresh entities."""
+    result = await session.execute(
+        select(Booking)
+        .where(Booking.shipment_id == shipment_id)
+        .order_by(Booking.id.asc())
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return list(result.scalars().all())
+
+
 async def lock_booking_rows(
     session: AsyncSession, booking_ids: Iterable[int]
 ) -> Dict[int, Booking]:

@@ -112,7 +112,8 @@ class BaseRepository(Generic[ModelType]):
                 await self.session.commit()
             return instance
         except Exception as e:
-            await self.session.rollback()
+            if commit:
+                await self.session.rollback()
             raise e
 
     async def delete(self, id: Union[int, UUID]) -> bool:

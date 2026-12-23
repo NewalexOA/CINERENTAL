@@ -32,6 +32,7 @@ from backend.exceptions.validation_exceptions import (
     ValidationError,
 )
 from backend.models import Booking, BookingStatus, PaymentStatus
+from backend.repositories.locking import lock_equipment_rows
 from backend.schemas import (
     BatchBookingCreate,
     BookingCreate,
@@ -921,6 +922,13 @@ async def create_bookings_batch(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail='Booking shipment_id does not match the query shipment_id',
                 )
+
+        # AD-7: pre-lock all candidate equipment rows in ascending id order
+        # before the per-position savepoints so reversed payload orders cannot
+        # deadlock each other.
+        await lock_equipment_rows(
+            db, [booking_data.equipment_id for booking_data in bookings_data]
+        )
 
         logger.debug('Starting batch booking transaction')
 

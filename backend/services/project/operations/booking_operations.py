@@ -27,6 +27,7 @@ from backend.repositories import (
     ProjectRepository,
     ShipmentRepository,
 )
+from backend.repositories.locking import lock_equipment_rows
 from backend.services.booking import BookingService
 from backend.services.project.operations.crud_operations import CrudOperations
 
@@ -220,6 +221,11 @@ class BookingOperations:
                     status=ShipmentStatus.DRAFT,
                 )
                 await self.shipment_repository.create(shipment)
+
+                await lock_equipment_rows(
+                    self.db_session,
+                    [item['equipment_id'] for item in normalized_bookings],
+                )
 
                 for item in normalized_bookings:
                     await self.booking_service.create_booking(

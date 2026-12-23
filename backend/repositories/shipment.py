@@ -7,10 +7,14 @@ from typing import List, Optional
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import joinedload, selectinload
+from sqlalchemy.orm import joinedload
 
 from backend.models import Shipment
 from backend.repositories.base import BaseRepository
+from backend.repositories.locking import (
+    lock_shipment_of_project,
+    lock_shipments_for_project,
+)
 
 
 class ShipmentRepository(BaseRepository[Shipment]):
@@ -85,19 +89,11 @@ class ShipmentRepository(BaseRepository[Shipment]):
         shipment_id: int,
     ) -> Optional[Shipment]:
         """Lock and return a non-deleted shipment of the project."""
-        query = (
-            select(Shipment)
-            .where(
-                Shipment.id == shipment_id,
-                Shipment.project_id == project_id,
-                Shipment.deleted_at.is_(None),
-            )
-            .options(selectinload(Shipment.contact_client))
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        )
-        result = await self.session.execute(query)
-        return result.unique().scalar_one_or_none()
+        shipment = await lock_shipment_of_project(self.session, project_id, shipment_id)
+        if shipment is None:
+            return None
+        await self.session.refresh(shipment, ['contact_client'])
+        return shipment
 
     async def get_next_number(self, project_id: int) -> int:
         """Return the next shipment number including soft-deleted rows."""
@@ -126,15 +122,7 @@ class ShipmentRepository(BaseRepository[Shipment]):
 
     async def lock_by_project(self, project_id: int) -> List[Shipment]:
         """Lock all shipments of a project, including deleted, ordered by ID."""
-        query = (
-            select(Shipment)
-            .where(Shipment.project_id == project_id)
-            .order_by(Shipment.id.asc())
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        )
-        result = await self.session.execute(query)
-        return list(result.scalars().all())
+        return await lock_shipments_for_project(self.session, project_id)
 
     async def soft_delete_shipment(self, shipment_id: int) -> int:
         """Set ``deleted_at`` on a live shipment. Flush-only."""

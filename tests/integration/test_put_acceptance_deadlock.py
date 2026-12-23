@@ -351,8 +351,10 @@ async def test_parallel_acceptance_and_mixed_put_both_succeed(
     """Acceptance and the mixed PUT run in parallel without a deadlock.
 
     Both requests start together behind a barrier and target the same
-    booking: acceptance completes it and the PUT changes its end date.
-    Each of the five rounds must return 200.
+    booking: acceptance completes it and the PUT raises its quantity from 1
+    to 2. If the PUT wins the lock it succeeds; if acceptance wins, the PUT
+    sees the accepted COMPLETED position and is rejected with 400 (story 9
+    merge rule). Neither order may deadlock or return 5xx.
     """
     sessions = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
     barrier = asyncio.Barrier(2)
@@ -384,6 +386,17 @@ async def test_parallel_acceptance_and_mixed_put_both_succeed(
             f'round {round_number + 1}: acceptance {acceptance.status_code}: '
             f'{acceptance.text}'
         )
-        assert (
-            update.status_code == 200
+        assert update.status_code in (
+            200,
+            400,
         ), f'round {round_number + 1}: PUT {update.status_code}: {update.text}'
+        if update.status_code == 400:
+            assert 'Quantity' in update.text, update.text
+        else:
+            assert update.json()['quantity'] == 2, update.text
+        async with sessions() as check:
+            stored = await check.get(Booking, booking.id)
+            assert stored is not None
+            assert stored.booking_status == BookingStatus.COMPLETED
+            assert stored.actual_return_date is not None
+            assert stored.quantity == (2 if update.status_code == 200 else 1)

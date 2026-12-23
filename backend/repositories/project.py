@@ -23,6 +23,7 @@ from backend.models import (
     ShipmentStatus,
 )
 from backend.repositories.base import BaseRepository
+from backend.repositories.locking import lock_project_row
 
 SUMMARY_SHIPMENT_STATUSES = (
     ShipmentStatus.DRAFT,
@@ -168,14 +169,7 @@ class ProjectRepository(BaseRepository[Project]):
 
         The caller must check ``deleted_at`` after acquiring the lock.
         """
-        query = (
-            select(Project)
-            .where(Project.id == project_id)
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        )
-        result = await self.session.execute(query)
-        return result.scalars().first()
+        return await lock_project_row(self.session, project_id)
 
     async def get_by_id_with_bookings(
         self, project_id: Union[int, UUID]

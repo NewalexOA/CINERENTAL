@@ -30,7 +30,12 @@ from backend.repositories import (
     ProjectRepository,
     ShipmentRepository,
 )
-from backend.repositories.locking import lock_project_row, lock_shipment_row
+from backend.repositories.locking import (
+    lock_bookings_for_shipment,
+    lock_equipment_rows,
+    lock_project_row,
+    lock_shipment_row,
+)
 from backend.services.booking import (
     MAX_BOOKING_DURATION,
     MIN_BOOKING_DURATION,
@@ -372,6 +377,13 @@ class ShipmentService:
             )
             await self.repository.create(shipment)
 
+            # Lock every candidate equipment row in ascending id order (AD-7)
+            # before creating positions.
+            await lock_equipment_rows(
+                self.db_session,
+                [item['equipment_id'] for item in normalized_bookings],
+            )
+
             for item in normalized_bookings:
                 await self.booking_service.create_booking(
                     client_id=project.client_id,
@@ -579,33 +591,36 @@ class ShipmentService:
                     details={'project_id': project_id, 'shipment_id': shipment_id},
                 )
 
+            # AD-7: every position of the shipment is locked after the
+            # shipment itself, before any period, contact or status write.
+            positions = await lock_bookings_for_shipment(self.db_session, shipment.id)
+
             if requested_period is not None:
                 previous_start = shipment.start_date
                 previous_end = shipment.end_date
                 new_start, new_end = requested_period
-                positions = (
-                    await self.booking_repository.get_positions_for_shipment_for_update(
-                        shipment.id
-                    )
+                candidates = [
+                    booking
+                    for booking in positions
+                    if booking.deleted_at is None
+                    and booking.removed_from_shipment_at is None
+                    and booking.actual_return_date is None
+                    and same_minute_utc(booking.start_date, previous_start)
+                    and same_minute_utc(booking.end_date, previous_end)
+                ]
+                # Lock equipment of all period candidates before checking
+                # availability, so concurrent period updates of two shipments
+                # sharing equipment serialize on the equipment rows.
+                await lock_equipment_rows(
+                    self.db_session,
+                    [booking.equipment_id for booking in candidates],
                 )
-                for booking in positions:
-                    if booking.deleted_at is not None:
-                        continue
-                    if booking.removed_from_shipment_at is not None:
-                        continue
-                    if booking.actual_return_date is not None:
-                        continue
-                    if not (
-                        same_minute_utc(booking.start_date, previous_start)
-                        and same_minute_utc(booking.end_date, previous_end)
-                    ):
-                        continue
+                for booking in candidates:
                     available = await self.equipment_repository.check_availability(
                         booking.equipment_id,
                         new_start,
                         new_end,
                         exclude_booking_id=booking.id,
-                        include_overdue=True,
                     )
                     if not available:
                         date_conflicts.append(

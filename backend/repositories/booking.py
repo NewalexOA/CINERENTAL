@@ -25,6 +25,11 @@ from backend.models import (
     Shipment,
 )
 from backend.repositories import BaseRepository
+from backend.repositories.availability import availability_conflict_conditions
+from backend.repositories.locking import (
+    lock_bookings_for_project,
+    lock_bookings_for_shipment,
+)
 from backend.schemas import BookingWithDetails, EquipmentResponse
 from backend.schemas.project import ProjectBase
 
@@ -76,34 +81,19 @@ class BookingRepository(BaseRepository[Booking]):
         Returns:
             True if equipment is available, False otherwise
         """
-        # Check for conflicting bookings in relevant statuses
-        conflicting_statuses = [
-            BookingStatus.CONFIRMED,
-            BookingStatus.ACTIVE,
-            BookingStatus.OVERDUE,
-        ]
-        # Query explanation:
-        # Find any booking for the given equipment_id
-        # that is in a conflicting status
-        # AND overlaps with the requested [start_date, end_date] period.
-        # Overlap condition: (ExistingStart <= ReqEnd) AND (ExistingEnd >= ReqStart)
         query = (
             select(Booking.id)
             .join(Shipment, Booking.shipment_id == Shipment.id)
             .join(Project, Booking.project_id == Project.id)
             .where(
-                Booking.equipment_id == equipment_id,
-                Booking.booking_status.in_(conflicting_statuses),
-                Booking.removed_from_shipment_at.is_(None),
-                Shipment.deleted_at.is_(None),
-                Project.deleted_at.is_(None),
-                Booking.start_date <= end_date,
-                Booking.end_date >= start_date,
+                *availability_conflict_conditions(
+                    equipment_id,
+                    start_date,
+                    end_date,
+                    exclude_booking_id=exclude_booking_id,
+                )
             )
         )
-
-        if exclude_booking_id:
-            query = query.where(Booking.id != exclude_booking_id)
 
         query = query.limit(1)
 
@@ -952,15 +942,7 @@ class BookingRepository(BaseRepository[Booking]):
         Locks follow AD-7 (bookings by ascending ID). Callers decide which
         positions are live, returned or removed after acquiring the locks.
         """
-        query = (
-            select(Booking)
-            .where(Booking.shipment_id == shipment_id)
-            .order_by(Booking.id.asc())
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        )
-        result = await self.session.execute(query)
-        return list(result.scalars().all())
+        return await lock_bookings_for_shipment(self.session, shipment_id)
 
     async def update_period_for_booking(
         self,
@@ -995,7 +977,7 @@ class BookingRepository(BaseRepository[Booking]):
                 Booking.removed_from_shipment_at.is_(None),
             )
             .values(contact_client_id=contact_client_id)
-            .execution_options(synchronize_session=False)
+            .execution_options(synchronize_session='fetch')
         )
         result = await self.session.execute(stmt)
         await self.session.flush()
@@ -1016,7 +998,7 @@ class BookingRepository(BaseRepository[Booking]):
                 ),
             )
             .values(booking_status=BookingStatus.COMPLETED)
-            .execution_options(synchronize_session=False)
+            .execution_options(synchronize_session='fetch')
         )
         result = await self.session.execute(stmt)
         await self.session.flush()
@@ -1036,7 +1018,7 @@ class BookingRepository(BaseRepository[Booking]):
                 Booking.deleted_at.is_(None),
             )
             .values(deleted_at=func.now())
-            .execution_options(synchronize_session=False)
+            .execution_options(synchronize_session='fetch')
         )
         result = await self.session.execute(stmt)
         await self.session.flush()
@@ -1044,15 +1026,7 @@ class BookingRepository(BaseRepository[Booking]):
 
     async def lock_by_project(self, project_id: int) -> List[Booking]:
         """Lock all bookings of a project ordered by ascending ID (AD-7)."""
-        query = (
-            select(Booking)
-            .where(Booking.project_id == project_id)
-            .order_by(Booking.id.asc())
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        )
-        result = await self.session.execute(query)
-        return list(result.scalars().all())
+        return await lock_bookings_for_project(self.session, project_id)
 
     async def soft_delete_position(self, booking_id: int) -> int:
         """Explicitly remove a position with one server timestamp.
@@ -1134,5 +1108,6 @@ class BookingRepository(BaseRepository[Booking]):
                 await self.session.commit()
             return instance
         except Exception as e:
-            await self.session.rollback()
+            if commit:
+                await self.session.rollback()
             raise e

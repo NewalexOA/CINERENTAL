@@ -10,7 +10,7 @@ from typing import Any, List, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.core.timezone_utils import ensure_timezone_aware, same_minute_utc
+from backend.core.timezone_utils import ensure_timezone_aware
 from backend.exceptions import (
     AvailabilityError,
     DateError,
@@ -323,7 +323,7 @@ class BookingService:
                     details={'equipment_id': equipment_id},
                 )
 
-            # Check equipment availability
+            # Check equipment availability (AD-14 unified predicate).
             if not await self.equipment_repository.check_availability(
                 equipment_id, start_date, end_date
             ):
@@ -453,12 +453,18 @@ class BookingService:
             await lock_equipment_rows(self.repository.session, [booking.equipment_id])
             self.ensure_position_writable(booking, shipment)
 
-            dates_changed = (
-                start_date is not None
-                and not same_minute_utc(booking.start_date, start_date)
-            ) or (
-                end_date is not None and not same_minute_utc(booking.end_date, end_date)
+            if start_date is not None:
+                start_date = ensure_timezone_aware(start_date)
+            if end_date is not None:
+                end_date = ensure_timezone_aware(end_date)
+
+            effective_start = (
+                start_date if start_date is not None else booking.start_date
             )
+            effective_end = end_date if end_date is not None else booking.end_date
+            dates_changed = (
+                start_date is not None and start_date != booking.start_date
+            ) or (end_date is not None and end_date != booking.end_date)
             if booking.actual_return_date is not None and dates_changed:
                 raise ValidationError(
                     'Dates of an accepted position cannot be changed',
@@ -475,18 +481,40 @@ class BookingService:
                     },
                 )
 
-            if quantity is not None and quantity <= 0:
-                raise ValidationError('Quantity must be positive')
+            if quantity is not None:
+                if quantity <= 0:
+                    raise ValidationError('Quantity must be positive')
+                if quantity > booking.quantity and (
+                    booking.actual_return_date is not None
+                    or booking.booking_status
+                    in (
+                        BookingStatus.COMPLETED,
+                        BookingStatus.CANCELLED,
+                        BookingStatus.OVERDUE,
+                    )
+                ):
+                    raise ValidationError(
+                        'Quantity of a returned or closed position cannot be increased',
+                        details={
+                            'booking_id': booking_id,
+                            'booking_status': booking.booking_status.value,
+                            'actual_return_date': (
+                                booking.actual_return_date.isoformat()
+                                if booking.actual_return_date
+                                else None
+                            ),
+                            'requested_quantity': quantity,
+                        },
+                    )
 
-            if start_date and end_date:
-                # Validate input dates
-                if start_date > end_date:
+            if start_date is not None or end_date is not None:
+                # Validate the effective date pair and duration.
+                if effective_start > effective_end:
                     raise ValidationError(
                         'Start date must be earlier or equal to end date'
                     )
 
-                # Validate booking duration (minimum 1 hour)
-                duration = end_date - start_date
+                duration = effective_end - effective_start
                 duration_hours = duration.total_seconds() / 3600
 
                 if duration < MIN_BOOKING_DURATION:
@@ -507,12 +535,14 @@ class BookingService:
                         actual_days=duration.days,
                     )
 
-                # Check if new dates overlap with other bookings
-                if not await self.equipment_repository.check_availability(
-                    booking.equipment_id,
-                    start_date,
-                    end_date,
-                    exclude_booking_id=booking_id,
+                # Re-check availability under lock whenever either date moves.
+                if dates_changed and not (
+                    await self.equipment_repository.check_availability(
+                        booking.equipment_id,
+                        effective_start,
+                        effective_end,
+                        exclude_booking_id=booking_id,
+                    )
                 ):
                     raise AvailabilityError(
                         message=f'Equipment {booking.equipment_id} is not available',
@@ -520,17 +550,17 @@ class BookingService:
                         resource_type='equipment',
                         details={
                             'equipment_id': booking.equipment_id,
-                            'start_date': start_date.isoformat(),
-                            'end_date': end_date.isoformat(),
+                            'start_date': effective_start.isoformat(),
+                            'end_date': effective_end.isoformat(),
                         },
                     )
 
             # Update fields if provided
             if quantity is not None:
                 booking.quantity = quantity
-            if start_date:
+            if start_date is not None:
                 booking.start_date = start_date
-            if end_date:
+            if end_date is not None:
                 booking.end_date = end_date
             if total_amount is not None:
                 booking.total_amount = Decimal(str(total_amount))
@@ -867,30 +897,36 @@ class BookingService:
                 booking.start_date,
                 booking.end_date,
                 exclude_booking_id=booking.id,
-                include_overdue=True,
             )
             if not is_available:
                 raise StateError('Equipment is already booked for this period')
 
-        booking.booking_status = new_status
+        try:
+            # Update equipment status inside the same transaction; the single
+            # commit happens in the repository update below (AD-7). Mutate the
+            # booking only after the equipment step succeeds so a failure with
+            # commit=False does not leave a dirty booking in the session.
+            if new_status == BookingStatus.ACTIVE:
+                await self.equipment_service.change_status(
+                    booking.equipment_id,
+                    EquipmentStatus.RENTED,
+                    commit=False,
+                )
+            elif new_status in [BookingStatus.COMPLETED, BookingStatus.CANCELLED]:
+                await self.equipment_service.change_status(
+                    booking.equipment_id,
+                    EquipmentStatus.AVAILABLE,
+                    exclude_booking_id=booking.id,
+                    commit=False,
+                )
 
-        # Update equipment status
-        if new_status == BookingStatus.ACTIVE:
-            await self.equipment_service.change_status(
-                booking.equipment_id,
-                EquipmentStatus.RENTED,
-                commit=commit,
-            )
-        elif new_status in [BookingStatus.COMPLETED, BookingStatus.CANCELLED]:
-            await self.equipment_service.change_status(
-                booking.equipment_id,
-                EquipmentStatus.AVAILABLE,
-                exclude_booking_id=booking.id,
-                commit=commit,
-            )
-
-        updated_booking = await self.repository.update(booking, commit=commit)
-        return await self.get_booking_with_relations(updated_booking.id)
+            booking.booking_status = new_status
+            updated_booking = await self.repository.update(booking, commit=commit)
+            return await self.get_booking_with_relations(updated_booking.id)
+        except Exception:
+            if commit:
+                await self.repository.session.rollback()
+            raise
 
     async def change_payment_status(
         self, booking_id: int, status: PaymentStatus, commit: bool = True
