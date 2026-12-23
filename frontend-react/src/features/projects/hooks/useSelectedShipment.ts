@@ -3,6 +3,7 @@ import { useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 
 import { projectsService } from '../../../services/projects';
+import { queryKeys } from '@/lib/queryKeys';
 import { shipmentsService } from '../../../services/shipments';
 import { Project, ShipmentStatus, ShipmentSummary } from '../../../types/project';
 import type { ShipmentWithBookings } from '../../../types/shipment';
@@ -52,7 +53,7 @@ export function useSelectedShipment(): SelectedShipmentState {
     isLoading: isProjectLoading,
     error: projectError,
   } = useQuery({
-    queryKey: ['project', projectId],
+    queryKey: queryKeys.project.detail(projectId),
     queryFn: () => projectsService.getById(projectId),
     enabled: Number.isFinite(projectId) && projectId > 0,
   });
@@ -67,7 +68,7 @@ export function useSelectedShipment(): SelectedShipmentState {
     isLoading: isShipmentLoading,
     error: shipmentError,
   } = useQuery({
-    queryKey: ['shipment', projectId, shipment?.id],
+    queryKey: queryKeys.shipment.detail(projectId, shipment?.id),
     queryFn: () => shipmentsService.getById(projectId, shipment!.id),
     enabled: shipment !== undefined && Number.isFinite(projectId) && projectId > 0,
   });

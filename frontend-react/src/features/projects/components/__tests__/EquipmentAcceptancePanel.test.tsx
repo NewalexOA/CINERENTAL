@@ -7,6 +7,7 @@ import { toast } from 'sonner';
 
 import { EquipmentAcceptancePanel } from '../EquipmentAcceptancePanel';
 import { ApiError } from '../../../../lib/axios';
+import { queryKeys } from '../../../../lib/queryKeys';
 import { Booking, BookingStatus, PaymentStatus } from '../../../../services/bookings';
 import { shipmentsService } from '../../../../services/shipments';
 import { Project, ProjectStatus, ShipmentStatus } from '../../../../types/project';
@@ -591,14 +592,14 @@ describe('EquipmentAcceptancePanel', () => {
     );
     await waitFor(() => expect(onDone).toHaveBeenCalled());
     const expectedKeys: unknown[] = [
-      ['project', project.id],
-      ['projects'],
-      ['shipments', project.id],
-      ['shipment', project.id, SHIPMENT_ID],
-      ['shipment-bookings', project.id, SHIPMENT_ID],
-      ['bookings'],
-      ['equipment-bookings', 100],
-      ['equipment', 100],
+      queryKeys.project.detail(project.id),
+      queryKeys.projects.all(),
+      queryKeys.shipments.list(project.id),
+      queryKeys.shipment.detail(project.id, SHIPMENT_ID),
+      queryKeys.shipment.bookings(project.id, SHIPMENT_ID),
+      queryKeys.bookings.all(),
+      queryKeys.equipment.history(100),
+      queryKeys.equipment.detail(100),
     ];
     for (const queryKey of expectedKeys) {
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey });
@@ -768,12 +769,12 @@ describe('EquipmentAcceptancePanel', () => {
       expect(toast.error).toHaveBeenCalledWith('Бронь 1 недоступна для отката'),
     );
     for (const queryKey of [
-      ['project', project.id],
-      ['shipments', project.id],
-      ['shipment', project.id, SHIPMENT_ID],
-      ['shipment-bookings', project.id, SHIPMENT_ID],
-      ['equipment-bookings', 100],
-      ['equipment', 100],
+      queryKeys.project.detail(project.id),
+      queryKeys.shipments.list(project.id),
+      queryKeys.shipment.detail(project.id, SHIPMENT_ID),
+      queryKeys.shipment.bookings(project.id, SHIPMENT_ID),
+      queryKeys.equipment.history(100),
+      queryKeys.equipment.detail(100),
     ]) {
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey });
     }

@@ -58,6 +58,7 @@ import { toast } from 'sonner';
 import { PaginationControls } from '../../../components/ui/pagination-controls';
 import { format, parseISO } from 'date-fns';
 import { DATE_FORMAT } from '../../../lib/date-formats';
+import { queryKeys } from '@/lib/queryKeys';
 import { cn } from '../../../lib/utils';
 import { useDebounce } from '../../../hooks/useDebounce';
 import { useUrlState } from '../../../hooks/useUrlState';
@@ -249,7 +250,7 @@ export default function ProjectsPage() {
 
   // Fetch clients for filter dropdown with server-side search
   const { data: clients, isFetching: isFetchingClients, isError: isClientsError } = useQuery({
-    queryKey: ['clients-search', debouncedClientSearch],
+    queryKey: queryKeys.clients.search(debouncedClientSearch),
     queryFn: () => clientsService.search({ query: debouncedClientSearch, limit: 20 }),
     placeholderData: keepPreviousData, // Keep previous results while fetching new ones
     enabled: clientPopoverOpen, // Only fetch when popover is open
@@ -257,7 +258,14 @@ export default function ProjectsPage() {
   });
 
   const { data, isLoading, error } = useQuery({
-    queryKey: ['projects', page, size, urlState.search, status, paymentStatus, clientId],
+    queryKey: queryKeys.projects.list({
+      page,
+      size,
+      search: urlState.search,
+      status,
+      paymentStatus,
+      clientId,
+    }),
     queryFn: () => projectsService.getPaginated({
       page,
       size,
@@ -271,7 +279,7 @@ export default function ProjectsPage() {
   const deleteMutation = useMutation({
     mutationFn: (id: number) => projectsService.delete(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['projects'] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.projects.all() });
       toast.success('Проект удален');
     },
     onError: (err) => {

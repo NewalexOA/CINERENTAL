@@ -14,7 +14,7 @@ import {
   TableRow
 } from '../../../components/ui/table';
 import { Trash2, Save, Check, ChevronsUpDown } from 'lucide-react';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { projectsService } from '../../../services/projects';
 import { clientsService } from '../../../services/clients';
 import { equipmentService } from '../../../services/equipment';
@@ -23,6 +23,7 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { Popover, PopoverContent, PopoverTrigger } from '../../../components/ui/popover';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '../../../components/ui/command';
 import { cn } from '../../../lib/utils';
+import { queryKeys } from '@/lib/queryKeys';
 import { ProjectStatus } from '../../../types/project';
 import { ClientStatus } from '../../../types/client';
 import { DateTimeRangePicker } from '../../../components/ui/date-range-picker';
@@ -32,6 +33,7 @@ export default function NewProjectPage() {
   const { items, addItem, removeItem, updateQuantity, updateItemDates, clearCart, dates, setDates } = useCart();
   const navigate = useNavigate();
   const location = useLocation();
+  const queryClient = useQueryClient();
 
   // Project Form State — pre-fill with session name if navigated from scanner
   const rawState = location.state;
@@ -47,7 +49,7 @@ export default function NewProjectPage() {
   const [isApplyingDates, setIsApplyingDates] = useState(false);
 
   const { data: clients } = useQuery({
-    queryKey: ['clients', 'active'],
+    queryKey: queryKeys.clients.active(),
     queryFn: async () => {
       const all = await clientsService.getAll();
       return all.filter(c => c.status === ClientStatus.ACTIVE);
@@ -109,8 +111,28 @@ export default function NewProjectPage() {
         }))
       });
     },
-    onSuccess: (project) => {
+    onSuccess: async (project) => {
       toast.success('Проект успешно создан');
+      const equipmentIds = new Set(items.map((item) => item.id));
+      const invalidations = [
+        queryClient.invalidateQueries({ queryKey: queryKeys.projects.all() }),
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.project.detail(project.id),
+        }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.bookings.all() }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.clients.projects() }),
+      ];
+      for (const equipmentId of equipmentIds) {
+        invalidations.push(
+          queryClient.invalidateQueries({
+            queryKey: queryKeys.equipment.history(equipmentId),
+          }),
+          queryClient.invalidateQueries({
+            queryKey: queryKeys.equipment.detail(equipmentId),
+          }),
+        );
+      }
+      await Promise.all(invalidations);
       clearCart();
       navigate(`/projects/${project.id}`);
     },

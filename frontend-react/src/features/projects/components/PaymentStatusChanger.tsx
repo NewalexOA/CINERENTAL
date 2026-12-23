@@ -14,6 +14,7 @@ import { Label } from '../../../components/ui/label';
 import { X, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '../../../lib/utils';
+import { queryKeys } from '@/lib/queryKeys';
 import { AxiosError } from 'axios';
 import { projectPaymentStatusPresentation } from '../utils/statusPresentation';
 
@@ -72,8 +73,8 @@ export function PaymentStatusChanger({ projectId, currentStatus, onStatusChanged
   const updateMutation = useMutation({
     mutationFn: (code: string) => projectsService.updatePaymentStatus(projectId, selectedStatus, code),
     onSuccess: (updatedProject) => {
-      queryClient.invalidateQueries({ queryKey: ['project', projectId] });
-      queryClient.invalidateQueries({ queryKey: ['projects'] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.project.detail(projectId) });
+      queryClient.invalidateQueries({ queryKey: queryKeys.projects.all() });
       toast.success('Статус оплаты обновлен');
       if (updatedProject.payment_status) {
         // Do not wait for the refetch: the select must stop claiming a pending

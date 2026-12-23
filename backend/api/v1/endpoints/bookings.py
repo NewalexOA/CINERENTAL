@@ -69,6 +69,19 @@ def _extract_safe_name(
     return f'{fallback_prefix} {fallback_id}'
 
 
+def _loaded_relation(obj: Any, rel_name: str) -> Any:
+    """Return a relationship value only when it is already loaded.
+
+    Reading an unloaded SQLAlchemy relationship in an async context triggers a
+    lazy query and raises ``MissingGreenlet``.  ``__dict__`` contains only
+    attributes that were loaded by the query (``joinedload``) or assigned.
+    """
+    state = getattr(obj, '__dict__', None)
+    if isinstance(state, dict):
+        return state.get(rel_name)
+    return None
+
+
 async def _booking_to_response(
     booking_obj: Any, db: Optional[AsyncSession] = None
 ) -> BookingResponse:
@@ -81,23 +94,22 @@ async def _booking_to_response(
     Returns:
         BookingResponse schema
     """
-    equipment_name = ''
-    if hasattr(booking_obj, 'equipment'):
-        if booking_obj.equipment is not None:
-            if hasattr(booking_obj.equipment, 'name'):
-                equipment_name = booking_obj.equipment.name
-            else:
-                equipment_name = f'Equipment {booking_obj.equipment_id}'
+    equipment = _loaded_relation(booking_obj, 'equipment')
+    equipment_name = _extract_safe_name(
+        equipment, 'name', getattr(booking_obj, 'equipment_id', 0), 'Equipment'
+    )
 
     # Get client name
     client_name = ''
 
     # Check if we can get client name from client object
-    if hasattr(booking_obj, 'client') and booking_obj.client is not None:
+    client = _loaded_relation(booking_obj, 'client')
+    if client is not None:
         logger.debug('Client object found for booking {}', booking_obj.id)
-        if hasattr(booking_obj.client, 'name'):
-            client_name = booking_obj.client.name
-            logger.debug('Client name from client object: {}', client_name)
+        client_name = _extract_safe_name(
+            client, 'name', getattr(booking_obj, 'client_id', 0), 'Client'
+        )
+        logger.debug('Client name from client object: {}', client_name)
 
     # If name not found, check for explicit client_name
     if (
@@ -129,22 +141,38 @@ async def _booking_to_response(
         client_name = f'Client {client_id}'
         logger.debug('Using fallback client name: {}', client_name)
 
-    project_name = None
-    if hasattr(booking_obj, 'project') and booking_obj.project is not None:
-        if hasattr(booking_obj.project, 'name'):
-            project_name = booking_obj.project.name
-            # Log project found
-            log_msg = 'Found project for booking {}: {}'
-            logger.debug(log_msg, booking_obj.id, project_name)
-        else:
-            project_name = f'Project {booking_obj.project_id}'
-            logger.debug(
-                'Found project without name for booking {}: {}',
-                booking_obj.id,
-                project_name,
-            )
+    project = _loaded_relation(booking_obj, 'project')
+    project_name: Optional[str] = None
+    if project is not None:
+        project_name = _extract_safe_name(
+            project, 'name', getattr(booking_obj, 'project_id', 0) or 0, 'Project'
+        )
+        logger.debug('Found project for booking {}: {}', booking_obj.id, project_name)
+    elif getattr(booking_obj, 'project_name', None):
+        project_name = booking_obj.project_name
     else:
         logger.debug('No project found for booking {}', booking_obj.id)
+
+    shipment = _loaded_relation(booking_obj, 'shipment')
+    shipment_name: Optional[str] = None
+    if shipment is not None:
+        shipment_name = _extract_safe_name(
+            shipment, 'name', getattr(booking_obj, 'shipment_id', 0) or 0, 'Shipment'
+        )
+    elif getattr(booking_obj, 'shipment_name', None):
+        shipment_name = booking_obj.shipment_name
+
+    contact_client = _loaded_relation(booking_obj, 'contact_client')
+    contact_client_name: Optional[str] = None
+    if contact_client is not None:
+        contact_client_name = _extract_safe_name(
+            contact_client,
+            'name',
+            getattr(booking_obj, 'contact_client_id', 0) or 0,
+            'Client',
+        )
+    elif getattr(booking_obj, 'contact_client_name', None):
+        contact_client_name = booking_obj.contact_client_name
 
     return BookingResponse(
         id=booking_obj.id,
@@ -167,6 +195,8 @@ async def _booking_to_response(
         equipment_name=equipment_name,
         client_name=client_name,
         project_name=project_name,
+        shipment_name=shipment_name,
+        contact_client_name=contact_client_name,
         quantity=booking_obj.quantity,
     )
 
@@ -321,6 +351,22 @@ async def get_bookings(
                             booking.project, 'name', booking.project_id, 'Project'
                         )
                         if booking.project_id
+                        else None
+                    ),
+                    shipment_name=_extract_safe_name(
+                        booking.shipment,
+                        'name',
+                        booking.shipment_id,
+                        'Shipment',
+                    ),
+                    contact_client_name=(
+                        _extract_safe_name(
+                            booking.contact_client,
+                            'name',
+                            booking.contact_client_id,
+                            'Client',
+                        )
+                        if booking.contact_client_id is not None
                         else None
                     ),
                     quantity=booking.quantity,

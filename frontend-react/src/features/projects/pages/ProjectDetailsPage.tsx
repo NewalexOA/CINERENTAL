@@ -34,10 +34,8 @@ import { useState, useEffect, useMemo } from 'react';
 import { toast } from 'sonner';
 import { format, isValid, parseISO } from 'date-fns';
 import { DATE_FORMAT, TIME_FORMAT } from '../../../lib/date-formats';
+import { queryKeys } from '@/lib/queryKeys';
 import { DateTimeRangePicker } from '../../../components/ui/date-range-picker';
-
-/** The unsaved notes of one project, kept in the query cache while the page lives. */
-const noteDraftKey = (projectId: number) => ['project-note-draft', projectId] as const;
 
 function PeriodValue({ start, end }: { start: string; end: string }) {
   return (
@@ -75,7 +73,7 @@ export default function ProjectDetailsPage() {
   // Set once per project instead of on every keystroke.
   useEffect(() => {
     if (!projectId) return;
-    queryClient.setQueryDefaults(noteDraftKey(projectId), { gcTime: Infinity });
+    queryClient.setQueryDefaults(queryKeys.project.noteDraft(projectId), { gcTime: Infinity });
   }, [projectId, queryClient]);
 
   // Edit Form State
@@ -94,13 +92,13 @@ export default function ProjectDetailsPage() {
   });
 
   const { data: project, isLoading, error } = useQuery({
-    queryKey: ['project', projectId],
+    queryKey: queryKeys.project.detail(projectId),
     queryFn: () => projectsService.getById(projectId),
     enabled: !!projectId,
   });
 
   const { data: clients } = useQuery({
-    queryKey: ['clients'],
+    queryKey: queryKeys.clients.all(),
     queryFn: clientsService.getAll,
     enabled: isEditProjectOpen
   });
@@ -108,7 +106,7 @@ export default function ProjectDetailsPage() {
   // Sync state when project loads
   useEffect(() => {
     if (project) {
-      setNotes(queryClient.getQueryData<string>(noteDraftKey(project.id)) ?? project.notes ?? '');
+      setNotes(queryClient.getQueryData<string>(queryKeys.project.noteDraft(project.id)) ?? project.notes ?? '');
       setEditForm({
         name: project.name,
         client_id: String(project.client_id),
@@ -156,29 +154,31 @@ export default function ProjectDetailsPage() {
     onSuccess: async (equipmentIds) => {
       // The project and its shipments are deleted: drop their cache entries
       // instead of refetching them.
-      queryClient.removeQueries({ queryKey: ['project', projectId] });
-      queryClient.removeQueries({ queryKey: ['shipments', projectId] });
-      queryClient.removeQueries({ queryKey: ['shipment', projectId] });
-      queryClient.removeQueries({ queryKey: ['shipment-bookings', projectId] });
+      queryClient.removeQueries({ queryKey: queryKeys.project.detail(projectId) });
+      queryClient.removeQueries({ queryKey: queryKeys.shipments.list(projectId) });
+      queryClient.removeQueries({ queryKey: queryKeys.shipment.detail(projectId) });
+      queryClient.removeQueries({
+        queryKey: queryKeys.shipment.bookingsAll(projectId),
+      });
       setIsDeleteDialogOpen(false);
       toast.success('Проект удален', { duration: 2000 });
       navigate('/projects');
       const invalidations = [
-        queryClient.invalidateQueries({ queryKey: ['projects'] }),
-        queryClient.invalidateQueries({ queryKey: ['bookings'] }),
-        queryClient.invalidateQueries({ queryKey: ['client-projects'] }),
-        queryClient.invalidateQueries({ queryKey: ['clients'] }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.projects.all() }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.bookings.all() }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.clients.projects() }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.clients.all() }),
       ];
       for (const equipmentId of equipmentIds) {
         invalidations.push(
           queryClient.invalidateQueries({
-            queryKey: ['equipment-bookings', equipmentId],
+            queryKey: queryKeys.equipment.history(equipmentId),
           }),
         );
-        // Prefix key covers equipment detail, bookings history and timeline.
+        // Prefix key covers equipment detail, history and timeline.
         invalidations.push(
           queryClient.invalidateQueries({
-            queryKey: ['equipment', equipmentId],
+            queryKey: queryKeys.equipment.detail(equipmentId),
           }),
         );
       }
@@ -197,9 +197,9 @@ export default function ProjectDetailsPage() {
   const handleSaveNotes = () => {
     updateProjectMutation.mutate({ notes: notes }, {
       onSuccess: () => {
-        queryClient.invalidateQueries({ queryKey: ['project', projectId] });
-        if (queryClient.getQueryData(noteDraftKey(projectId)) === notes) {
-          queryClient.removeQueries({ queryKey: noteDraftKey(projectId), exact: true });
+        queryClient.invalidateQueries({ queryKey: queryKeys.project.detail(projectId) });
+        if (queryClient.getQueryData(queryKeys.project.noteDraft(projectId)) === notes) {
+          queryClient.removeQueries({ queryKey: queryKeys.project.noteDraft(projectId), exact: true });
         }
         toast.success('Заметки сохранены', { duration: 2000 });
       },
@@ -241,7 +241,7 @@ export default function ProjectDetailsPage() {
       toast.success('Проект обновлен', { duration: 2000 });
 
       // Always refresh from server so the UI reflects true post-update state
-      queryClient.invalidateQueries({ queryKey: ['project', projectId] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.project.detail(projectId) });
       setIsEditProjectOpen(false);
     } catch (err) {
       // Project update failed — keep dialog open, form preserved
@@ -279,7 +279,7 @@ export default function ProjectDetailsPage() {
                   { status: val as ProjectStatus },
                   {
                     onSuccess: () => {
-                      queryClient.invalidateQueries({ queryKey: ['project', projectId] });
+                      queryClient.invalidateQueries({ queryKey: queryKeys.project.detail(projectId) });
                       toast.success('Статус обновлен', { duration: 2000 });
                     },
                     onError: () => toast.error('Ошибка обновления статуса'),
@@ -361,7 +361,7 @@ export default function ProjectDetailsPage() {
             value={notes}
             onChange={(e) => {
               setNotes(e.target.value);
-              queryClient.setQueryData(noteDraftKey(projectId), e.target.value);
+              queryClient.setQueryData(queryKeys.project.noteDraft(projectId), e.target.value);
             }}
             placeholder="Добавьте заметки к проекту..."
             className="resize-none min-h-[60px] text-xs"

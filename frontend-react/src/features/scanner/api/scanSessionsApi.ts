@@ -5,6 +5,7 @@
 
 import { useQuery, useMutation, useQueryClient, UseQueryOptions } from '@tanstack/react-query';
 import api from '@/lib/axios';
+import { queryKeys } from '@/lib/queryKeys';
 import { ServerScanSession, ScanSessionPayload } from '../types/scanner.types';
 
 // ============================================================================
@@ -81,7 +82,7 @@ export function useScanSessions(
   options?: Omit<UseQueryOptions<ServerScanSession[], Error>, 'queryKey' | 'queryFn'>
 ) {
   return useQuery({
-    queryKey: userId ? ['scan-sessions', { userId }] : ['scan-sessions'],
+    queryKey: queryKeys.scanSessions.list(userId),
     queryFn: () => scanSessionsApi.getAll(userId),
     ...options
   });
@@ -101,7 +102,7 @@ export function useScanSession(
   options?: Omit<UseQueryOptions<ServerScanSession, Error>, 'queryKey' | 'queryFn'>
 ) {
   return useQuery({
-    queryKey: ['scan-sessions', sessionId],
+    queryKey: queryKeys.scanSessions.detail(sessionId),
     queryFn: () => scanSessionsApi.getById(sessionId),
     enabled: !!sessionId,
     ...options
@@ -133,7 +134,7 @@ export function useCreateScanSession() {
     mutationFn: (payload: ScanSessionPayload) => scanSessionsApi.create(payload),
     onSuccess: () => {
       // Invalidate all scan-sessions queries to refetch
-      queryClient.invalidateQueries({ queryKey: ['scan-sessions'] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.scanSessions.all() });
     }
   });
 }
@@ -157,8 +158,8 @@ export function useUpdateScanSession() {
       scanSessionsApi.update(sessionId, payload),
     onSuccess: (data) => {
       // Invalidate specific session and list queries
-      queryClient.invalidateQueries({ queryKey: ['scan-sessions', data.id] });
-      queryClient.invalidateQueries({ queryKey: ['scan-sessions'] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.scanSessions.detail(data.id) });
+      queryClient.invalidateQueries({ queryKey: queryKeys.scanSessions.all() });
     }
   });
 }
@@ -180,7 +181,7 @@ export function useDeleteScanSession() {
     mutationFn: (sessionId: number) => scanSessionsApi.delete(sessionId),
     onSuccess: () => {
       // Invalidate list to refetch without deleted item
-      queryClient.invalidateQueries({ queryKey: ['scan-sessions'] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.scanSessions.all() });
     }
   });
 }
@@ -202,7 +203,7 @@ export function useCleanExpiredSessions() {
     mutationFn: () => scanSessionsApi.cleanExpired(),
     onSuccess: () => {
       // Invalidate to refetch list after cleanup
-      queryClient.invalidateQueries({ queryKey: ['scan-sessions'] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.scanSessions.all() });
     }
   });
 }

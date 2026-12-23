@@ -32,6 +32,7 @@ import {
 } from '../../../components/ui/command';
 import { DateTimeRangePicker } from '../../../components/ui/date-range-picker';
 import { cn } from '../../../lib/utils';
+import { queryKeys } from '@/lib/queryKeys';
 import { equipmentService } from '../../../services/equipment';
 import { clientsService } from '../../../services/clients';
 import { projectsService } from '../../../services/projects';
@@ -60,7 +61,7 @@ export default function NewShipmentPage() {
   const navigate = useNavigate();
 
   const { data: project, isLoading, error } = useQuery({
-    queryKey: ['project', projectId],
+    queryKey: queryKeys.project.detail(projectId),
     queryFn: () => projectsService.getById(projectId),
     enabled: Number.isFinite(projectId) && projectId > 0,
   });
@@ -97,7 +98,7 @@ function NewShipmentForm({ project, onBack }: { project: Project; onBack: () => 
   const submitLockRef = useRef(false);
 
   const { data: clients } = useQuery({
-    queryKey: ['clients', 'active'],
+    queryKey: queryKeys.clients.active(),
     queryFn: async () => {
       const all = await clientsService.getAll();
       return all.filter((client) => client.status === ClientStatus.ACTIVE);
@@ -241,8 +242,41 @@ function NewShipmentForm({ project, onBack }: { project: Project; onBack: () => 
     mutationFn: (data: ShipmentCreate) => shipmentsService.create(project.id, data),
     onSuccess: async (shipment) => {
       toast.success('Отгрузка создана');
-      await queryClient.invalidateQueries({ queryKey: ['project', project.id] });
-      await queryClient.invalidateQueries({ queryKey: ['shipments', project.id] });
+      const equipmentIds = new Set<number>();
+      for (const booking of shipment.bookings ?? []) {
+        equipmentIds.add(booking.equipment_id);
+      }
+      for (const item of items) {
+        equipmentIds.add(item.id);
+      }
+      const invalidations = [
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.project.detail(project.id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.shipments.list(project.id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.shipment.detail(project.id, shipment.id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.shipment.bookings(project.id, shipment.id),
+        }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.projects.all() }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.bookings.all() }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.clients.projects() }),
+      ];
+      for (const equipmentId of equipmentIds) {
+        invalidations.push(
+          queryClient.invalidateQueries({
+            queryKey: queryKeys.equipment.history(equipmentId),
+          }),
+          queryClient.invalidateQueries({
+            queryKey: queryKeys.equipment.detail(equipmentId),
+          }),
+        );
+      }
+      await Promise.all(invalidations);
       navigate(`/projects/${project.id}/shipments/${shipment.id}`);
     },
     onError: (err) => {

@@ -32,6 +32,7 @@ import {
   TableRow,
 } from '../../../components/ui/table';
 import { cn } from '../../../lib/utils';
+import { queryKeys } from '@/lib/queryKeys';
 import { Link } from 'react-router-dom';
 
 import { Equipment } from '../../../types/equipment';
@@ -596,18 +597,30 @@ export function AddEquipmentPanel({ project, shipment, onDone }: AddEquipmentPan
 
   const refreshCaches = async (equipmentIds: Iterable<number>) => {
     const invalidations = [
-      queryClient.invalidateQueries({ queryKey: ['shipment-bookings', project.id, shipment.id] }),
-      queryClient.invalidateQueries({ queryKey: ['shipment', project.id, shipment.id] }),
-      queryClient.invalidateQueries({ queryKey: ['shipments', project.id] }),
-      queryClient.invalidateQueries({ queryKey: ['project', project.id] }),
-      queryClient.invalidateQueries({ queryKey: ['projects'] }),
-      queryClient.invalidateQueries({ queryKey: ['bookings'] }),
-      queryClient.invalidateQueries({ queryKey: ['client-projects'] }),
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.shipment.bookings(project.id, shipment.id),
+      }),
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.shipment.detail(project.id, shipment.id),
+      }),
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.shipments.list(project.id),
+      }),
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.project.detail(project.id),
+      }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.projects.all() }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.bookings.all() }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.clients.projects() }),
     ];
     for (const equipmentId of new Set(equipmentIds)) {
       invalidations.push(
-        queryClient.invalidateQueries({ queryKey: ['equipment-bookings', equipmentId] }),
-        queryClient.invalidateQueries({ queryKey: ['equipment', equipmentId] }),
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.equipment.history(equipmentId),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.equipment.detail(equipmentId),
+        }),
       );
     }
     await Promise.all(invalidations);

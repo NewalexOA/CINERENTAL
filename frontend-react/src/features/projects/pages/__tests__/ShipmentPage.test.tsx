@@ -5,6 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { toast } from 'sonner';
 import { format } from 'date-fns';
 import { DATE_TIME_FORMAT } from '../../../../lib/date-formats';
+import { queryKeys } from '../../../../lib/queryKeys';
 import ShipmentPage from '../ShipmentPage';
 import { bookingsService } from '../../../../services/bookings';
 import { clientsService } from '../../../../services/clients';
@@ -295,8 +296,10 @@ describe('ShipmentPage', () => {
   });
 
   it('updates contact and status through the edit dialog', async () => {
-    renderPage();
+    const { queryClient } = renderPage();
     await screen.findByText('Отгрузка №1');
+    queryClient.setQueryData(queryKeys.equipment.history(100), []);
+    queryClient.setQueryData(queryKeys.equipment.history(101), []);
     fireEvent.click(screen.getByTestId('edit-shipment-open'));
     const dialog = await screen.findByRole('dialog');
 
@@ -318,6 +321,14 @@ describe('ShipmentPage', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(await screen.findByText('Иванова Анна')).toBeInTheDocument();
     expect(screen.getByText('Завершен')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(queryClient.getQueryState(queryKeys.equipment.history(100))?.isInvalidated).toBe(
+        true,
+      );
+      expect(queryClient.getQueryState(queryKeys.equipment.history(101))?.isInvalidated).toBe(
+        true,
+      );
+    });
   });
 
   it('offers only active clients in the contact select', async () => {
@@ -467,12 +478,12 @@ describe('ShipmentPage', () => {
   it('invalidates project list, client projects and position history caches', async () => {
     const { queryClient } = renderPage();
     await screen.findByText('Отгрузка №1');
-    queryClient.setQueryData(['projects'], []);
-    queryClient.setQueryData(['client-projects', 1], []);
-    queryClient.setQueryData(['equipment-bookings', 100], []);
-    queryClient.setQueryData(['equipment', 100, 'timeline'], []);
-    queryClient.setQueryData(['equipment-bookings', 101], []);
-    queryClient.setQueryData(['equipment-bookings', 999], []);
+    queryClient.setQueryData(queryKeys.projects.all(), []);
+    queryClient.setQueryData(queryKeys.clients.projects(1), []);
+    queryClient.setQueryData(queryKeys.equipment.history(100), []);
+    queryClient.setQueryData(queryKeys.equipment.timeline(100), []);
+    queryClient.setQueryData(queryKeys.equipment.history(101), []);
+    queryClient.setQueryData(queryKeys.equipment.history(999), []);
 
     fireEvent.click(screen.getByTestId('edit-shipment-open'));
     const dialog = await screen.findByRole('dialog');
@@ -483,19 +494,19 @@ describe('ShipmentPage', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 
     await waitFor(() => {
-      expect(queryClient.getQueryState(['projects'])?.isInvalidated).toBe(true);
-      expect(queryClient.getQueryState(['client-projects', 1])?.isInvalidated).toBe(true);
-      expect(queryClient.getQueryState(['equipment-bookings', 100])?.isInvalidated).toBe(
+      expect(queryClient.getQueryState(queryKeys.projects.all())?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(queryKeys.clients.projects(1))?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(queryKeys.equipment.history(100))?.isInvalidated).toBe(
         true,
       );
-      expect(queryClient.getQueryState(['equipment', 100, 'timeline'])?.isInvalidated).toBe(
+      expect(queryClient.getQueryState(queryKeys.equipment.timeline(100))?.isInvalidated).toBe(
         true,
       );
-      expect(queryClient.getQueryState(['equipment-bookings', 101])?.isInvalidated).toBe(
+      expect(queryClient.getQueryState(queryKeys.equipment.history(101))?.isInvalidated).toBe(
         true,
       );
     });
-    expect(queryClient.getQueryState(['equipment-bookings', 999])?.isInvalidated).toBe(
+    expect(queryClient.getQueryState(queryKeys.equipment.history(999))?.isInvalidated).toBe(
       false,
     );
   });
@@ -641,7 +652,7 @@ describe('ShipmentPage', () => {
     );
 
     currentShipment = { ...currentShipment, name: 'Изменено на сервере' };
-    await queryClient.refetchQueries({ queryKey: ['shipment', 10, 101] });
+    await queryClient.refetchQueries({ queryKey: queryKeys.shipment.detail(10, 101) });
 
     await waitFor(() =>
       expect(shipmentsService.getById).toHaveBeenCalledTimes(2),
@@ -673,22 +684,22 @@ describe('ShipmentPage', () => {
     const removedKeys = removeSpy.mock.calls.map(
       (call) => (call[0] as { queryKey: unknown[] }).queryKey,
     );
-    expect(removedKeys).toContainEqual(['shipment', 10, 101]);
-    expect(removedKeys).toContainEqual(['shipment-bookings', 10, 101]);
+    expect(removedKeys).toContainEqual(queryKeys.shipment.detail(10, 101));
+    expect(removedKeys).toContainEqual(queryKeys.shipment.bookings(10, 101));
     await waitFor(() => {
       const invalidatedKeys = invalidateSpy.mock.calls.map(
         (call) => (call[0] as { queryKey: unknown[] }).queryKey,
       );
-      expect(invalidatedKeys).toContainEqual(['shipments', 10]);
-      expect(invalidatedKeys).not.toContainEqual(['shipment', 10, 101]);
-      expect(invalidatedKeys).not.toContainEqual(['shipment-bookings', 10, 101]);
-      expect(invalidatedKeys).toContainEqual(['project', 10]);
-      expect(invalidatedKeys).toContainEqual(['projects']);
-      expect(invalidatedKeys).toContainEqual(['bookings']);
-      expect(invalidatedKeys).toContainEqual(['client-projects']);
-      expect(invalidatedKeys).toContainEqual(['clients']);
-      expect(invalidatedKeys).toContainEqual(['equipment-bookings', 100]);
-      expect(invalidatedKeys).toContainEqual(['equipment', 100]);
+      expect(invalidatedKeys).toContainEqual(queryKeys.shipments.list(10));
+      expect(invalidatedKeys).not.toContainEqual(queryKeys.shipment.detail(10, 101));
+      expect(invalidatedKeys).not.toContainEqual(queryKeys.shipment.bookings(10, 101));
+      expect(invalidatedKeys).toContainEqual(queryKeys.project.detail(10));
+      expect(invalidatedKeys).toContainEqual(queryKeys.projects.all());
+      expect(invalidatedKeys).toContainEqual(queryKeys.bookings.all());
+      expect(invalidatedKeys).toContainEqual(queryKeys.clients.projects());
+      expect(invalidatedKeys).toContainEqual(queryKeys.clients.all());
+      expect(invalidatedKeys).toContainEqual(queryKeys.equipment.history(100));
+      expect(invalidatedKeys).toContainEqual(queryKeys.equipment.detail(100));
     });
   });
 
@@ -737,15 +748,15 @@ describe('ShipmentPage', () => {
       const invalidatedKeys = invalidateSpy.mock.calls.map(
         (call) => (call[0] as { queryKey: unknown[] }).queryKey,
       );
-      expect(invalidatedKeys).toContainEqual(['shipment', 10, 101]);
-      expect(invalidatedKeys).toContainEqual(['shipment-bookings', 10, 101]);
-      expect(invalidatedKeys).toContainEqual(['project', 10]);
-      expect(invalidatedKeys).toContainEqual(['projects']);
-      expect(invalidatedKeys).toContainEqual(['bookings']);
-      expect(invalidatedKeys).toContainEqual(['client-projects']);
-      expect(invalidatedKeys).toContainEqual(['clients']);
-      expect(invalidatedKeys).toContainEqual(['equipment-bookings', 100]);
-      expect(invalidatedKeys).toContainEqual(['equipment', 100]);
+      expect(invalidatedKeys).toContainEqual(queryKeys.shipment.detail(10, 101));
+      expect(invalidatedKeys).toContainEqual(queryKeys.shipment.bookings(10, 101));
+      expect(invalidatedKeys).toContainEqual(queryKeys.project.detail(10));
+      expect(invalidatedKeys).toContainEqual(queryKeys.projects.all());
+      expect(invalidatedKeys).toContainEqual(queryKeys.bookings.all());
+      expect(invalidatedKeys).toContainEqual(queryKeys.clients.projects());
+      expect(invalidatedKeys).toContainEqual(queryKeys.clients.all());
+      expect(invalidatedKeys).toContainEqual(queryKeys.equipment.history(100));
+      expect(invalidatedKeys).toContainEqual(queryKeys.equipment.detail(100));
     },
   );
 

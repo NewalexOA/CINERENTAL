@@ -57,6 +57,7 @@ import {
 import { comparePrintOrder } from '../utils/bookingOrder';
 import { formatPeriod } from '../utils/addEquipmentSummary';
 import { DATE_TIME_FORMAT } from '../../../lib/date-formats';
+import { queryKeys } from '@/lib/queryKeys';
 import { getPositionStatus } from '../utils/positionStatus';
 import { getShipmentStatusPresentation } from '../utils/statusPresentation';
 
@@ -137,13 +138,13 @@ export default function ShipmentPage() {
     isLoading,
     error,
   } = useQuery({
-    queryKey: ['shipment', projectId, numericShipmentId],
+    queryKey: queryKeys.shipment.detail(projectId, numericShipmentId),
     queryFn: () => shipmentsService.getById(projectId, numericShipmentId),
     enabled: isValidIds,
   });
 
   const { data: project } = useQuery({
-    queryKey: ['project', projectId],
+    queryKey: queryKeys.project.detail(projectId),
     queryFn: () => projectsService.getById(projectId),
     enabled: Number.isFinite(projectId) && projectId > 0,
   });
@@ -153,7 +154,7 @@ export default function ShipmentPage() {
     isLoading: isClientsLoading,
     error: clientsError,
   } = useQuery({
-    queryKey: ['clients', 'active'],
+    queryKey: queryKeys.clients.active(),
     queryFn: async () => {
       const all = await clientsService.getAll();
       return all.filter((client) => client.status === ClientStatus.ACTIVE);
@@ -233,7 +234,7 @@ export default function ShipmentPage() {
         equipmentIds.add(booking.equipment_id);
       }
       queryClient.setQueryData(
-        ['shipment', projectId, numericShipmentId],
+        queryKeys.shipment.detail(projectId, numericShipmentId),
         updated,
       );
       const conflicts = updated.date_conflicts ?? [];
@@ -249,28 +250,28 @@ export default function ShipmentPage() {
 
       const invalidations = [
         queryClient.invalidateQueries({
-          queryKey: ['shipment', projectId, numericShipmentId],
+          queryKey: queryKeys.shipment.detail(projectId, numericShipmentId),
         }),
         queryClient.invalidateQueries({
-          queryKey: ['shipment-bookings', projectId, numericShipmentId],
+          queryKey: queryKeys.shipment.bookings(projectId, numericShipmentId),
         }),
         queryClient.invalidateQueries({
-          queryKey: ['shipments', projectId],
+          queryKey: queryKeys.shipments.list(projectId),
         }),
-        queryClient.invalidateQueries({ queryKey: ['project', projectId] }),
-        queryClient.invalidateQueries({ queryKey: ['projects'] }),
-        queryClient.invalidateQueries({ queryKey: ['bookings'] }),
-        queryClient.invalidateQueries({ queryKey: ['client-projects'] }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.project.detail(projectId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.projects.all() }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.bookings.all() }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.clients.projects() }),
       ];
       for (const equipmentId of equipmentIds) {
         invalidations.push(
           queryClient.invalidateQueries({
-            queryKey: ['equipment-bookings', equipmentId],
+            queryKey: queryKeys.equipment.history(equipmentId),
           }),
         );
         invalidations.push(
           queryClient.invalidateQueries({
-            queryKey: ['equipment', equipmentId],
+            queryKey: queryKeys.equipment.detail(equipmentId),
           }),
         );
       }
@@ -291,32 +292,32 @@ export default function ShipmentPage() {
       ...(includeShipmentDetail
         ? [
             queryClient.invalidateQueries({
-              queryKey: ['shipment', projectId, numericShipmentId],
+              queryKey: queryKeys.shipment.detail(projectId, numericShipmentId),
             }),
             queryClient.invalidateQueries({
-              queryKey: ['shipment-bookings', projectId, numericShipmentId],
+              queryKey: queryKeys.shipment.bookings(projectId, numericShipmentId),
             }),
           ]
         : []),
       queryClient.invalidateQueries({
-        queryKey: ['shipments', projectId],
+        queryKey: queryKeys.shipments.list(projectId),
       }),
-      queryClient.invalidateQueries({ queryKey: ['project', projectId] }),
-      queryClient.invalidateQueries({ queryKey: ['projects'] }),
-      queryClient.invalidateQueries({ queryKey: ['bookings'] }),
-      queryClient.invalidateQueries({ queryKey: ['client-projects'] }),
-      queryClient.invalidateQueries({ queryKey: ['clients'] }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.project.detail(projectId) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.projects.all() }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.bookings.all() }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.clients.projects() }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.clients.all() }),
     ];
     for (const equipmentId of equipmentIds) {
       invalidations.push(
         queryClient.invalidateQueries({
-          queryKey: ['equipment-bookings', equipmentId],
+          queryKey: queryKeys.equipment.history(equipmentId),
         }),
       );
-      // Prefix key covers equipment detail, bookings history and timeline.
+      // Prefix key covers equipment detail, history and timeline.
       invalidations.push(
         queryClient.invalidateQueries({
-          queryKey: ['equipment', equipmentId],
+          queryKey: queryKeys.equipment.detail(equipmentId),
         }),
       );
     }
@@ -333,10 +334,10 @@ export default function ShipmentPage() {
       }
       // Do not refetch the deleted shipment key after removal.
       queryClient.removeQueries({
-        queryKey: ['shipment', projectId, numericShipmentId],
+        queryKey: queryKeys.shipment.detail(projectId, numericShipmentId),
       });
       queryClient.removeQueries({
-        queryKey: ['shipment-bookings', projectId, numericShipmentId],
+        queryKey: queryKeys.shipment.bookings(projectId, numericShipmentId),
       });
       setIsDeleteShipmentOpen(false);
       toast.success('Отгрузка удалена', { duration: 2000 });
@@ -359,7 +360,7 @@ export default function ShipmentPage() {
     mutationFn: (booking: ShipmentBooking) => bookingsService.delete(booking.id),
     onSuccess: async (_result, booking) => {
       queryClient.setQueryData(
-        ['shipment', projectId, numericShipmentId],
+        queryKeys.shipment.detail(projectId, numericShipmentId),
         (current: ShipmentWithBookings | undefined) =>
           current
             ? {

@@ -135,6 +135,8 @@ class BookingRepository(BaseRepository[Booking]):
             .options(
                 joinedload(self.model.equipment).joinedload(Equipment.category),
                 joinedload(self.model.project),
+                joinedload(self.model.shipment),
+                joinedload(self.model.contact_client),
             )
             .order_by(self.model.created_at.desc())
         )
@@ -200,6 +202,11 @@ class BookingRepository(BaseRepository[Booking]):
                 payment_status=booking.payment_status,
                 equipment=equipment_data,
                 project=project_data,
+                project_name=booking.project.name if booking.project else None,
+                shipment_name=booking.shipment.name if booking.shipment else None,
+                contact_client_name=(
+                    booking.contact_client.name if booking.contact_client else None
+                ),
             )
             booking_details.append(booking_detail)
 
@@ -267,6 +274,8 @@ class BookingRepository(BaseRepository[Booking]):
             .options(
                 joinedload(self.model.client),
                 joinedload(self.model.project),
+                joinedload(self.model.shipment),
+                joinedload(self.model.contact_client),
                 joinedload(self.model.equipment),
             )
         )
@@ -571,6 +580,8 @@ class BookingRepository(BaseRepository[Booking]):
                 joinedload(self.model.client),
                 joinedload(self.model.equipment),
                 joinedload(self.model.project),
+                joinedload(self.model.shipment),
+                joinedload(self.model.contact_client),
             )
         )
         result = await self.session.execute(stmt)
@@ -640,6 +651,8 @@ class BookingRepository(BaseRepository[Booking]):
                     joinedload(Booking.client),
                     joinedload(Booking.equipment).joinedload(Equipment.category),
                     joinedload(Booking.project),
+                    joinedload(Booking.shipment),
+                    joinedload(Booking.contact_client),
                 )
                 .order_by(Booking.created_at.desc())
             )
@@ -798,6 +811,17 @@ class BookingRepository(BaseRepository[Booking]):
                         'payment_status': booking.payment_status,
                         'equipment': equipment_data,
                         'project': project_data,
+                        'project_name': (
+                            booking.project.name if booking.project else None
+                        ),
+                        'shipment_name': (
+                            booking.shipment.name if booking.shipment else None
+                        ),
+                        'contact_client_name': (
+                            booking.contact_client.name
+                            if booking.contact_client
+                            else None
+                        ),
                     }
 
                     # Add client name to the object
@@ -867,6 +891,8 @@ class BookingRepository(BaseRepository[Booking]):
                 joinedload(Booking.equipment).joinedload(Equipment.category),
                 joinedload(Booking.client),
                 joinedload(Booking.project),
+                joinedload(Booking.shipment),
+                joinedload(Booking.contact_client),
             )
             .order_by(Booking.created_at.desc())
         )

@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { equipmentService } from '../../../services/equipment';
 import { categoriesService } from '../../../services/categories';
+import { queryKeys } from '@/lib/queryKeys';
 import { EquipmentStatus, Equipment } from '../../../types/equipment';
 import {
   Table,
@@ -99,14 +100,14 @@ export function EquipmentPicker({ onAdd, inCartIds, onPreview }: EquipmentPicker
     catalogueWidth === 0 || catalogueWidth >= SERIAL_COLUMN_MIN_WIDTH;
 
   const { data: categories } = useQuery({
-    queryKey: ['categories'],
+    queryKey: queryKeys.categories.all(),
     queryFn: categoriesService.getAll
   });
 
   const flattenedCategories = useMemo(() => categories ? flattenCategories(categories) : [], [categories]);
 
   const { data, isLoading, error } = useQuery({
-    queryKey: ['equipment', page, size, search, status, categoryId],
+    queryKey: queryKeys.equipment.list({ page, size, search, status, categoryId }),
     queryFn: () => equipmentService.getPaginated({
       page,
       size,

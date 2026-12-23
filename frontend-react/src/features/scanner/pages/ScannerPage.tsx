@@ -38,6 +38,7 @@ import { Input } from '@/components/ui/input';
 
 // Types
 import { Equipment, EquipmentStatus } from '@/types/equipment';
+import { queryKeys } from '@/lib/queryKeys';
 import {
   ScanFeedbackType,
   ScanHistoryEntry,
@@ -114,7 +115,7 @@ export default function ScannerPage() {
     enableAutoSync: true,
     onSyncSuccess: (serverSession) => {
       markSynced(serverSession.id);
-      queryClient.invalidateQueries({ queryKey: ['scan-sessions'] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.scanSessions.all() });
     },
   });
 

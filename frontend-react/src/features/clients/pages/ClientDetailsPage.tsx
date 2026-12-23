@@ -16,6 +16,7 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { format, parseISO } from 'date-fns';
 import { DATE_FORMAT } from '@/lib/date-formats';
+import { queryKeys } from '@/lib/queryKeys';
 import { resolveProjectPeriod } from '@/features/projects/utils/projectPeriod';
 
 function formatProjectPeriod(
@@ -36,14 +37,14 @@ export default function ClientDetailsPage() {
   const clientId = Number(id);
 
   const { data: client, isLoading, error } = useQuery({
-    queryKey: ['client', clientId],
+    queryKey: queryKeys.clients.detail(clientId),
     queryFn: () => clientsService.getById(clientId),
     enabled: !!clientId
   });
 
   // Fetch client's projects
   const { data: projects } = useQuery({
-    queryKey: ['client-projects', clientId],
+    queryKey: queryKeys.clients.projects(clientId),
     queryFn: () => projectsService.getPaginated({ client_id: clientId, size: 100 }), // Fetch recent projects
     enabled: !!clientId
   });

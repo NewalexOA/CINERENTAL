@@ -2,6 +2,7 @@ import { useState, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { categoriesService } from '../../../services/categories';
+import { queryKeys } from '@/lib/queryKeys';
 import { Category, CategoryCreate } from '../../../types/category';
 import {
   Dialog,
@@ -41,7 +42,7 @@ export function SubcategoriesDialog({
 
   // Fetch subcategories
   const { data: subcategories, isLoading } = useQuery({
-    queryKey: ['subcategories', parentCategory?.id],
+    queryKey: queryKeys.categories.subcategories(parentCategory?.id),
     queryFn: () => parentCategory ? categoriesService.getSubcategories(parentCategory.id) : Promise.resolve([]),
     enabled: !!parentCategory && open,
     staleTime: 30_000, // 30 seconds
@@ -51,8 +52,8 @@ export function SubcategoriesDialog({
     mutationFn: (data: CategoryCreate) => categoriesService.create(data),
     onSuccess: async () => {
       // Await invalidations to prevent race conditions
-      await queryClient.invalidateQueries({ queryKey: ['subcategories', parentCategory?.id] });
-      await queryClient.invalidateQueries({ queryKey: ['categories'] });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.categories.subcategories(parentCategory?.id) });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.categories.all() });
       setIsAddOpen(false);
       toast.success('Подкатегория создана');
     },
@@ -65,8 +66,8 @@ export function SubcategoriesDialog({
     mutationFn: ({ id, data }: { id: number; data: Partial<CategoryCreate> }) => categoriesService.update(id, data),
     onSuccess: async () => {
       // Await invalidations to prevent race conditions
-      await queryClient.invalidateQueries({ queryKey: ['subcategories', parentCategory?.id] });
-      await queryClient.invalidateQueries({ queryKey: ['categories'] });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.categories.subcategories(parentCategory?.id) });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.categories.all() });
       setEditingSub(null);
       toast.success('Подкатегория обновлена');
     },
@@ -79,8 +80,8 @@ export function SubcategoriesDialog({
     mutationFn: (id: number) => categoriesService.delete(id),
     onSuccess: async () => {
       // Await invalidations to prevent race conditions
-      await queryClient.invalidateQueries({ queryKey: ['subcategories', parentCategory?.id] });
-      await queryClient.invalidateQueries({ queryKey: ['categories'] });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.categories.subcategories(parentCategory?.id) });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.categories.all() });
       setDeletingSub(null);
       toast.success('Подкатегория удалена');
     },

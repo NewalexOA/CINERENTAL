@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { equipmentService } from '../../../services/equipment';
 import { categoriesService } from '../../../services/categories';
+import { queryKeys } from '@/lib/queryKeys';
 import { Equipment, EquipmentCreate, EquipmentUpdate, EquipmentStatus } from '../../../types/equipment';
 import {
   Table,
@@ -95,14 +96,14 @@ export default function EquipmentPage() {
   const [scanSessionEquipment, setScanSessionEquipment] = useState<Equipment | null>(null);
 
   const { data: categories } = useQuery({
-    queryKey: ['categories'],
+    queryKey: queryKeys.categories.all(),
     queryFn: categoriesService.getAll
   });
 
   const flattenedCategories = useMemo(() => categories ? flattenCategories(categories) : [], [categories]);
 
   const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ['equipment', page, size, search, status, categoryId],
+    queryKey: queryKeys.equipment.list({ page, size, search, status, categoryId }),
     queryFn: () => equipmentService.getPaginated({
       page,
       size,
@@ -116,7 +117,7 @@ export default function EquipmentPage() {
   const createMutation = useMutation({
     mutationFn: (data: EquipmentCreate) => equipmentService.create(data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['equipment'] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.equipment.all() });
       setIsCreateOpen(false);
       toast.success('Оборудование добавлено');
     },
@@ -129,7 +130,7 @@ export default function EquipmentPage() {
   const updateMutation = useMutation({
     mutationFn: ({ id, data }: { id: number; data: EquipmentUpdate }) => equipmentService.update(id, data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['equipment'] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.equipment.all() });
       setEditingEquipment(null);
       toast.success('Оборудование обновлено');
     },
@@ -142,7 +143,7 @@ export default function EquipmentPage() {
   const deleteMutation = useMutation({
     mutationFn: (id: number) => equipmentService.delete(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['equipment'] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.equipment.all() });
       setDeletingEquipment(null);
       toast.success('Оборудование удалено');
     },

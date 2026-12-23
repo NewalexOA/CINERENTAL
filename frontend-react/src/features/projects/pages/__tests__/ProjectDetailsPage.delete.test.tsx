@@ -7,6 +7,7 @@ import ProjectDetailsPage from '../ProjectDetailsPage';
 import { projectsService } from '../../../../services/projects';
 import { shipmentsService } from '../../../../services/shipments';
 import { Project, ProjectStatus, ShipmentStatus } from '../../../../types/project';
+import { queryKeys } from '../../../../lib/queryKeys';
 
 vi.mock('sonner', () => ({
   toast: {
@@ -173,22 +174,22 @@ describe('ProjectDetailsPage deletion', () => {
     const removedKeys = removeSpy.mock.calls.map(
       (call) => (call[0] as { queryKey: unknown[] }).queryKey,
     );
-    expect(removedKeys).toContainEqual(['project', 10]);
-    expect(removedKeys).toContainEqual(['shipments', 10]);
-    expect(removedKeys).toContainEqual(['shipment', 10]);
-    expect(removedKeys).toContainEqual(['shipment-bookings', 10]);
+    expect(removedKeys).toContainEqual(queryKeys.project.detail(10));
+    expect(removedKeys).toContainEqual(queryKeys.shipments.list(10));
+    expect(removedKeys).toContainEqual(queryKeys.shipment.detail(10));
+    expect(removedKeys).toContainEqual(queryKeys.shipment.bookingsAll(10));
     const invalidatedKeys = invalidateSpy.mock.calls.map(
       (call) => (call[0] as { queryKey: unknown[] }).queryKey,
     );
-    expect(invalidatedKeys).toContainEqual(['projects']);
-    expect(invalidatedKeys).not.toContainEqual(['project', 10]);
-    expect(invalidatedKeys).toContainEqual(['bookings']);
-    expect(invalidatedKeys).toContainEqual(['client-projects']);
-    expect(invalidatedKeys).toContainEqual(['equipment-bookings', 100]);
-    expect(invalidatedKeys).toContainEqual(['equipment', 100]);
+    expect(invalidatedKeys).toContainEqual(queryKeys.projects.all());
+    expect(invalidatedKeys).not.toContainEqual(queryKeys.project.detail(10));
+    expect(invalidatedKeys).toContainEqual(queryKeys.bookings.all());
+    expect(invalidatedKeys).toContainEqual(queryKeys.clients.projects());
+    expect(invalidatedKeys).toContainEqual(queryKeys.equipment.history(100));
+    expect(invalidatedKeys).toContainEqual(queryKeys.equipment.detail(100));
     // Position of a completed shipment hidden from project.bookings.
-    expect(invalidatedKeys).toContainEqual(['equipment-bookings', 555]);
-    expect(invalidatedKeys).toContainEqual(['equipment', 555]);
+    expect(invalidatedKeys).toContainEqual(queryKeys.equipment.history(555));
+    expect(invalidatedKeys).toContainEqual(queryKeys.equipment.detail(555));
   });
 
   it('does not delete a project when the confirmation is cancelled', async () => {

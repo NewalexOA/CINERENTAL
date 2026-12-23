@@ -21,7 +21,7 @@ export interface Booking {
   id: number;
   project_id: number;
   shipment_id: number;
-  contact_client_id?: number;
+  contact_client_id?: number | null;
   client_id: number;
   equipment_id: number;
   start_date: string;
@@ -40,7 +40,9 @@ export interface Booking {
   // Flat structure fields from backend
   equipment_name: string;
   client_name: string;
-  project_name?: string;
+  project_name?: string | null;
+  shipment_name?: string | null;
+  contact_client_name?: string | null;
   barcode?: string;
   category_name?: string;
   /** Category ancestry from root; primary ordering key of the print form. */

@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { clientsService } from '../../../services/clients';
+import { queryKeys } from '@/lib/queryKeys';
 import { Client, ClientCreate, ClientUpdate } from '../../../types/client';
 import {
   Table,
@@ -59,7 +60,7 @@ export default function ClientsPage() {
 
   // Queries
   const { data: clients, isLoading, error } = useQuery({
-    queryKey: ['clients'],
+    queryKey: queryKeys.clients.all(),
     queryFn: clientsService.getAll
   });
 
@@ -67,7 +68,7 @@ export default function ClientsPage() {
   const createMutation = useMutation({
     mutationFn: (data: ClientCreate) => clientsService.create(data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['clients'] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.clients.all() });
       setIsCreateOpen(false);
     }
   });
@@ -75,7 +76,7 @@ export default function ClientsPage() {
   const updateMutation = useMutation({
     mutationFn: ({ id, data }: { id: number; data: ClientUpdate }) => clientsService.update(id, data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['clients'] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.clients.all() });
       setEditingClient(null);
     }
   });
@@ -83,7 +84,7 @@ export default function ClientsPage() {
   const deleteMutation = useMutation({
     mutationFn: (id: number) => clientsService.delete(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['clients'] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.clients.all() });
       setDeletingClient(null);
     }
   });

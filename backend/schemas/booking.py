@@ -208,6 +208,8 @@ class BookingResponse(BookingBase):
     equipment_name: str
     client_name: str
     project_name: Optional[str] = None
+    shipment_name: Optional[str] = None
+    contact_client_name: Optional[str] = None
 
     model_config = ConfigDict(
         from_attributes=True,
@@ -244,6 +246,9 @@ class BookingWithDetails(BookingBase):
     equipment: Optional[EquipmentResponse] = None
     project: Optional[ProjectBase] = None
     client_name: Optional[str] = None
+    project_name: Optional[str] = None
+    shipment_name: Optional[str] = None
+    contact_client_name: Optional[str] = None
 
     model_config = ConfigDict(
         from_attributes=True,

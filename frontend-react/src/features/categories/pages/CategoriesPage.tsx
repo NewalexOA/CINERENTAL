@@ -3,6 +3,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { RefreshCw } from "lucide-react";
 import { categoriesService } from "../../../services/categories";
+import { queryKeys } from "@/lib/queryKeys";
 import { CategoryCreate } from "../../../types/category";
 import { Button } from "../../../components/ui/button";
 import {
@@ -29,7 +30,7 @@ export default function CategoriesPage() {
     error,
     refetch,
   } = useQuery({
-    queryKey: ["categories"],
+    queryKey: queryKeys.categories.all(),
     queryFn: categoriesService.getAllWithCount,
     placeholderData: keepPreviousData,
     staleTime: 30_000, // 30 seconds - categories change infrequently
@@ -45,7 +46,7 @@ export default function CategoriesPage() {
     mutationFn: (data: CategoryCreate) => categoriesService.create(data),
     onSuccess: (newCategory) => {
       setMutationError(null);
-      queryClient.invalidateQueries({ queryKey: ["categories"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.categories.all() });
       setSelectedCategoryId(newCategory.id);
       setIsCreating(false);
       setNewCategoryParentId(null);
@@ -62,7 +63,7 @@ export default function CategoriesPage() {
       categoriesService.update(id, data),
     onSuccess: () => {
       setMutationError(null);
-      queryClient.invalidateQueries({ queryKey: ["categories"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.categories.all() });
       toast.success("Категория обновлена");
     },
     onError: (error: Error) => {
@@ -75,7 +76,7 @@ export default function CategoriesPage() {
     mutationFn: (id: number) => categoriesService.delete(id),
     onSuccess: () => {
       setMutationError(null);
-      queryClient.invalidateQueries({ queryKey: ["categories"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.categories.all() });
       setSelectedCategoryId(null);
       toast.success("Категория удалена");
     },

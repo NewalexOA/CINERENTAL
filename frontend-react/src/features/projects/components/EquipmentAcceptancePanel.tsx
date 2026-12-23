@@ -59,6 +59,7 @@ import {
   TableRow,
 } from '../../../components/ui/table';
 import { useBarcodeScanner } from '../../../hooks/useBarcodeScanner';
+import { queryKeys } from '@/lib/queryKeys';
 import {
   API_DATE_FORMAT,
   DATE_FORMAT,
@@ -1693,7 +1694,7 @@ export function EquipmentAcceptancePanel({
   // loads it lazily — the same full composition the scanner page shows.
   const previewEquipmentId = previewBooking?.equipment_id;
   const { data: previewEquipment } = useQuery({
-    queryKey: ['equipment', previewEquipmentId],
+    queryKey: queryKeys.equipment.detail(previewEquipmentId),
     queryFn: () => equipmentService.getById(previewEquipmentId as number),
     enabled: previewEquipmentId !== undefined,
     staleTime: 60_000,
@@ -2005,24 +2006,28 @@ export function EquipmentAcceptancePanel({
     async (equipmentIds: Iterable<number> = []) => {
       const invalidations = [
         queryClient.invalidateQueries({
-          queryKey: ['shipment', project.id, shipment.id],
+          queryKey: queryKeys.shipment.detail(project.id, shipment.id),
         }),
         queryClient.invalidateQueries({
-          queryKey: ['shipment-bookings', project.id, shipment.id],
+          queryKey: queryKeys.shipment.bookings(project.id, shipment.id),
         }),
-        queryClient.invalidateQueries({ queryKey: ['shipments', project.id] }),
-        queryClient.invalidateQueries({ queryKey: ['project', project.id] }),
-        queryClient.invalidateQueries({ queryKey: ['projects'] }),
-        queryClient.invalidateQueries({ queryKey: ['bookings'] }),
-        queryClient.invalidateQueries({ queryKey: ['client-projects'] }),
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.shipments.list(project.id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.project.detail(project.id),
+        }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.projects.all() }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.bookings.all() }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.clients.projects() }),
       ];
       for (const equipmentId of new Set(equipmentIds)) {
         invalidations.push(
           queryClient.invalidateQueries({
-            queryKey: ['equipment-bookings', equipmentId],
+            queryKey: queryKeys.equipment.history(equipmentId),
           }),
           queryClient.invalidateQueries({
-            queryKey: ['equipment', equipmentId],
+            queryKey: queryKeys.equipment.detail(equipmentId),
           }),
         );
       }
@@ -2064,7 +2069,10 @@ export function EquipmentAcceptancePanel({
       for (const booking of bookings) {
         equipmentIds.add(booking.equipment_id);
       }
-      queryClient.setQueryData(['shipment', project.id, shipment.id], updated);
+      queryClient.setQueryData(
+        queryKeys.shipment.detail(project.id, shipment.id),
+        updated,
+      );
       await refreshCaches(equipmentIds);
       toast.success('Приёмка применена');
       resetSession();
