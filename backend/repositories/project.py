@@ -39,19 +39,21 @@ class ProjectRepository(BaseRepository[Project]):
         """
         super().__init__(session=session, model=self.model)
 
-    async def create(self, project: Project) -> Project:
+    async def create(self, instance: Project, commit: bool = True) -> Project:
         """Create new project.
 
         Args:
-            project: Project to create
+            instance: Project to create
+            commit: Accepted for BaseRepository signature compatibility and
+                ignored; the caller owns the transaction.
 
         Returns:
             Created project
         """
-        self.session.add(project)
+        self.session.add(instance)
         await self.session.flush()
-        await self.session.refresh(project)
-        return project
+        await self.session.refresh(instance)
+        return instance
 
     async def get_by_id(self, project_id: Union[int, UUID]) -> Optional[Project]:
         """Get project by ID.
@@ -255,16 +257,18 @@ class ProjectRepository(BaseRepository[Project]):
 
         return query_obj
 
-    async def delete(self, project_id: Union[int, UUID]) -> bool:
+    async def delete(self, id: Union[int, UUID], commit: bool = True) -> bool:
         """Soft delete project.
 
         Args:
-            project_id: Project ID
+            id: Project ID
+            commit: Accepted for BaseRepository signature compatibility and
+                ignored; the caller owns the transaction.
 
         Returns:
             True if project was deleted, False otherwise
         """
-        project = await self.get_by_id(project_id)
+        project = await self.get_by_id(id)
         if project is None:
             return False
 

@@ -1,6 +1,6 @@
 """Health check endpoints module."""
 
-from typing import Any, cast
+from typing import Any
 
 from alembic.config import Config
 from alembic.script import ScriptDirectory
@@ -36,7 +36,8 @@ def _get_expected_revision() -> str | None:
     """Compute the expected schema revision from Alembic configuration."""
     try:
         config = Config('alembic.ini')
-        return cast(str | None, ScriptDirectory.from_config(config).get_current_head())
+        revision: str | None = ScriptDirectory.from_config(config).get_current_head()
+        return revision
     except Exception:
         return None
 
