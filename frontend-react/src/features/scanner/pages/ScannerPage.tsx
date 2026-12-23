@@ -112,8 +112,8 @@ export default function ScannerPage() {
   const { syncNow, isSyncing, syncStatus } = useSessionSync({
     session: activeSession,
     enableAutoSync: true,
-    onSyncSuccess: (serverSession) => {
-      markSynced(serverSession.id);
+    onSyncSuccess: (serverSession, localId, sentPayload) => {
+      markSynced(localId, serverSession.id, sentPayload);
       queryClient.invalidateQueries({ queryKey: ['scan-sessions'] });
     },
   });
