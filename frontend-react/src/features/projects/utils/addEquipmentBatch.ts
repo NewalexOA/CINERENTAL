@@ -1,12 +1,23 @@
 import { isSameMinute, parseISO } from 'date-fns';
 import {
-  Booking,
   BookingCreate,
   BookingStatus,
   BookingUpdate
 } from '../../../services/bookings';
 import { CartEntry, isSerialized, resolveEntryDates } from './equipmentCart';
 import { formatReturnDate } from './positionStatus';
+
+/** Existing position fields required for merge decisions inside one shipment. */
+export interface ExistingShipmentBooking {
+  id: number;
+  equipment_id: number;
+  shipment_id?: number | null;
+  actual_return_date?: string | null;
+  booking_status: string;
+  start_date: string;
+  end_date: string;
+  quantity: number;
+}
 
 /**
  * Bulk transfer of the staging cart into a project, porting the legacy
@@ -42,7 +53,7 @@ export interface BatchInput {
   clientId: number;
   projectStart: string;
   projectEnd: string;
-  existingBookings: Booking[];
+  existingBookings: ExistingShipmentBooking[];
   deps: BatchDeps;
 }
 
@@ -59,7 +70,7 @@ export interface BatchResult {
   errors: BatchError[];
 }
 
-function samePeriod(booking: Booking, start: string, end: string): boolean {
+function samePeriod(booking: ExistingShipmentBooking, start: string, end: string): boolean {
   try {
     return (
       isSameMinute(parseISO(booking.start_date), parseISO(start)) &&
@@ -113,7 +124,7 @@ export async function addEquipmentBatchToProject({
   let successCount = 0;
   const errors: BatchError[] = [];
   const shipmentBookings = existingBookings.filter(
-    (booking) => booking.shipment_id == null || booking.shipment_id === shipmentId
+    (booking) => booking.shipment_id === shipmentId
   );
 
   for (const entry of entries) {

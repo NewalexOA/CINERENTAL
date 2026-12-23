@@ -1,12 +1,11 @@
-import { useCallback, useMemo } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
 
 import { Button } from '../../../components/ui/button';
-import { projectsService } from '../../../services/projects';
 import { AddEquipmentPanel } from '../components/AddEquipmentPanel';
 import { ProjectStatusBadge } from '../components/ProjectStatusBadge';
+import { useSelectedShipment } from '../hooks/useSelectedShipment';
 import { formatPeriod, positionsWord } from '../utils/addEquipmentSummary';
 
 /**
@@ -17,24 +16,18 @@ import { formatPeriod, positionsWord } from '../utils/addEquipmentSummary';
  * non-deleted shipments and shows "not found" when it is absent.
  */
 export default function ProjectAddEquipmentPage() {
-  const { id, shipmentId } = useParams<{ id: string; shipmentId?: string }>();
   const navigate = useNavigate();
-  const projectId = Number(id);
-  const requestedShipmentId = shipmentId !== undefined ? Number(shipmentId) : null;
-
-  const { data: project, isLoading, error } = useQuery({
-    queryKey: ['project', projectId],
-    queryFn: () => projectsService.getById(projectId),
-    enabled: Number.isFinite(projectId) && projectId > 0,
-  });
-
-  const shipment = useMemo(() => {
-    if (!project) return undefined;
-    if (requestedShipmentId !== null) {
-      return project.shipments?.find((item) => item.id === requestedShipmentId);
-    }
-    return project.shipments?.find((item) => item.number === 1);
-  }, [project, requestedShipmentId]);
+  const {
+    projectId,
+    project,
+    shipment,
+    shipmentDetail,
+    shipmentStatus,
+    isProjectLoading,
+    projectError,
+    isShipmentLoading,
+    shipmentError,
+  } = useSelectedShipment();
 
   const goBack = useCallback(() => {
     if (shipment) {
@@ -44,10 +37,10 @@ export default function ProjectAddEquipmentPage() {
     navigate(`/projects/${projectId}`);
   }, [navigate, projectId, shipment]);
 
-  if (isLoading) {
+  if (isProjectLoading) {
     return <div className="p-8 text-center text-muted-foreground">Загрузка проекта...</div>;
   }
-  if (error || !project) {
+  if (projectError || !project) {
     return <div className="p-8 text-center text-destructive">Ошибка загрузки проекта</div>;
   }
   if (!shipment) {
@@ -75,8 +68,11 @@ export default function ProjectAddEquipmentPage() {
     );
   }
 
+  const effectiveStatus = shipmentStatus ?? shipment.status;
   const clientName = project.client_name ?? project.client?.name;
-  const projectPositions = project.bookings?.length ?? 0;
+  const positionsLabel = shipmentDetail
+    ? `${shipmentDetail.bookings.length} ${positionsWord(shipmentDetail.bookings.length)}`
+    : '—';
 
   return (
     <div className="flex h-full flex-col gap-4">
@@ -99,7 +95,7 @@ export default function ProjectAddEquipmentPage() {
           >
             <span className="text-muted-foreground">Проект:</span>
             <span className="font-semibold text-foreground">{project.name}</span>
-            <ProjectStatusBadge status={project.status} className="text-xs" />
+            <ProjectStatusBadge status={effectiveStatus} className="text-xs" />
             {clientName && (
               <>
                 <span aria-hidden="true" className="text-border">
@@ -122,16 +118,27 @@ export default function ProjectAddEquipmentPage() {
             <span aria-hidden="true" className="text-border">
               ·
             </span>
-            <span className="text-muted-foreground">В проекте:</span>
-            <span>
-              {projectPositions} {positionsWord(projectPositions)}
-            </span>
+            <span className="text-muted-foreground">В отгрузке:</span>
+            <span>{positionsLabel}</span>
           </div>
         </div>
       </div>
 
       <div className="min-h-0 flex-1">
-        <AddEquipmentPanel project={project} shipment={shipment} onDone={goBack} />
+        {shipmentError ? (
+          <div className="p-8 text-center text-destructive" data-testid="add-equipment-shipment-error">
+            Ошибка загрузки отгрузки
+          </div>
+        ) : isShipmentLoading || !shipmentDetail ? (
+          <div
+            className="p-8 text-center text-muted-foreground"
+            data-testid="add-equipment-shipment-loading"
+          >
+            Загрузка отгрузки...
+          </div>
+        ) : (
+          <AddEquipmentPanel project={project} shipment={shipmentDetail} onDone={goBack} />
+        )}
       </div>
     </div>
   );

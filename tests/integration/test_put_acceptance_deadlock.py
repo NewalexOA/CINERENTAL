@@ -1,10 +1,9 @@
-"""Regression tests for the acceptance / mixed PUT lock-order deadlock.
+"""Regression tests for the shipment acceptance / mixed PUT lock order.
 
-Project acceptance locks equipment rows first and writes bookings second.
-The mixed ``PUT /api/v1/bookings/{id}`` used to write the booking first and
-lock equipment second, so running the two together deadlocked on the
-equipment and booking rows. These tests pin the PUT lock order: equipment
-row first, booking row second, matching acceptance.
+All write scenarios follow AD-7: project row first, then shipment, then the
+booking, and equipment rows last (ascending id). Project acceptance, the mixed
+``PUT /api/v1/bookings/{id}`` and booking status changes share this order, so
+running them in parallel must neither deadlock nor lose updates.
 """
 
 from __future__ import annotations
@@ -42,7 +41,7 @@ ACCEPTANCE_DATE = datetime(2026, 11, 20, 0, 0, tzinfo=timezone.utc)
 # PostgreSQL SQLSTATE raised by a failed ``FOR UPDATE NOWAIT`` lock attempt.
 LOCK_NOT_AVAILABLE = '55P03'
 
-EQUIPMENT_LOCK_WAITERS = text(
+LOCK_WAITERS = text(
     'SELECT count(*) FROM pg_locks '
     "WHERE NOT granted AND locktype = 'transactionid' "
     'AND transactionid = :locker_xid'
@@ -90,7 +89,7 @@ async def create_accepted_project(
         contact_client_id=client.id,
         start_date=project.start_date,
         end_date=project.end_date,
-        status=ShipmentStatus.DRAFT,
+        status=ShipmentStatus.ACTIVE,
     )
     db_session.add(shipment)
     await db_session.flush()
@@ -114,19 +113,17 @@ async def create_accepted_project(
     return project, equipment, booking
 
 
-async def wait_for_equipment_lock_waiter(
+async def wait_for_lock_waiter(
     session: AsyncSession, locker_xid: int, timeout: float = 10.0
 ) -> None:
     """Wait until a backend blocks on the locker transaction's row lock."""
     deadline = asyncio.get_running_loop().time() + timeout
     while True:
-        waiters = await session.scalar(
-            EQUIPMENT_LOCK_WAITERS, {'locker_xid': locker_xid}
-        )
+        waiters = await session.scalar(LOCK_WAITERS, {'locker_xid': locker_xid})
         if waiters:
             return
         if asyncio.get_running_loop().time() >= deadline:
-            raise AssertionError('no backend ever waited for the equipment row lock')
+            raise AssertionError('no backend ever waited for the locked row')
         await asyncio.sleep(0.02)
 
 
@@ -153,7 +150,7 @@ def put_payload(booking: Booking) -> dict[str, str]:
 
 
 def acceptance_payload(booking: Booking) -> dict[str, object]:
-    """Payload accepting the booking through project acceptance."""
+    """Payload accepting the booking through shipment acceptance."""
     return {
         'acceptance_date': ACCEPTANCE_DATE.isoformat(),
         'accepted_booking_ids': [booking.id],
@@ -162,26 +159,25 @@ def acceptance_payload(booking: Booking) -> dict[str, object]:
 
 
 @pytest.mark.asyncio
-async def test_put_locks_equipment_before_booking_row(
+async def test_put_locks_project_before_booking_row(
     async_client: AsyncClient,
     db_session: AsyncSession,
     test_client: Client,
     engine: AsyncEngine,
 ) -> None:
-    """PUT must not lock the booking row while the equipment row is busy.
+    """PUT locks rows in AD-7 order: project first, then booking and equipment.
 
-    While an independent session holds ``FOR UPDATE`` on the equipment row,
-    the PUT request has to wait for that lock before writing the booking.
-    A third session then probes the booking row with ``FOR UPDATE NOWAIT``:
-    if the PUT wrote the booking first, the probe is rejected; if the PUT
-    waits on the equipment row first, the probe succeeds.
+    While an independent session holds ``FOR UPDATE`` on the project row, the
+    PUT request must wait before locking the booking or equipment rows. A
+    third session then probes both rows with ``FOR UPDATE NOWAIT``: both probes
+    succeed while the PUT is blocked.
     """
-    _, equipment, booking = await create_accepted_project(db_session, test_client)
+    project, equipment, booking = await create_accepted_project(db_session, test_client)
 
     sessions = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
     locker = sessions()
     await locker.execute(
-        select(Equipment.id).where(Equipment.id == equipment.id).with_for_update()
+        select(Project.id).where(Project.id == project.id).with_for_update()
     )
     locker_xid = await locker.scalar(text('SELECT txid_current()'))
 
@@ -193,9 +189,8 @@ async def test_put_locks_equipment_before_booking_row(
         )
     )
 
-    booking_locked_by_put = False
     try:
-        await wait_for_equipment_lock_waiter(db_session, locker_xid)
+        await wait_for_lock_waiter(db_session, locker_xid)
 
         probe = sessions()
         try:
@@ -204,10 +199,17 @@ async def test_put_locks_equipment_before_booking_row(
                     text('SELECT id FROM bookings WHERE id = :id FOR UPDATE NOWAIT'),
                     {'id': booking.id},
                 )
+                await probe.execute(
+                    text('SELECT id FROM equipment WHERE id = :id FOR UPDATE NOWAIT'),
+                    {'id': equipment.id},
+                )
             except DBAPIError as exc:
                 if getattr(exc.orig, 'sqlstate', None) != LOCK_NOT_AVAILABLE:
                     raise
-                booking_locked_by_put = True
+                raise AssertionError(
+                    'PUT locked bookings/equipment before acquiring the project '
+                    'row lock (AD-7 order requires project first)'
+                )
         finally:
             await probe.rollback()
             await probe.close()
@@ -217,11 +219,63 @@ async def test_put_locks_equipment_before_booking_row(
 
     response = await asyncio.wait_for(put_task, timeout=15)
     assert response.status_code == 200, response.text
-    assert not booking_locked_by_put, (
-        'PUT locked the booking row before acquiring the equipment row: '
-        'that lock order deadlocks against project acceptance, which locks '
-        'equipment first and writes bookings second'
+
+
+@pytest.mark.asyncio
+async def test_change_status_locks_project_before_booking_row(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    engine: AsyncEngine,
+) -> None:
+    """Booking status changes take the AD-7 locks: project first, equipment last."""
+    project, equipment, booking = await create_accepted_project(db_session, test_client)
+
+    sessions = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
+    locker = sessions()
+    await locker.execute(
+        select(Project.id).where(Project.id == project.id).with_for_update()
     )
+    locker_xid = await locker.scalar(text('SELECT txid_current()'))
+
+    app.dependency_overrides[get_db] = requests_override(sessions)
+    status_task = asyncio.create_task(
+        async_client.patch(
+            f'/api/v1/bookings/{booking.id}/status',
+            json={'booking_status': 'COMPLETED'},
+        )
+    )
+
+    try:
+        await wait_for_lock_waiter(db_session, locker_xid)
+
+        probe = sessions()
+        try:
+            try:
+                await probe.execute(
+                    text('SELECT id FROM bookings WHERE id = :id FOR UPDATE NOWAIT'),
+                    {'id': booking.id},
+                )
+                await probe.execute(
+                    text('SELECT id FROM equipment WHERE id = :id FOR UPDATE NOWAIT'),
+                    {'id': equipment.id},
+                )
+            except DBAPIError as exc:
+                if getattr(exc.orig, 'sqlstate', None) != LOCK_NOT_AVAILABLE:
+                    raise
+                raise AssertionError(
+                    'change_status locked bookings/equipment before acquiring the '
+                    'project row lock (AD-7 order requires project first)'
+                )
+        finally:
+            await probe.rollback()
+            await probe.close()
+    finally:
+        await locker.rollback()
+        await locker.close()
+
+    response = await asyncio.wait_for(status_task, timeout=15)
+    assert response.status_code == 200, response.text
 
 
 @pytest.mark.asyncio
@@ -231,23 +285,20 @@ async def test_parallel_put_does_not_lose_requested_value(
     test_client: Client,
     engine: AsyncEngine,
 ) -> None:
-    """A PUT waiting on the equipment lock must not lose its requested value.
+    """A PUT waiting on the project lock must not lose its requested value.
 
     The booking starts with ``quantity = 1``. A PUT asks for ``quantity = 1``
-    again and blocks on the equipment lock. While it waits, another session
-    commits ``quantity = 2``. If the PUT loaded the booking before taking the
-    lock, the stale ``1`` stays in the identity map, SQLAlchemy sees no
-    change and writes nothing, so the response and the database show the
-    other writer's ``2``. With the lock taken first, the PUT loads the booking
-    after the wait and its own write of ``1`` wins.
+    again and blocks on the project lock. While it waits, another session
+    commits ``quantity = 2``. The PUT must re-read the booking after taking
+    the AD-7 locks and write its own value of ``1``.
     """
-    _, equipment, booking = await create_accepted_project(db_session, test_client)
+    project, _, booking = await create_accepted_project(db_session, test_client)
     assert booking.quantity == 1
 
     sessions = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
     locker = sessions()
     await locker.execute(
-        select(Equipment.id).where(Equipment.id == equipment.id).with_for_update()
+        select(Project.id).where(Project.id == project.id).with_for_update()
     )
     locker_xid = await locker.scalar(text('SELECT txid_current()'))
 
@@ -260,10 +311,10 @@ async def test_parallel_put_does_not_lose_requested_value(
     )
 
     try:
-        await wait_for_equipment_lock_waiter(db_session, locker_xid)
+        await wait_for_lock_waiter(db_session, locker_xid)
 
         # The parallel writer wins the row while the PUT waits for the
-        # equipment lock; its value must not survive the PUT.
+        # project lock; the PUT must still observe and overwrite it.
         writer = sessions()
         try:
             await writer.execute(
@@ -313,12 +364,13 @@ async def test_parallel_acceptance_and_mixed_put_both_succeed(
             acceptance, update = await asyncio.wait_for(
                 asyncio.gather(
                     async_client.post(
-                        f'/api/v1/projects/{project.id}/acceptance',
+                        f'/api/v1/projects/{project.id}/shipments/'
+                        f'{booking.shipment_id}/acceptance',
                         json=acceptance_payload(booking),
                     ),
                     async_client.put(
                         f'/api/v1/bookings/{booking.id}',
-                        json=put_payload(booking),
+                        json={'quantity': 2},
                     ),
                 ),
                 timeout=30,

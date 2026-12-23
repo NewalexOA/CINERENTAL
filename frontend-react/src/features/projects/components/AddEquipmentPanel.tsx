@@ -35,7 +35,8 @@ import { cn } from '../../../lib/utils';
 import { Link } from 'react-router-dom';
 
 import { Equipment } from '../../../types/equipment';
-import { Project, ShipmentSummary } from '../../../types/project';
+import { Project } from '../../../types/project';
+import type { ShipmentWithBookings } from '../../../types/shipment';
 import { equipmentService } from '../../../services/equipment';
 import { bookingsService } from '../../../services/bookings';
 import { EquipmentPicker } from '../../equipment/components/EquipmentPicker';
@@ -64,8 +65,8 @@ import {
 
 interface AddEquipmentPanelProps {
   project: Project;
-  /** The shipment (number = 1) that receives the equipment. */
-  shipment: ShipmentSummary;
+  /** The selected shipment with its positions that receives the equipment. */
+  shipment: ShipmentWithBookings;
   /** Called after the whole cart has been added and the page should close. */
   onDone: () => void;
 }
@@ -517,6 +518,7 @@ export function AddEquipmentPanel({ project, shipment, onDone }: AddEquipmentPan
   }, [highlightedId, dockOpen, entries]);
 
   const projectPeriod = formatPeriod(shipment.start_date, shipment.end_date);
+  const shipmentBookings = shipment.bookings;
   const inCartIds = new Set(entries.map((entry) => entry.equipment_id));
 
   const clearFailure = (equipmentId: number) => {
@@ -592,11 +594,34 @@ export function AddEquipmentPanel({ project, shipment, onDone }: AddEquipmentPan
     }
   });
 
+  const refreshCaches = async (equipmentIds: Iterable<number>) => {
+    const invalidations = [
+      queryClient.invalidateQueries({ queryKey: ['shipment-bookings', project.id, shipment.id] }),
+      queryClient.invalidateQueries({ queryKey: ['shipment', project.id, shipment.id] }),
+      queryClient.invalidateQueries({ queryKey: ['shipments', project.id] }),
+      queryClient.invalidateQueries({ queryKey: ['project', project.id] }),
+      queryClient.invalidateQueries({ queryKey: ['projects'] }),
+      queryClient.invalidateQueries({ queryKey: ['bookings'] }),
+      queryClient.invalidateQueries({ queryKey: ['client-projects'] }),
+    ];
+    for (const equipmentId of new Set(equipmentIds)) {
+      invalidations.push(
+        queryClient.invalidateQueries({ queryKey: ['equipment-bookings', equipmentId] }),
+        queryClient.invalidateQueries({ queryKey: ['equipment', equipmentId] }),
+      );
+    }
+    await Promise.all(invalidations);
+  };
+
   const handleSubmit = async () => {
     if (!entries.length || isLookingUp || submitLock.current) return;
     submitLock.current = true;
 
     const submitted = entries;
+    const equipmentIds = new Set<number>([
+      ...submitted.map((entry) => entry.equipment_id),
+      ...shipmentBookings.map((booking) => booking.equipment_id),
+    ]);
     setIsSubmitting(true);
     try {
       const result = await addEquipmentBatchToProject({
@@ -606,7 +631,7 @@ export function AddEquipmentPanel({ project, shipment, onDone }: AddEquipmentPan
         clientId: project.client_id,
         projectStart: shipment.start_date,
         projectEnd: shipment.end_date,
-        existingBookings: project.bookings ?? [],
+        existingBookings: shipmentBookings,
         deps: {
           checkAvailability: (id, start, end) =>
             equipmentService.checkAvailability(id, start, end),
@@ -616,14 +641,7 @@ export function AddEquipmentPanel({ project, shipment, onDone }: AddEquipmentPan
       });
 
       // One refresh after the whole batch, as the legacy flow did.
-      await queryClient.invalidateQueries({ queryKey: ['project', project.id] });
-      await queryClient.invalidateQueries({ queryKey: ['shipments', project.id] });
-      await queryClient.invalidateQueries({
-        queryKey: ['shipment', project.id, shipment.id],
-      });
-      await queryClient.invalidateQueries({
-        queryKey: ['shipment-bookings', project.id, shipment.id],
-      });
+      await refreshCaches(equipmentIds);
 
       if (result.errorCount === 0) {
         toast.success(`Добавлено позиций: ${result.successCount}`);
@@ -654,6 +672,7 @@ export function AddEquipmentPanel({ project, shipment, onDone }: AddEquipmentPan
       // Per-position failures are collected inside the batch, so reaching here
       // means the batch itself broke — surface it instead of leaving the page
       // silently stuck.
+      await refreshCaches(equipmentIds);
       toast.error('Ошибка при добавлении оборудования в проект');
       console.error(error);
     } finally {

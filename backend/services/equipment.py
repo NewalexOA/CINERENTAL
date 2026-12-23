@@ -23,6 +23,7 @@ from backend.exceptions import (
 from backend.models.booking import Booking, BookingStatus
 from backend.models.equipment import Equipment, EquipmentStatus
 from backend.repositories import BookingRepository, EquipmentRepository
+from backend.repositories.locking import lock_equipment_rows
 from backend.schemas import EquipmentResponse
 from backend.services.barcode import BarcodeService
 
@@ -652,9 +653,7 @@ class EquipmentService:
         # Serialize status changes on this equipment row. Concurrent releases
         # must see each other's committed bookings, otherwise both keep the
         # equipment rented; the lock is held until the transaction commits.
-        await self.session.execute(
-            select(Equipment.id).where(Equipment.id == equipment_id).with_for_update()
-        )
+        await lock_equipment_rows(self.session, [equipment_id])
         # Re-read after the lock is acquired so the status is not stale.
         await self.session.refresh(equipment)
 

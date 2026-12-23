@@ -5,7 +5,9 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import ProjectAcceptancePage from '../ProjectAcceptancePage';
 import { BookingStatus, PaymentStatus } from '../../../../services/bookings';
 import { projectsService } from '../../../../services/projects';
+import { shipmentsService } from '../../../../services/shipments';
 import { Project, ProjectStatus, ShipmentStatus } from '../../../../types/project';
+import type { ShipmentBooking, ShipmentWithBookings } from '../../../../types/shipment';
 
 vi.mock('sonner', () => ({
   toast: {
@@ -104,8 +106,24 @@ function makeProject(overrides: Partial<Project> = {}): Project {
   };
 }
 
-function renderPage(project: Project, path = '/projects/10/acceptance') {
+function renderPage(
+  project: Project,
+  path = '/projects/10/acceptance',
+  detailStatusByShipment: Record<number, ShipmentStatus> = {},
+) {
   vi.spyOn(projectsService, 'getById').mockResolvedValue(project);
+  vi.spyOn(shipmentsService, 'getById').mockImplementation(async (_projectId, shipmentId) => {
+    const summary = (project.shipments ?? []).find((item) => item.id === shipmentId);
+    if (!summary) throw new Error('Shipment not found');
+    return {
+      ...summary,
+      status: detailStatusByShipment[shipmentId] ?? summary.status,
+      project_id: project.id,
+      bookings: (project.bookings ?? []).filter(
+        (booking) => booking.shipment_id === shipmentId,
+      ) as unknown as ShipmentBooking[],
+    } as ShipmentWithBookings;
+  });
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -169,6 +187,18 @@ describe('ProjectAcceptancePage — header', () => {
     expect(meta).toHaveTextContent('20.05.2026');
   });
 
+  it('shows the selected shipment detail status in the page header badge', async () => {
+    renderPage(
+      makeProject({ status: ProjectStatus.ACTIVE }),
+      '/projects/10/shipments/102/acceptance',
+      { 102: ShipmentStatus.COMPLETED },
+    );
+    await screen.findByTestId('acceptance-list');
+    const meta = screen.getByTestId('acceptance-page-meta');
+    expect(meta).toHaveTextContent('Завершен');
+    expect(meta).not.toHaveTextContent('Черновик');
+  });
+
   it('keeps the session counters in the panel summary, not the header', async () => {
     renderPage(makeProject());
     await screen.findByTestId('acceptance-summary');
@@ -188,6 +218,18 @@ describe('ProjectAcceptancePage — header', () => {
     expect(back).toHaveTextContent('Назад к отгрузке');
     fireEvent.click(back);
     expect(await screen.findByText('shipment page')).toBeInTheDocument();
+  });
+
+  it('derives acceptance availability from the selected shipment status, not the project', async () => {
+    const cancelledProject = makeProject({ status: ProjectStatus.CANCELLED });
+    const first = renderPage(cancelledProject);
+    expect(await screen.findByTestId('acceptance-list')).toBeInTheDocument();
+    first.unmount();
+
+    const activeProject = makeProject({ status: ProjectStatus.ACTIVE });
+    renderPage(activeProject, '/projects/10/shipments/102/acceptance');
+    expect(await screen.findByText('Приёмка недоступна для этой отгрузки')).toBeInTheDocument();
+    expect(screen.queryByTestId('acceptance-list')).not.toBeInTheDocument();
   });
 
   it('legacy route without shipment 1 shows «не найдено»', async () => {

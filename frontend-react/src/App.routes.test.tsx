@@ -49,6 +49,8 @@ describe('App shipment routes', () => {
     ['/projects/10/shipments/55', 'shipment page'],
     ['/projects/10/shipments/55/add-equipment', 'add equipment page'],
     ['/projects/10/shipments/55/acceptance', 'acceptance page'],
+    ['/projects/10/add-equipment', 'add equipment page'],
+    ['/projects/10/acceptance', 'acceptance page'],
   ])('routes %s to %s', (path, expected) => {
     renderAt(path);
     expect(screen.getByText(expected)).toBeInTheDocument();

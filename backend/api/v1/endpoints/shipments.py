@@ -32,6 +32,7 @@ from backend.models import Booking
 from backend.schemas import (
     ClientInfo,
     DateFilterType,
+    ProjectAcceptanceApply,
     ShipmentBookingResponse,
     ShipmentCreate,
     ShipmentResponse,
@@ -316,6 +317,40 @@ async def get_shipment_bookings_paginated(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f'Error retrieving paginated shipment bookings: {e}',
+        )
+
+
+@typed_post(
+    shipments_router,
+    '/{shipment_id}/acceptance',
+    response_model=ShipmentWithBookings,
+    summary='Apply shipment equipment acceptance',
+)
+async def apply_shipment_acceptance(
+    project_id: int,
+    shipment_id: int,
+    payload: ProjectAcceptanceApply,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> ShipmentWithBookings:
+    """Apply acceptance delta to positions of one shipment atomically."""
+    service = ShipmentService(db)
+    try:
+        detail = await service.apply_acceptance(
+            project_id=project_id,
+            shipment_id=shipment_id,
+            acceptance_date=payload.acceptance_date,
+            accepted_booking_ids=payload.accepted_booking_ids,
+            reverted_booking_ids=payload.reverted_booking_ids,
+            accepted_booking_dates=payload.accepted_booking_dates,
+        )
+        return ShipmentWithBookings.model_validate(detail)
+    except BusinessError as e:
+        raise _domain_error(e)
+    except Exception as e:
+        logger.error('Unexpected error applying shipment acceptance: {}', str(e))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f'Error applying shipment acceptance: {e}',
         )
 
 

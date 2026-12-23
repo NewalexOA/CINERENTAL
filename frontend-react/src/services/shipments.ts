@@ -7,7 +7,7 @@ import {
   ShipmentUpdate,
   ShipmentWithBookings,
 } from '../types/shipment';
-import { PaginatedResponse } from './projects';
+import { AcceptancePayload, PaginatedResponse } from './projects';
 
 export const shipmentsService = {
   list: async (projectId: number) => {
@@ -59,4 +59,16 @@ export const shipmentsService = {
 
   getPrintUrl: (projectId: number, shipmentId: number) =>
     `/api/v1/projects/${projectId}/shipments/${shipmentId}/print`,
+
+  applyAcceptance: async (
+    projectId: number,
+    shipmentId: number,
+    payload: AcceptancePayload,
+  ) => {
+    const response = await api.post<ShipmentWithBookings>(
+      `/projects/${projectId}/shipments/${shipmentId}/acceptance`,
+      payload,
+    );
+    return response.data;
+  },
 };

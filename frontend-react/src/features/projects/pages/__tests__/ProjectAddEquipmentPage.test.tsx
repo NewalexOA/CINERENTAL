@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,7 +6,9 @@ import ProjectAddEquipmentPage from '../ProjectAddEquipmentPage';
 import { categoriesService } from '../../../../services/categories';
 import { equipmentService } from '../../../../services/equipment';
 import { projectsService } from '../../../../services/projects';
+import { shipmentsService } from '../../../../services/shipments';
 import { Project, ProjectStatus, ShipmentStatus } from '../../../../types/project';
+import type { ShipmentBooking, ShipmentWithBookings } from '../../../../types/shipment';
 
 vi.mock('sonner', () => ({
   toast: {
@@ -76,8 +78,29 @@ function makeProject(overrides: Partial<Project> = {}): Project {
   };
 }
 
-function renderPage(project: Project, path = '/projects/10/add-equipment') {
+function renderPage(
+  project: Project,
+  path = '/projects/10/add-equipment',
+  options: { detailStatus?: ShipmentStatus; deferDetail?: boolean } = {},
+) {
   vi.spyOn(projectsService, 'getById').mockResolvedValue(project);
+  vi.spyOn(shipmentsService, 'getById').mockImplementation(async (_projectId, shipmentId) => {
+    if (options.deferDetail) await new Promise<never>(() => {});
+    const summary = (project.shipments ?? []).find((item) => item.id === shipmentId);
+    if (!summary) throw new Error('Shipment not found');
+    const bookings =
+      shipmentId === 101
+        ? (project.bookings ?? [])
+        : (project.bookings ?? []).filter(
+            (booking) => booking.shipment_id === shipmentId,
+          );
+    return {
+      ...summary,
+      status: options.detailStatus ?? summary.status,
+      project_id: project.id,
+      bookings: bookings as unknown as ShipmentBooking[],
+    } as ShipmentWithBookings;
+  });
   vi.spyOn(categoriesService, 'getAll').mockResolvedValue([]);
   vi.spyOn(equipmentService, 'getPaginated').mockResolvedValue({
     items: [],
@@ -130,15 +153,36 @@ describe('ProjectAddEquipmentPage', () => {
     const meta = screen.getByTestId('add-equipment-page-meta');
     expect(meta).toHaveTextContent('Проект:');
     expect(meta).toHaveTextContent('Шахты');
-    expect(meta).toHaveTextContent('Активен');
+    expect(meta).toHaveTextContent('Черновик');
     expect(meta).toHaveTextContent('Клиент:');
     expect(meta).toHaveTextContent('Черных Максим');
     expect(meta).toHaveTextContent('Отгрузка:');
     expect(meta).toHaveTextContent('Отгрузка №1');
     expect(meta).toHaveTextContent('Период отгрузки:');
     expect(meta).toHaveTextContent('12.02.2026 – 31.05.2026');
-    expect(meta).toHaveTextContent('В проекте:');
+    await waitFor(() => expect(meta).toHaveTextContent('В отгрузке:'));
     expect(meta).toHaveTextContent('3 позиции');
+  });
+
+  it('shows a placeholder instead of «0 позиций» while the shipment detail loads', async () => {
+    renderPage(makeProject(), '/projects/10/add-equipment', { deferDetail: true });
+    await screen.findByText('Добавить оборудование');
+    const meta = screen.getByTestId('add-equipment-page-meta');
+    expect(meta).toHaveTextContent('В отгрузке:');
+    expect(meta).toHaveTextContent('—');
+    expect(meta).not.toHaveTextContent('0 позиций');
+  });
+
+  it('shows the selected shipment detail status in the header badge', async () => {
+    renderPage(
+      makeProject({ status: ProjectStatus.ACTIVE }),
+      '/projects/10/add-equipment',
+      { detailStatus: ShipmentStatus.ACTIVE },
+    );
+    await screen.findByTestId('add-equipment-cart');
+    const meta = screen.getByTestId('add-equipment-page-meta');
+    expect(meta).toHaveTextContent('Активен');
+    expect(meta).not.toHaveTextContent('Черновик');
   });
 
   it('returns to the shipment from «Назад к отгрузке»', async () => {
@@ -163,7 +207,7 @@ describe('ProjectAddEquipmentPage', () => {
     const meta = screen.getByTestId('add-equipment-page-meta');
     expect(meta).toHaveTextContent('Шахты');
     expect(meta).toHaveTextContent('12.02.2026 – 31.05.2026');
-    expect(meta).toHaveTextContent(/В проекте:\s*3 позиции/);
+    expect(meta).toHaveTextContent(/В отгрузке:\s*3 позиции/);
     expect(meta).toHaveTextContent('Черных Максим');
     // The cart repeats nothing the header already says.
     expect(cart).not.toHaveTextContent('В проект «Шахты»');

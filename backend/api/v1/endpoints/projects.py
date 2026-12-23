@@ -32,7 +32,6 @@ from backend.exceptions import (
 from backend.models import ProjectPaymentStatus, ProjectStatus
 from backend.schemas import (
     DateFilterType,
-    ProjectAcceptanceApply,
     ProjectBookingResponse,
     ProjectCreateWithBookings,
     ProjectPaymentStatusUpdate,
@@ -457,44 +456,6 @@ async def delete_project(
         return await service.delete_project(project_id)
     except NotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
-
-
-@typed_post(
-    projects_router,
-    '/{project_id}/acceptance',
-    response_model=ProjectWithBookings,
-    summary='Apply project equipment acceptance',
-)
-async def apply_project_acceptance(
-    project_id: int,
-    payload: ProjectAcceptanceApply,
-    db: Annotated[AsyncSession, Depends(get_db)],
-) -> ProjectWithBookings:
-    """Apply acceptance delta to project bookings in one transaction.
-
-    Args:
-        project_id: Project ID
-        payload: Acceptance date and booking ID groups to accept/revert
-        db: Database session
-
-    Returns:
-        Project with bookings and shipments
-    """
-    service = ProjectService(db)
-    try:
-        await service.apply_acceptance(
-            project_id=project_id,
-            acceptance_date=payload.acceptance_date,
-            accepted_booking_ids=payload.accepted_booking_ids,
-            reverted_booking_ids=payload.reverted_booking_ids,
-            accepted_booking_dates=payload.accepted_booking_dates,
-        )
-        project_dict = await service.get_project_as_dict(project_id)
-        return ProjectWithBookings.model_validate(project_dict)
-    except NotFoundError as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
-    except ValidationError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @typed_get(

@@ -1,13 +1,14 @@
-"""Acceptance operations for project service.
+"""Acceptance operations for shipment positions.
 
-This module applies equipment acceptance marks to project bookings in a
-single transaction, bypassing the service layer because
+This module applies equipment acceptance marks to bookings of one shipment in
+one transaction, bypassing the service layer because
 ``BookingService.change_status``, ``EquipmentService.change_status`` and
-``BaseRepository.update`` commit on their own.
+``BaseRepository.update`` commit on their own. The operation flushes only; the
+caller assembles the response and owns the single commit.
 """
 
 from datetime import datetime
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from loguru import logger
 from sqlalchemy import select
@@ -15,22 +16,26 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.constants.log_messages import ProjectLogMessages
 from backend.core.timezone_utils import ensure_timezone_aware
-from backend.exceptions import NotFoundError, ValidationError
+from backend.exceptions import AvailabilityError, NotFoundError, ValidationError
 from backend.exceptions.messages import ProjectErrorMessages, ResourceErrorMessages
 from backend.models import (
     Booking,
     BookingStatus,
-    Equipment,
     EquipmentStatus,
-    Project,
-    ProjectStatus,
+    Shipment,
+    ShipmentStatus,
 )
-from backend.repositories import EquipmentRepository, ProjectRepository
-from backend.services.project.operations.crud_operations import CrudOperations
+from backend.repositories import EquipmentRepository
+from backend.repositories.locking import (
+    lock_booking_rows,
+    lock_equipment_rows,
+    lock_project_row,
+    lock_shipment_row,
+)
 
 
 class AcceptanceOperations:
-    """Class for applying project equipment acceptance atomically."""
+    """Class for applying shipment equipment acceptance atomically."""
 
     def __init__(self, db_session: AsyncSession) -> None:
         """Initialize acceptance operations.
@@ -39,78 +44,110 @@ class AcceptanceOperations:
             db_session: Database session
         """
         self.db_session = db_session
-        self.repository = ProjectRepository(db_session)
         self.equipment_repository = EquipmentRepository(db_session)
-        self.crud_operations = CrudOperations(db_session)
 
     async def apply_acceptance(
         self,
         project_id: int,
+        shipment_id: int,
         acceptance_date: datetime,
         accepted_booking_ids: List[int],
         reverted_booking_ids: List[int],
-        accepted_booking_dates: dict[int, datetime] | None = None,
-    ) -> Project:
-        """Apply acceptance delta to project bookings in one transaction.
+        accepted_booking_dates: Optional[dict[int, datetime]] = None,
+    ) -> Shipment:
+        """Apply an acceptance delta to positions of one shipment atomically.
 
         Accepted bookings become ``COMPLETED`` with ``actual_return_date``
         set to ``acceptance_date`` and their equipment becomes ``AVAILABLE``.
         Reverted bookings become ``ACTIVE`` with ``actual_return_date``
-        cleared and their equipment becomes ``RENTED``. Bookings already in
-        the target state are left untouched.
+        cleared, ``deleted_at`` reset and their equipment becomes ``RENTED``.
+        Bookings already in the target state are left untouched.
 
         Args:
             project_id: Project ID
+            shipment_id: Shipment ID belonging to the project
             acceptance_date: Date recorded as actual return date
             accepted_booking_ids: Bookings to mark as accepted
             reverted_booking_ids: Bookings whose acceptance to revert
+            accepted_booking_dates: Per-booking acceptance dates
 
         Returns:
-            Project with bookings loaded
+            The locked shipment with the changes flushed; the caller commits
 
         Raises:
-            NotFoundError: If project (or its equipment) not found
-            ValidationError: If project status is not acceptable, a booking
-                does not belong to the project, a cancelled booking is listed,
-                a booking cannot be accepted in its current status, or a
-                reverted booking's equipment is unavailable for its period
+            NotFoundError: If project, shipment or equipment is not found
+            ValidationError: If the shipment status, booking membership or
+                booking status is not acceptable
+            AvailabilityError: If a reverted booking's equipment is
+                unavailable for its period
         """
         log = logger.bind(
             project_id=project_id,
+            shipment_id=shipment_id,
             accepted_count=len(accepted_booking_ids),
             reverted_count=len(reverted_booking_ids),
         )
 
         try:
             acceptance_date = ensure_timezone_aware(acceptance_date)
-            project = await self.repository.get_by_id(project_id)
-            if project is None:
+
+            # AD-7 lock order: project -> shipment -> bookings -> equipment.
+            project = await lock_project_row(self.db_session, project_id)
+            if project is None or project.deleted_at is not None:
                 log.warning(ProjectLogMessages.PROJECT_NOT_FOUND, project_id)
                 raise NotFoundError(
                     ProjectErrorMessages.PROJECT_NOT_FOUND.format(project_id),
                     details={'project_id': project_id},
                 )
 
-            if project.status not in (
-                ProjectStatus.ACTIVE,
-                ProjectStatus.COMPLETED,
+            shipment = await lock_shipment_row(self.db_session, shipment_id)
+            if (
+                shipment is None
+                or shipment.deleted_at is not None
+                or shipment.project_id != project_id
+            ):
+                raise NotFoundError(
+                    ProjectErrorMessages.SHIPMENT_NOT_FOUND.format(shipment_id),
+                    details={
+                        'project_id': project_id,
+                        'shipment_id': shipment_id,
+                    },
+                )
+
+            if shipment.status not in (
+                ShipmentStatus.ACTIVE,
+                ShipmentStatus.COMPLETED,
             ):
                 raise ValidationError(
-                    ProjectErrorMessages.INVALID_PROJECT_STATUS_FOR_ACCEPTANCE.format(
-                        project_id, project.status.value
+                    ProjectErrorMessages.INVALID_SHIPMENT_STATUS_FOR_ACCEPTANCE.format(
+                        shipment.id, shipment.status.value
                     ),
                     details={
                         'project_id': project_id,
-                        'status': project.status.value,
+                        'shipment_id': shipment_id,
+                        'shipment_status': shipment.status.value,
                     },
                 )
 
             requested_ids = list(
                 dict.fromkeys(accepted_booking_ids + reverted_booking_ids)
             )
-            bookings = await self._load_project_bookings(project_id, requested_ids)
+            bookings = await self._load_shipment_bookings(
+                project_id, shipment_id, requested_ids
+            )
+
+            # Equipment locks are taken last, in ascending id order.
+            await lock_equipment_rows(
+                self.db_session,
+                [booking.equipment_id for booking in bookings.values()],
+            )
 
             # Reject the whole request before mutating anything.
+            acceptable_statuses = (
+                BookingStatus.ACTIVE,
+                BookingStatus.OVERDUE,
+                BookingStatus.COMPLETED,
+            )
             for booking_id in requested_ids:
                 booking = bookings[booking_id]
                 if booking.booking_status == BookingStatus.CANCELLED:
@@ -120,14 +157,6 @@ class AcceptanceOperations:
                         ),
                         details={'booking_id': booking_id},
                     )
-
-            acceptable_statuses = (
-                BookingStatus.ACTIVE,
-                BookingStatus.OVERDUE,
-                BookingStatus.COMPLETED,
-            )
-            for booking_id in accepted_booking_ids:
-                booking = bookings[booking_id]
                 if booking.booking_status not in acceptable_statuses:
                     raise ValidationError(
                         ProjectErrorMessages.BOOKING_STATUS_NOT_ACCEPTABLE.format(
@@ -169,13 +198,17 @@ class AcceptanceOperations:
                     include_overdue=True,
                 )
                 if not is_available:
-                    raise ValidationError(
+                    raise AvailabilityError(
                         ProjectErrorMessages.BOOKING_NOT_AVAILABLE_FOR_REVERT.format(
                             booking_id
                         ),
+                        resource_id=str(booking.equipment_id),
+                        resource_type='equipment',
                         details={
                             'booking_id': booking_id,
                             'equipment_id': booking.equipment_id,
+                            'project_id': project_id,
+                            'shipment_id': shipment_id,
                         },
                     )
 
@@ -188,56 +221,42 @@ class AcceptanceOperations:
                 await self.db_session.flush()
 
             await self.db_session.flush()
-            project = await self.crud_operations.get_project(
-                project_id, with_bookings=True, include_deleted_client=True
+
+            log.info(
+                'Shipment acceptance applied (project ID: {}, shipment ID: {})',
+                project_id,
+                shipment_id,
             )
-            await self.db_session.commit()
+            return shipment
 
-            log.info('Project acceptance applied (ID: {})', project_id)
-            return project
-
-        except (NotFoundError, ValidationError):
+        except (NotFoundError, ValidationError, AvailabilityError):
             # Re-raise domain exceptions
             await self.db_session.rollback()
             raise
         except Exception as e:
             # Handle unexpected errors
             await self.db_session.rollback()
-            log.error('Failed to apply project acceptance: {}', str(e))
+            log.error('Failed to apply shipment acceptance: {}', str(e))
             raise
 
-    async def _load_project_bookings(
-        self, project_id: int, booking_ids: List[int]
+    async def _load_shipment_bookings(
+        self, project_id: int, shipment_id: int, booking_ids: List[int]
     ) -> Dict[int, Booking]:
-        """Load requested bookings and verify they belong to the project.
+        """Lock requested bookings and verify they belong to the shipment.
 
         Args:
             project_id: Project ID
+            shipment_id: Shipment ID
             booking_ids: Booking IDs to load
 
         Returns:
             Mapping of booking ID to booking instance
 
         Raises:
-            ValidationError: If a booking is missing or belongs to another
-                project
+            ValidationError: If a booking is missing, belongs to another
+                project/shipment, or was explicitly removed from the shipment
         """
-        # Serialize batches sharing an instance, including across projects.
-        equipment_ids = select(Booking.equipment_id).where(
-            Booking.id.in_(booking_ids), Booking.project_id == project_id
-        )
-        await self.db_session.execute(
-            select(Equipment.id)
-            .where(Equipment.id.in_(equipment_ids))
-            .order_by(Equipment.id)
-            .with_for_update()
-        )
-        rows = await self.db_session.scalars(
-            select(Booking)
-            .where(Booking.id.in_(booking_ids))
-            .execution_options(populate_existing=True)
-        )
-        bookings = {booking.id: booking for booking in rows}
+        bookings = await lock_booking_rows(self.db_session, booking_ids)
         for booking_id in booking_ids:
             booking = bookings.get(booking_id)
             if booking is None:
@@ -245,15 +264,28 @@ class AcceptanceOperations:
                     ProjectErrorMessages.BOOKING_NOT_FOUND.format(booking_id),
                     details={'booking_id': booking_id},
                 )
-            if booking.project_id != project_id:
+            if booking.project_id != project_id or booking.shipment_id != shipment_id:
                 raise ValidationError(
-                    ProjectErrorMessages.BOOKING_NOT_IN_PROJECT.format(
-                        booking_id, project_id
+                    ProjectErrorMessages.BOOKING_NOT_IN_SHIPMENT.format(
+                        booking_id, shipment_id
                     ),
                     details={
                         'booking_id': booking_id,
                         'project_id': project_id,
+                        'shipment_id': shipment_id,
                         'actual_project_id': booking.project_id,
+                        'actual_shipment_id': booking.shipment_id,
+                    },
+                )
+            if getattr(booking, 'removed_from_shipment_at', None) is not None:
+                raise ValidationError(
+                    ProjectErrorMessages.REMOVED_BOOKING_NOT_ACCEPTABLE.format(
+                        booking_id
+                    ),
+                    details={
+                        'booking_id': booking_id,
+                        'project_id': project_id,
+                        'shipment_id': shipment_id,
                     },
                 )
         return bookings

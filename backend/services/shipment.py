@@ -36,6 +36,9 @@ from backend.services.booking import (
     BookingService,
 )
 from backend.services.project.formatters import FormattersOperations
+from backend.services.project.operations.acceptance_operations import (
+    AcceptanceOperations,
+)
 from backend.services.project.operations.booking_operations import BookingOperations
 from backend.services.project.operations.crud_operations import UNSET
 from backend.services.project.operations.query_operations import QueryOperations
@@ -61,6 +64,7 @@ class ShipmentService:
         self.booking_service = BookingService(db_session)
         self.formatters_operations = FormattersOperations(db_session)
         self.query_operations = QueryOperations(db_session)
+        self.acceptance_operations = AcceptanceOperations(db_session)
 
     async def _get_project_or_404(self, project_id: int) -> Project:
         """Return a non-deleted project or raise NotFoundError."""
@@ -194,6 +198,46 @@ class ShipmentService:
             category_id=category_id,
             date_filter=date_filter,
         )
+
+    async def apply_acceptance(
+        self,
+        project_id: int,
+        shipment_id: int,
+        acceptance_date: datetime,
+        accepted_booking_ids: List[int],
+        reverted_booking_ids: List[int],
+        accepted_booking_dates: Optional[dict[int, datetime]] = None,
+    ) -> Dict[str, Any]:
+        """Apply an acceptance delta to shipment positions and return detail.
+
+        Args:
+            project_id: Project ID
+            shipment_id: Shipment ID belonging to the project
+            acceptance_date: Date recorded as actual return date
+            accepted_booking_ids: Bookings to mark as accepted
+            reverted_booking_ids: Bookings whose acceptance to revert
+            accepted_booking_dates: Per-booking acceptance dates
+
+        Returns:
+            Shipment detail dictionary with the updated positions
+        """
+        try:
+            await self.acceptance_operations.apply_acceptance(
+                project_id=project_id,
+                shipment_id=shipment_id,
+                acceptance_date=acceptance_date,
+                accepted_booking_ids=accepted_booking_ids,
+                reverted_booking_ids=reverted_booking_ids,
+                accepted_booking_dates=accepted_booking_dates,
+            )
+            # Assemble the response while the transaction is still open so a
+            # serialization failure rolls the acceptance back as a whole.
+            detail = await self.get_shipment_detail(project_id, shipment_id)
+            await self.db_session.commit()
+            return detail
+        except Exception:
+            await self.db_session.rollback()
+            raise
 
     async def create_shipment(
         self,

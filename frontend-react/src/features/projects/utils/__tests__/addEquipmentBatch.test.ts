@@ -103,6 +103,37 @@ describe('addEquipmentBatchToProject', () => {
     expect(deps.createBooking).not.toHaveBeenCalled();
   });
 
+  it('does not merge into a booking of another shipment', async () => {
+    const deps = makeDeps();
+    const otherShipment = makeBooking({ id: 501, shipment_id: 2 });
+
+    const result = await run([makeEntry({ quantity: 3 })], [otherShipment], deps);
+
+    expect(result.successCount).toBe(1);
+    expect(deps.updateBooking).not.toHaveBeenCalled();
+    expect(deps.createBooking).toHaveBeenCalledWith(
+      expect.objectContaining({
+        project_id: 10,
+        shipment_id: 1,
+        equipment_id: 1,
+        quantity: 3,
+      })
+    );
+  });
+
+  it('does not merge into a booking without a matching shipment_id', async () => {
+    const deps = makeDeps();
+    const legacyBooking = makeBooking({ id: 502 });
+    delete (legacyBooking as Partial<Booking>).shipment_id;
+
+    await run([makeEntry({ quantity: 3 })], [legacyBooking], deps);
+
+    expect(deps.updateBooking).not.toHaveBeenCalled();
+    expect(deps.createBooking).toHaveBeenCalledWith(
+      expect.objectContaining({ shipment_id: 1, quantity: 3 })
+    );
+  });
+
   it.each([
     { booking_status: BookingStatus.COMPLETED },
     { actual_return_date: PROJECT_END },

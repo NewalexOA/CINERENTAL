@@ -8,10 +8,9 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, List, Optional
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.core.timezone_utils import ensure_timezone_aware
+from backend.core.timezone_utils import ensure_timezone_aware, same_minute_utc
 from backend.exceptions import (
     AvailabilityError,
     DateError,
@@ -21,18 +20,27 @@ from backend.exceptions import (
     StatusTransitionError,
     ValidationError,
 )
+from backend.exceptions.messages import ProjectErrorMessages
 from backend.models import (
     Booking,
     BookingStatus,
-    Equipment,
     EquipmentStatus,
     PaymentStatus,
+    Project,
+    Shipment,
+    ShipmentStatus,
 )
 from backend.repositories import (
     BookingRepository,
     EquipmentRepository,
     ProjectRepository,
     ShipmentRepository,
+)
+from backend.repositories.locking import (
+    lock_booking_rows,
+    lock_equipment_rows,
+    lock_project_row,
+    lock_shipment_row,
 )
 from backend.schemas import BookingWithDetails
 from backend.services.equipment import EquipmentService
@@ -61,40 +69,100 @@ class BookingService:
         self.shipment_repository = ShipmentRepository(db_session)
         self.equipment_service = EquipmentService(db_session)
 
+    @staticmethod
+    def ensure_shipment_writable(shipment: Shipment) -> None:
+        """Reject position writes for COMPLETED/CANCELLED shipments (AD-15)."""
+        if shipment.status not in (ShipmentStatus.DRAFT, ShipmentStatus.ACTIVE):
+            raise ValidationError(
+                ProjectErrorMessages.SHIPMENT_STATUS_FORBIDDEN.format(
+                    shipment.id, shipment.status.value
+                ),
+                details={
+                    'reason': 'shipment_status_forbidden',
+                    'shipment_id': shipment.id,
+                    'shipment_status': shipment.status.value,
+                },
+            )
+
+    def ensure_position_writable(self, booking: Booking, shipment: Shipment) -> None:
+        """Reject writes to closed shipments and removed/soft-deleted positions.
+
+        The shipment status rule is checked first so a position of a closed
+        shipment always reports ``shipment_status_forbidden`` rather than a
+        generic not-found caused by the completion cascade's ``deleted_at``.
+        """
+        self.ensure_shipment_writable(shipment)
+        if (
+            booking.removed_from_shipment_at is not None
+            or booking.deleted_at is not None
+        ):
+            raise NotFoundError(
+                f'Booking with ID {booking.id} not found',
+                details={'booking_id': booking.id},
+            )
+
     async def resolve_project_and_shipment(
-        self, project_id: int, shipment_id: int
-    ) -> tuple[Any, Any]:
+        self,
+        project_id: int,
+        shipment_id: int,
+        *,
+        lock: bool = False,
+        require_writable: bool = False,
+    ) -> tuple[Project, Shipment]:
         """Resolve and validate the project/shipment context for a booking.
+
+        When ``lock`` is true rows are locked in AD-7 order: project first,
+        then the shipment. All checks run again on the locked rows.
 
         Args:
             project_id: Project ID from the request context
             shipment_id: Shipment ID from the request context
+            lock: Lock the project and shipment rows for the transaction
+            require_writable: Reject COMPLETED/CANCELLED shipments
 
         Returns:
             Tuple ``(project, shipment)``
 
         Raises:
-            ValidationError: Non-positive IDs
+            ValidationError: Non-positive IDs, shipment of another project or
+                a forbidden shipment status
             NotFoundError: Project or shipment missing or soft-deleted
-            ValidationError: Shipment belongs to another project
         """
         if project_id <= 0:
             raise ValidationError('Project ID must be positive')
         if shipment_id <= 0:
             raise ValidationError('Shipment ID must be positive')
 
-        project = await self.project_repository.get_by_id(project_id)
-        if project is None:
-            raise NotFoundError(
-                f'Project with ID {project_id} not found',
-                details={'project_id': project_id},
-            )
-        shipment = await self.shipment_repository.get_by_id(shipment_id)
-        if shipment is None:
-            raise NotFoundError(
-                f'Shipment with ID {shipment_id} not found',
-                details={'shipment_id': shipment_id},
-            )
+        if lock:
+            project = await lock_project_row(self.repository.session, project_id)
+            if project is None or project.deleted_at is not None:
+                raise NotFoundError(
+                    f'Project with ID {project_id} not found',
+                    details={'project_id': project_id},
+                )
+        else:
+            project = await self.project_repository.get_by_id(project_id)
+            if project is None:
+                raise NotFoundError(
+                    f'Project with ID {project_id} not found',
+                    details={'project_id': project_id},
+                )
+
+        if lock:
+            shipment = await lock_shipment_row(self.repository.session, shipment_id)
+            if shipment is None or shipment.deleted_at is not None:
+                raise NotFoundError(
+                    f'Shipment with ID {shipment_id} not found',
+                    details={'shipment_id': shipment_id},
+                )
+        else:
+            shipment = await self.shipment_repository.get_by_id(shipment_id)
+            if shipment is None:
+                raise NotFoundError(
+                    f'Shipment with ID {shipment_id} not found',
+                    details={'shipment_id': shipment_id},
+                )
+
         if shipment.project_id != project_id:
             raise ValidationError(
                 'Shipment does not belong to the specified project',
@@ -104,6 +172,8 @@ class BookingService:
                     'shipment_project_id': shipment.project_id,
                 },
             )
+        if require_writable:
+            self.ensure_shipment_writable(shipment)
         return project, shipment
 
     async def create_booking(
@@ -154,7 +224,10 @@ class BookingService:
             raise ValidationError('Quantity must be positive')
 
         project, shipment = await self.resolve_project_and_shipment(
-            project_id, shipment_id
+            project_id,
+            shipment_id,
+            lock=True,
+            require_writable=True,
         )
         if client_id is not None and client_id != project.client_id:
             raise ValidationError(
@@ -238,6 +311,9 @@ class BookingService:
                     start_date=start_date,
                     details={'max_advance_date': max_advance.isoformat()},
                 )
+
+            # Lock the equipment row last (AD-7) and re-read it once locked.
+            await lock_equipment_rows(self.repository.session, [equipment_id])
 
             # Check if equipment exists
             equipment = await self.equipment_repository.get(equipment_id)
@@ -330,17 +406,77 @@ class BookingService:
             if booking_id <= 0:
                 raise ValidationError('Booking ID must be positive')
 
-            booking = await self.repository.get(booking_id)
-            if not booking:
+            initial = await self.repository.get(booking_id, include_deleted=True)
+            if not initial:
                 raise NotFoundError(
                     f'Booking with ID {booking_id} not found',
                     details={'booking_id': booking_id},
                 )
 
-            if quantity is not None:
-                if quantity <= 0:
-                    raise ValidationError('Quantity must be positive')
-                booking.quantity = quantity
+            # AD-7 lock order: project -> shipment -> booking -> equipment.
+            project_id = initial.project_id
+            shipment_id = initial.shipment_id
+            project = await lock_project_row(self.repository.session, project_id)
+            if project is None or project.deleted_at is not None:
+                raise NotFoundError(
+                    f'Project with ID {project_id} not found',
+                    details={'project_id': project_id},
+                )
+            shipment = await lock_shipment_row(self.repository.session, shipment_id)
+            if (
+                shipment is None
+                or shipment.deleted_at is not None
+                or shipment.project_id != project_id
+            ):
+                raise NotFoundError(
+                    f'Shipment with ID {shipment_id} not found',
+                    details={'shipment_id': shipment_id},
+                )
+
+            locked = await lock_booking_rows(self.repository.session, [booking_id])
+            booking = locked.get(booking_id)
+            if booking is None:
+                raise NotFoundError(
+                    f'Booking with ID {booking_id} not found',
+                    details={'booking_id': booking_id},
+                )
+            if booking.project_id != project_id or booking.shipment_id != shipment_id:
+                raise ValidationError(
+                    'Booking does not belong to the specified shipment',
+                    details={
+                        'booking_id': booking_id,
+                        'project_id': project_id,
+                        'shipment_id': shipment_id,
+                    },
+                )
+
+            await lock_equipment_rows(self.repository.session, [booking.equipment_id])
+            self.ensure_position_writable(booking, shipment)
+
+            dates_changed = (
+                start_date is not None
+                and not same_minute_utc(booking.start_date, start_date)
+            ) or (
+                end_date is not None and not same_minute_utc(booking.end_date, end_date)
+            )
+            if booking.actual_return_date is not None and dates_changed:
+                raise ValidationError(
+                    'Dates of an accepted position cannot be changed',
+                    details={
+                        'booking_id': booking_id,
+                        'current_start_date': booking.start_date.isoformat(),
+                        'current_end_date': booking.end_date.isoformat(),
+                        'requested_start_date': (
+                            start_date.isoformat() if start_date else None
+                        ),
+                        'requested_end_date': (
+                            end_date.isoformat() if end_date else None
+                        ),
+                    },
+                )
+
+            if quantity is not None and quantity <= 0:
+                raise ValidationError('Quantity must be positive')
 
             if start_date and end_date:
                 # Validate input dates
@@ -390,6 +526,8 @@ class BookingService:
                     )
 
             # Update fields if provided
+            if quantity is not None:
+                booking.quantity = quantity
             if start_date:
                 booking.start_date = start_date
             if end_date:
@@ -560,25 +698,57 @@ class BookingService:
         now = datetime.now(timezone.utc)
         return await self.repository.get_overdue(now)
 
-    async def delete_booking(self, booking_id: int) -> None:
+    async def delete_booking(self, booking_id: int, commit: bool = True) -> None:
         """Delete booking.
 
         This is a hard delete that removes the booking from the database
-        regardless of its status.
+        regardless of its status. The delete and the equipment release run in
+        one transaction and commit together when ``commit`` is true.
 
         Args:
             booking_id: Booking ID
+            commit: Commit the transaction at the end of the operation
 
         Raises:
             NotFoundError: If booking is not found
         """
-        # First check if booking exists
-        booking = await self.get_booking(booking_id)
-        if not booking:
+        if booking_id <= 0:
+            raise ValidationError('Booking ID must be positive')
+
+        initial = await self.repository.get(booking_id, include_deleted=True)
+        if not initial:
             raise NotFoundError(f'Booking with ID {booking_id} not found')
 
-        # Delete the booking directly instead of changing status
-        await self.repository.delete(booking_id)
+        # AD-7 lock order: project -> shipment -> booking -> equipment.
+        project_id = initial.project_id
+        shipment_id = initial.shipment_id
+        project = await lock_project_row(self.repository.session, project_id)
+        if project is None or project.deleted_at is not None:
+            raise NotFoundError(
+                f'Project with ID {project_id} not found',
+                details={'project_id': project_id},
+            )
+        shipment = await lock_shipment_row(self.repository.session, shipment_id)
+        if (
+            shipment is None
+            or shipment.deleted_at is not None
+            or shipment.project_id != project_id
+        ):
+            raise NotFoundError(
+                f'Shipment with ID {shipment_id} not found',
+                details={'shipment_id': shipment_id},
+            )
+        locked = await lock_booking_rows(self.repository.session, [booking_id])
+        booking = locked.get(booking_id)
+        if booking is None:
+            raise NotFoundError(f'Booking with ID {booking_id} not found')
+        await lock_equipment_rows(self.repository.session, [booking.equipment_id])
+        self.ensure_position_writable(booking, shipment)
+
+        # Delete and release equipment inside the same transaction (flush-only
+        # until the caller's commit at the end of the operation).
+        await self.repository.session.delete(booking)
+        await self.repository.session.flush()
 
         # Release equipment for ACTIVE and OVERDUE bookings alike.
         if booking.booking_status in (BookingStatus.ACTIVE, BookingStatus.OVERDUE):
@@ -586,7 +756,11 @@ class BookingService:
                 booking.equipment_id,
                 EquipmentStatus.AVAILABLE,
                 exclude_booking_id=booking.id,
+                commit=False,
             )
+
+        if commit:
+            await self.repository.session.commit()
 
     @staticmethod
     def validate_activation(booking: Booking) -> None:
@@ -594,7 +768,7 @@ class BookingService:
         if booking.actual_return_date is not None:
             message = (
                 'Для активирования принятой позиции откатите возврат '
-                'в приёмке проекта.'
+                'в приёмке отгрузки.'
             )
             raise StatusTransitionError(
                 message,
@@ -624,19 +798,38 @@ class BookingService:
             NotFoundError: If booking not found
             StateError: If equipment is not available for booking
         """
-        booking = await self.repository.get(booking_id)
+        booking = await self.repository.get(booking_id, include_deleted=True)
         if not booking:
             raise NotFoundError(f'Booking with ID {booking_id} not found')
 
+        # AD-7 lock order: project -> shipment -> booking -> equipment.
+        project_id = booking.project_id
+        shipment_id = booking.shipment_id
+        project = await lock_project_row(self.repository.session, project_id)
+        if project is None or project.deleted_at is not None:
+            raise NotFoundError(
+                f'Project with ID {project_id} not found',
+                details={'project_id': project_id},
+            )
+        shipment = await lock_shipment_row(self.repository.session, shipment_id)
+        if (
+            shipment is None
+            or shipment.deleted_at is not None
+            or shipment.project_id != project_id
+        ):
+            raise NotFoundError(
+                f'Shipment with ID {shipment_id} not found',
+                details={'shipment_id': shipment_id},
+            )
+        locked_bookings = await lock_booking_rows(self.repository.session, [booking_id])
+        booking = locked_bookings.get(booking_id)
+        if booking is None:
+            raise NotFoundError(f'Booking with ID {booking_id} not found')
+        await lock_equipment_rows(self.repository.session, [booking.equipment_id])
+        self.ensure_position_writable(booking, shipment)
+
         # Only check equipment availability for ACTIVE status
         if new_status == BookingStatus.ACTIVE:
-            session = self.repository.session
-            await session.execute(
-                select(Equipment.id)
-                .where(Equipment.id == booking.equipment_id)
-                .with_for_update()
-            )
-            await session.refresh(booking)
             self.validate_activation(booking)
             # Check equipment availability
             equipment = await self.equipment_repository.get(booking.equipment_id)
@@ -697,7 +890,7 @@ class BookingService:
             StatusTransitionError: If status transition is invalid
         """
         booking = await self.repository.get(booking_id)
-        if not booking:
+        if not booking or booking.removed_from_shipment_at is not None:
             raise NotFoundError(
                 f'Booking with ID {booking_id} not found',
                 details={'booking_id': booking_id},

@@ -10,6 +10,7 @@ import { equipmentService } from '../../../../services/equipment';
 import { Booking, BookingStatus, PaymentStatus, bookingsService } from '../../../../services/bookings';
 import { Equipment, EquipmentStatus } from '../../../../types/equipment';
 import { Project, ProjectStatus, ShipmentStatus, ShipmentSummary } from '../../../../types/project';
+import type { ShipmentBooking, ShipmentWithBookings } from '../../../../types/shipment';
 
 vi.mock('sonner', () => ({
   toast: {
@@ -41,9 +42,13 @@ function makeEquipment(id: number, name: string): Equipment {
   } as Equipment;
 }
 
-function makeShipment(project: Project): ShipmentSummary {
+function makeShipment(project: Project): ShipmentWithBookings {
+  const bookings = (project.bookings ?? []).filter(
+    (booking) => booking.shipment_id == null || booking.shipment_id === 101,
+  );
   return {
     id: 101,
+    project_id: project.id,
     number: 1,
     name: 'Отгрузка №1',
     contact_client_id: project.client_id,
@@ -51,6 +56,7 @@ function makeShipment(project: Project): ShipmentSummary {
     start_date: project.start_date ?? '2026-02-12T09:00:00Z',
     end_date: project.end_date ?? '2026-05-31T12:00:00Z',
     status: ShipmentStatus.DRAFT,
+    bookings: bookings as unknown as ShipmentBooking[],
   };
 }
 
@@ -65,11 +71,14 @@ function makeProject(): Project {
     status: ProjectStatus.ACTIVE,
     bookings: [],
   };
-  project.shipments = [makeShipment(project)];
+  project.shipments = [makeShipment(project) as ShipmentSummary];
   return project;
 }
 
-function renderPanel(project = makeProject(), shipment = makeShipment(project)) {
+function renderPanel(
+  project = makeProject(),
+  shipment: ShipmentWithBookings = makeShipment(project),
+) {
   const onDone = vi.fn();
   vi.spyOn(categoriesService, 'getAll').mockResolvedValue([]);
   vi.spyOn(equipmentService, 'getPaginated').mockResolvedValue({
@@ -214,8 +223,9 @@ describe('AddEquipmentPanel — partial success', () => {
       start_date: null,
       end_date: null,
     };
-    const shipment: ShipmentSummary = {
+    const shipment: ShipmentWithBookings = {
       id: 101,
+      project_id: project.id,
       number: 1,
       name: 'Отгрузка №1',
       contact_client_id: 1,
@@ -223,6 +233,7 @@ describe('AddEquipmentPanel — partial success', () => {
       start_date: '2026-02-12T09:00:00Z',
       end_date: '2026-05-31T12:00:00Z',
       status: ShipmentStatus.DRAFT,
+      bookings: [],
     };
     const create = vi.spyOn(bookingsService, 'create').mockResolvedValue({} as Booking);
     renderPanel(project, shipment);

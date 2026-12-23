@@ -58,11 +58,6 @@ export const projectsService = {
     await api.delete(`/projects/${id}`);
   },
 
-  applyAcceptance: async (id: number, payload: AcceptancePayload) => {
-    const response = await api.post<Project>(`/projects/${id}/acceptance`, payload);
-    return response.data;
-  },
-
   updatePaymentStatus: async (id: number, paymentStatus: ProjectPaymentStatus, captchaCode: string) => {
     const response = await api.patch<Project>(`/projects/${id}/payment-status`, {
       payment_status: paymentStatus,
