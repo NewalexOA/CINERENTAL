@@ -125,6 +125,14 @@ describe('CategoryTreeNode', () => {
     expect(screen.queryByText('7')).not.toBeInTheDocument();
   });
 
+  it('renders no badge element at all when the count is absent', () => {
+    render(nodeElement({ node: makeNode(1) }));
+
+    const spans = [...row().querySelectorAll('span')];
+    expect(spans).toHaveLength(1);
+    expect(spans[0]).toHaveTextContent('Категория 1');
+  });
+
   it('adds a subcategory via the + button and keeps it out of the tab order unless selected', () => {
     const onAddChild = vi.fn();
     const { rerender } = render(nodeElement({ onAddChild, selectedId: null }));
@@ -151,9 +159,18 @@ describe('CategoryTreeNode', () => {
     const onSelect = vi.fn();
     render(nodeElement({ onSelect }));
 
-    fireEvent.click(row().querySelector('button')!);
+    const button = row().querySelector('button')!;
+    const bubbled = vi.fn();
+    document.addEventListener('click', bubbled);
+    // A dispatched event is inspected after React's delegated handler ran
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+    button.dispatchEvent(click);
+    document.removeEventListener('click', bubbled);
 
     expect(onSelect).toHaveBeenCalledWith(1);
+    // The click must not reach ancestors and must be fully cancelled
+    expect(bubbled).not.toHaveBeenCalled();
+    expect(click.defaultPrevented).toBe(true);
   });
 
   it('renders children with incremented depth and posinset when expanded', () => {

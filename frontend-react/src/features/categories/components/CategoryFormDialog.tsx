@@ -6,6 +6,7 @@ import { Category, CategoryCreate } from '../../../types/category';
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogFooter,
@@ -33,13 +34,13 @@ interface CategoryFormDialogProps {
   isLoading?: boolean;
 }
 
-export function CategoryFormDialog({ 
-  open, 
-  onOpenChange, 
-  category, 
+export function CategoryFormDialog({
+  open,
+  onOpenChange,
+  category,
   parentId,
   onSubmit,
-  isLoading 
+  isLoading
 }: CategoryFormDialogProps) {
   const {
     register,
@@ -89,6 +90,9 @@ export function CategoryFormDialog({
           <DialogTitle>
             {category ? 'Редактировать категорию' : (parentId ? 'Добавить подкатегорию' : 'Добавить категорию')}
           </DialogTitle>
+          <DialogDescription className="sr-only">
+            Укажите название категории и выберите, показывать ли его как заголовок в печатной форме.
+          </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit(handleFormSubmit)} className="space-y-4">
           <div className="space-y-2">
@@ -96,7 +100,7 @@ export function CategoryFormDialog({
             <Input id="name" {...register('name')} />
             {errors.name && <p className="text-sm text-destructive">{errors.name.message}</p>}
           </div>
-          
+
           <div className="space-y-2">
             <Label htmlFor="description">Описание</Label>
             <Textarea id="description" {...register('description')} />
@@ -107,10 +111,10 @@ export function CategoryFormDialog({
               control={control}
               name="show_in_print_overview"
               render={({ field }) => (
-                <Checkbox 
-                  id="show_in_print_overview" 
-                  checked={field.value} 
-                  onCheckedChange={field.onChange} 
+                <Checkbox
+                  id="show_in_print_overview"
+                  checked={field.value}
+                  onCheckedChange={field.onChange}
                 />
               )}
             />

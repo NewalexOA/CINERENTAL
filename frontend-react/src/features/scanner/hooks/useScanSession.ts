@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   ScanSession,
+  ScanSessionPayload,
   SessionItem,
   AddEquipmentResult,
   STORAGE_KEYS,
 } from '../types/scanner.types';
+import { matchesSessionPayload } from '../utils/sessionPayload';
 
 /**
  * Hook return interface for scan session management
@@ -41,7 +43,7 @@ interface UseScanSession {
   /** Mark session as saved */
   markClean: () => void;
   /** Mark session as synced with server */
-  markSynced: (serverSessionId: number) => void;
+  markSynced: (localId: string, serverSessionId: number, sentPayload: ScanSessionPayload) => void;
 }
 
 /**
@@ -474,22 +476,20 @@ export function useScanSession(): UseScanSession {
    * Mark session as synced with server
    */
   const markSynced = useCallback(
-    (serverSessionId: number) => {
-      if (!activeSessionId) return;
-
+    (localId: string, serverSessionId: number, sentPayload: ScanSessionPayload): void => {
       const allSessions = loadSessions();
-      const sessionIndex = allSessions.findIndex((s) => s.id === activeSessionId);
+      const sessionIndex = allSessions.findIndex((s) => s.id === localId);
 
       if (sessionIndex === -1) return;
 
-      allSessions[sessionIndex].dirty = false;
       allSessions[sessionIndex].syncedWithServer = true;
       allSessions[sessionIndex].serverSessionId = serverSessionId;
+      allSessions[sessionIndex].dirty = !matchesSessionPayload(allSessions[sessionIndex], sentPayload);
 
       saveSessions(allSessions);
       setSessions([...allSessions]);
     },
-    [activeSessionId]
+    []
   );
 
   // Sync state on mount and when localStorage changes
