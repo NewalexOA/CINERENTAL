@@ -593,8 +593,10 @@ async def test_removed_and_soft_deleted_positions_are_rejected(
         )
         assert patch.status_code == 404, patch.text
 
+        # Story 7: deleting an already removed/soft-deleted position is an
+        # idempotent 204 without changes.
         delete = await async_client.delete(f'/api/v1/bookings/{booking_id}')
-        assert delete.status_code == 404, delete.text
+        assert delete.status_code == 204, delete.text
 
         status = await async_client.patch(
             f'/api/v1/bookings/{booking_id}/status',

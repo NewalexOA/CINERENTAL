@@ -5,7 +5,7 @@ This module provides repository functionality for the Shipment model.
 
 from typing import List, Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 
@@ -123,6 +123,52 @@ class ShipmentRepository(BaseRepository[Shipment]):
             query = query.where(Shipment.deleted_at.is_(None))
         result = await self.session.execute(query)
         return list(result.unique().scalars().all())
+
+    async def lock_by_project(self, project_id: int) -> List[Shipment]:
+        """Lock all shipments of a project, including deleted, ordered by ID."""
+        query = (
+            select(Shipment)
+            .where(Shipment.project_id == project_id)
+            .order_by(Shipment.id.asc())
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        result = await self.session.execute(query)
+        return list(result.scalars().all())
+
+    async def soft_delete_shipment(self, shipment_id: int) -> int:
+        """Set ``deleted_at`` on a live shipment. Flush-only."""
+        stmt = (
+            update(Shipment)
+            .where(
+                Shipment.id == shipment_id,
+                Shipment.deleted_at.is_(None),
+            )
+            .values(deleted_at=func.now())
+            .execution_options(synchronize_session=False)
+        )
+        result = await self.session.execute(stmt)
+        await self.session.flush()
+        return int(getattr(result, 'rowcount', 0) or 0)
+
+    async def soft_delete_by_project(self, project_id: int) -> int:
+        """Set ``deleted_at`` on live shipments of a project. Flush-only.
+
+        Only rows with ``deleted_at IS NULL`` are touched so the original
+        timestamps of already deleted shipments are preserved.
+        """
+        stmt = (
+            update(Shipment)
+            .where(
+                Shipment.project_id == project_id,
+                Shipment.deleted_at.is_(None),
+            )
+            .values(deleted_at=func.now())
+            .execution_options(synchronize_session=False)
+        )
+        result = await self.session.execute(stmt)
+        await self.session.flush()
+        return int(getattr(result, 'rowcount', 0) or 0)
 
     async def get_first_by_project(self, project_id: int) -> Optional[Shipment]:
         """Get the project's active shipment with number 1, if any."""

@@ -38,6 +38,13 @@ export const shipmentsService = {
     return response.data;
   },
 
+  delete: async (projectId: number, shipmentId: number) => {
+    const response = await api.delete<boolean>(
+      `/projects/${projectId}/shipments/${shipmentId}`,
+    );
+    return response.data;
+  },
+
   getBookings: async (projectId: number, shipmentId: number) => {
     const response = await api.get<ShipmentBooking[]>(
       `/projects/${projectId}/shipments/${shipmentId}/bookings`,

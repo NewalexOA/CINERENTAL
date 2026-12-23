@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { format } from 'date-fns';
 import { DATE_TIME_FORMAT } from '../../../../lib/date-formats';
 import ShipmentPage from '../ShipmentPage';
+import { bookingsService } from '../../../../services/bookings';
 import { clientsService } from '../../../../services/clients';
 import { projectsService } from '../../../../services/projects';
 import { shipmentsService } from '../../../../services/shipments';
@@ -648,5 +649,167 @@ describe('ShipmentPage', () => {
     expect(within(dialog).getByLabelText('Название отгрузки')).toHaveValue(
       'Черновик правки',
     );
+  });
+
+  it('deletes a shipment after confirmation, invalidates caches and navigates to the project', async () => {
+    const deleteSpy = vi
+      .spyOn(shipmentsService, 'delete')
+      .mockResolvedValue(true);
+    const { queryClient } = renderPage();
+    const removeSpy = vi.spyOn(queryClient, 'removeQueries');
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    await screen.findByText('Отгрузка №1');
+
+    fireEvent.click(screen.getByTestId('delete-shipment-open'));
+    const dialog = await screen.findByTestId('delete-shipment-dialog');
+    expect(dialog).toHaveTextContent('завершённую и отменённую');
+    expect(deleteSpy).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByTestId('confirm-delete-shipment'));
+
+    await waitFor(() =>
+      expect(deleteSpy).toHaveBeenCalledWith(10, 101),
+    );
+    expect(await screen.findByText('project page')).toBeInTheDocument();
+    const removedKeys = removeSpy.mock.calls.map(
+      (call) => (call[0] as { queryKey: unknown[] }).queryKey,
+    );
+    expect(removedKeys).toContainEqual(['shipment', 10, 101]);
+    expect(removedKeys).toContainEqual(['shipment-bookings', 10, 101]);
+    await waitFor(() => {
+      const invalidatedKeys = invalidateSpy.mock.calls.map(
+        (call) => (call[0] as { queryKey: unknown[] }).queryKey,
+      );
+      expect(invalidatedKeys).toContainEqual(['shipments', 10]);
+      expect(invalidatedKeys).not.toContainEqual(['shipment', 10, 101]);
+      expect(invalidatedKeys).not.toContainEqual(['shipment-bookings', 10, 101]);
+      expect(invalidatedKeys).toContainEqual(['project', 10]);
+      expect(invalidatedKeys).toContainEqual(['projects']);
+      expect(invalidatedKeys).toContainEqual(['bookings']);
+      expect(invalidatedKeys).toContainEqual(['client-projects']);
+      expect(invalidatedKeys).toContainEqual(['clients']);
+      expect(invalidatedKeys).toContainEqual(['equipment-bookings', 100]);
+      expect(invalidatedKeys).toContainEqual(['equipment', 100]);
+    });
+  });
+
+  it('does not delete a shipment when the confirmation is cancelled', async () => {
+    const deleteSpy = vi
+      .spyOn(shipmentsService, 'delete')
+      .mockResolvedValue(true);
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    fireEvent.click(screen.getByTestId('delete-shipment-open'));
+    const dialog = await screen.findByTestId('delete-shipment-dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Отмена' }));
+    await waitFor(() =>
+      expect(screen.queryByTestId('delete-shipment-dialog')).not.toBeInTheDocument(),
+    );
+    expect(deleteSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([ShipmentStatus.DRAFT, ShipmentStatus.ACTIVE])(
+    'deletes a position in a %s shipment after confirmation and refreshes caches',
+    async (status) => {
+      currentShipment = { ...currentShipment, status };
+      const deleteSpy = vi
+        .spyOn(bookingsService, 'delete')
+        .mockImplementation(async (id: number) => {
+          currentShipment = {
+            ...currentShipment,
+            bookings: currentShipment.bookings.filter((item) => item.id !== id),
+          };
+        });
+      const { queryClient } = renderPage();
+      const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+      await screen.findByText('Отгрузка №1');
+
+      fireEvent.click(screen.getByTestId('delete-position-1'));
+      const dialog = await screen.findByTestId('delete-position-dialog');
+      expect(dialog).toHaveTextContent('«Активно» или «Просрочено»');
+      expect(deleteSpy).not.toHaveBeenCalled();
+      fireEvent.click(within(dialog).getByTestId('confirm-delete-position'));
+
+      await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith(1));
+      await waitFor(() =>
+        expect(screen.queryByText('Камера Sony')).not.toBeInTheDocument(),
+      );
+      expect(screen.getByText('Штатив')).toBeInTheDocument();
+      const invalidatedKeys = invalidateSpy.mock.calls.map(
+        (call) => (call[0] as { queryKey: unknown[] }).queryKey,
+      );
+      expect(invalidatedKeys).toContainEqual(['shipment', 10, 101]);
+      expect(invalidatedKeys).toContainEqual(['shipment-bookings', 10, 101]);
+      expect(invalidatedKeys).toContainEqual(['project', 10]);
+      expect(invalidatedKeys).toContainEqual(['projects']);
+      expect(invalidatedKeys).toContainEqual(['bookings']);
+      expect(invalidatedKeys).toContainEqual(['client-projects']);
+      expect(invalidatedKeys).toContainEqual(['clients']);
+      expect(invalidatedKeys).toContainEqual(['equipment-bookings', 100]);
+      expect(invalidatedKeys).toContainEqual(['equipment', 100]);
+    },
+  );
+
+  it('does not delete a position when the confirmation is cancelled', async () => {
+    const deleteSpy = vi.spyOn(bookingsService, 'delete').mockResolvedValue();
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    fireEvent.click(screen.getByTestId('delete-position-1'));
+    const dialog = await screen.findByTestId('delete-position-dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Отмена' }));
+    await waitFor(() =>
+      expect(screen.queryByTestId('delete-position-dialog')).not.toBeInTheDocument(),
+    );
+    expect(deleteSpy).not.toHaveBeenCalled();
+    expect(screen.getByText('Камера Sony')).toBeInTheDocument();
+  });
+
+  it('shows the backend error message when shipment deletion fails', async () => {
+    vi.spyOn(shipmentsService, 'delete').mockRejectedValue(
+      new Error('Сервер: отгрузку нельзя удалить'),
+    );
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    fireEvent.click(screen.getByTestId('delete-shipment-open'));
+    const dialog = await screen.findByTestId('delete-shipment-dialog');
+    fireEvent.click(within(dialog).getByTestId('confirm-delete-shipment'));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith('Сервер: отгрузку нельзя удалить'),
+    );
+    expect(screen.getByTestId('delete-shipment-dialog')).toBeInTheDocument();
+    const confirm = within(dialog).getByTestId('confirm-delete-shipment');
+    expect(confirm).toBeEnabled();
+    expect(confirm).toHaveTextContent('Удалить');
+    expect(screen.queryByText('project page')).not.toBeInTheDocument();
+  });
+
+  it('shows the backend error message when position deletion fails', async () => {
+    vi.spyOn(bookingsService, 'delete').mockRejectedValue(
+      new Error('Сервер: позицию нельзя удалить'),
+    );
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    fireEvent.click(screen.getByTestId('delete-position-1'));
+    const dialog = await screen.findByTestId('delete-position-dialog');
+    fireEvent.click(within(dialog).getByTestId('confirm-delete-position'));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith('Сервер: позицию нельзя удалить'),
+    );
+    expect(screen.getByTestId('delete-position-dialog')).toBeInTheDocument();
+    expect(screen.getByText('Камера Sony')).toBeInTheDocument();
+  });
+
+  it('hides position delete buttons for COMPLETED and CANCELLED shipments', async () => {
+    for (const status of [ShipmentStatus.COMPLETED, ShipmentStatus.CANCELLED]) {
+      currentShipment = { ...currentShipment, status };
+      const { unmount } = renderPage();
+      await screen.findByText('Отгрузка №1');
+      expect(screen.queryByTestId('delete-position-1')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('delete-position-2')).not.toBeInTheDocument();
+      // Shipment deletion remains available in any non-deleted status.
+      expect(screen.getByTestId('delete-shipment-open')).toBeInTheDocument();
+      unmount();
+    }
   });
 });

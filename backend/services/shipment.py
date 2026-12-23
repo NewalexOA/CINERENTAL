@@ -30,6 +30,7 @@ from backend.repositories import (
     ProjectRepository,
     ShipmentRepository,
 )
+from backend.repositories.locking import lock_project_row, lock_shipment_row
 from backend.services.booking import (
     MAX_BOOKING_DURATION,
     MIN_BOOKING_DURATION,
@@ -401,6 +402,78 @@ class ShipmentService:
         except Exception as e:
             await self.db_session.rollback()
             log.error('Failed to create shipment: {}', str(e))
+            raise
+
+    async def delete_shipment(self, project_id: int, shipment_id: int) -> bool:
+        """Soft delete a shipment and its live positions atomically.
+
+        Locks follow AD-7 (project -> shipment -> bookings ascending). The
+        shipment and positions with ``deleted_at IS NULL`` get a new server
+        timestamp; earlier ``deleted_at`` values and ``removed_from_shipment_at``
+        are left unchanged. The project and other shipments are not touched.
+        Repeated deletion of an already deleted shipment is an idempotent
+        success without writes.
+
+        Args:
+            project_id: Project ID
+            shipment_id: Shipment ID belonging to the project
+
+        Returns:
+            True on deletion or repeated deletion
+
+        Raises:
+            ValidationError: Invalid IDs
+            NotFoundError: Project or shipment is missing, deleted or foreign
+        """
+        log = logger.bind(project_id=project_id, shipment_id=shipment_id)
+        if project_id <= 0:
+            raise ValidationError(
+                'Project ID must be positive', details={'project_id': project_id}
+            )
+        if shipment_id <= 0:
+            raise ValidationError(
+                'Shipment ID must be positive', details={'shipment_id': shipment_id}
+            )
+
+        try:
+            project = await lock_project_row(self.db_session, project_id)
+            if project is None or project.deleted_at is not None:
+                raise NotFoundError(
+                    f'Project with ID {project_id} not found',
+                    details={'project_id': project_id},
+                )
+            shipment = await lock_shipment_row(self.db_session, shipment_id)
+            if shipment is None or shipment.project_id != project_id:
+                raise NotFoundError(
+                    f'Shipment with ID {shipment_id} not found',
+                    details={'project_id': project_id, 'shipment_id': shipment_id},
+                )
+            if shipment.deleted_at is not None:
+                log.info('Shipment {} is already deleted (idempotent)', shipment_id)
+                await self.db_session.commit()
+                return True
+
+            # AD-7: positions are locked after the shipment, ascending by ID.
+            await self.booking_repository.get_positions_for_shipment_for_update(
+                shipment.id
+            )
+            await self.repository.soft_delete_shipment(shipment.id)
+            positions_count = await self.booking_repository.soft_delete_for_shipment(
+                shipment.id
+            )
+            await self.db_session.commit()
+            log.info(
+                'Shipment deleted (ID: {}, positions: {})',
+                shipment_id,
+                positions_count,
+            )
+            return True
+        except BusinessError:
+            await self.db_session.rollback()
+            raise
+        except Exception as e:
+            await self.db_session.rollback()
+            log.error('Failed to delete shipment: {}', str(e))
             raise
 
     async def update_shipment(

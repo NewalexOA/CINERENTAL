@@ -76,11 +76,25 @@ class FormattersOperations:
         bookings = list(project_with_bookings.bookings)
         use_minute_comparison = shipment_id is not None
         if shipment_id is not None:
+            # Shipment positions keep completed/cancelled rows (deleted_at)
+            # and hide only explicitly removed positions (AD-14 in_shipment).
             bookings = [
                 booking
                 for booking in bookings
                 if booking.shipment_id == shipment_id
                 and getattr(booking, 'removed_from_shipment_at', None) is None
+            ]
+        else:
+            # Project-level representation hides removed/deleted positions
+            # and positions of deleted shipments.
+            live_shipments = await self.shipment_repository.get_by_project(project_id)
+            live_shipment_ids = {shipment.id for shipment in live_shipments}
+            bookings = [
+                booking
+                for booking in bookings
+                if getattr(booking, 'removed_from_shipment_at', None) is None
+                and booking.deleted_at is None
+                and booking.shipment_id in live_shipment_ids
             ]
         if not bookings:
             log.debug('No bookings found for shipment')

@@ -1,6 +1,7 @@
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { projectsService } from '../../../services/projects';
+import { shipmentsService } from '../../../services/shipments';
 import { clientsService } from '../../../services/clients';
 import { ProjectStatus, ProjectCreate } from '../../../types/project';
 import { PaymentStatusChanger } from '../components/PaymentStatusChanger';
@@ -129,13 +130,66 @@ export default function ProjectDetailsPage() {
   });
 
   const deleteProjectMutation = useMutation({
-    mutationFn: () => projectsService.delete(projectId),
-    onSuccess: () => {
+    mutationFn: async () => {
+      const equipmentIds = new Set<number>();
+      for (const booking of project?.bookings ?? []) {
+        if (booking.equipment_id) equipmentIds.add(booking.equipment_id);
+      }
+      // Positions of completed/cancelled shipments are hidden from
+      // project.bookings, so collect them from every shipment card before the
+      // project disappears.
+      await Promise.all(
+        sortedShipments.map(async (shipment) => {
+          try {
+            const detail = await shipmentsService.getById(projectId, shipment.id);
+            for (const booking of detail.bookings ?? []) {
+              if (booking.equipment_id) equipmentIds.add(booking.equipment_id);
+            }
+          } catch (error) {
+            console.error(error);
+          }
+        }),
+      );
+      await projectsService.delete(projectId);
+      return equipmentIds;
+    },
+    onSuccess: async (equipmentIds) => {
+      // The project and its shipments are deleted: drop their cache entries
+      // instead of refetching them.
+      queryClient.removeQueries({ queryKey: ['project', projectId] });
+      queryClient.removeQueries({ queryKey: ['shipments', projectId] });
+      queryClient.removeQueries({ queryKey: ['shipment', projectId] });
+      queryClient.removeQueries({ queryKey: ['shipment-bookings', projectId] });
+      setIsDeleteDialogOpen(false);
       toast.success('Проект удален', { duration: 2000 });
       navigate('/projects');
+      const invalidations = [
+        queryClient.invalidateQueries({ queryKey: ['projects'] }),
+        queryClient.invalidateQueries({ queryKey: ['bookings'] }),
+        queryClient.invalidateQueries({ queryKey: ['client-projects'] }),
+        queryClient.invalidateQueries({ queryKey: ['clients'] }),
+      ];
+      for (const equipmentId of equipmentIds) {
+        invalidations.push(
+          queryClient.invalidateQueries({
+            queryKey: ['equipment-bookings', equipmentId],
+          }),
+        );
+        // Prefix key covers equipment detail, bookings history and timeline.
+        invalidations.push(
+          queryClient.invalidateQueries({
+            queryKey: ['equipment', equipmentId],
+          }),
+        );
+      }
+      await Promise.all(invalidations);
     },
     onError: (err) => {
-      toast.error('Ошибка при удалении проекта');
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Ошибка при удалении проекта';
+      toast.error(message);
       console.error(err);
     }
   });
@@ -458,19 +512,45 @@ export default function ProjectDetailsPage() {
       </Dialog>
 
       {/* Delete Confirmation Dialog */}
-      <Dialog open={isDeleteDialogOpen} onOpenChange={setIsDeleteDialogOpen}>
+      <Dialog
+        open={isDeleteDialogOpen}
+        onOpenChange={(open) => {
+          if (deleteProjectMutation.isPending) return;
+          setIsDeleteDialogOpen(open);
+        }}
+      >
         <DialogContent>
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-destructive">
               <AlertTriangle className="h-5 w-5" /> Удалить проект?
             </DialogTitle>
-            <DialogDescription>
-              Вы уверены, что хотите удалить проект "{project.name}"? Это действие необратимо и приведет к удалению всех связанных бронирований.
+            <DialogDescription className="text-xs text-muted-foreground">
+              Вы уверены, что хотите удалить проект "{project.name}"?{' '}
+              <span data-testid="delete-project-shipments-count">
+                {sortedShipments.length === 0
+                  ? 'Отгрузок нет — будет скрыт только проект.'
+                  : `Будут удалены отгрузки: ${sortedShipments.length} (включая завершённые и отменённые).`}
+              </span>{' '}
+              Проект, отгрузки и позиции сохранятся в базе, но станут недоступны
+              в интерфейсе.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setIsDeleteDialogOpen(false)}>Отмена</Button>
-            <Button variant="destructive" onClick={() => deleteProjectMutation.mutate()}>Удалить</Button>
+            <Button
+              variant="outline"
+              onClick={() => setIsDeleteDialogOpen(false)}
+              disabled={deleteProjectMutation.isPending}
+            >
+              Отмена
+            </Button>
+            <Button
+              variant="destructive"
+              data-testid="confirm-delete-project"
+              onClick={() => deleteProjectMutation.mutate()}
+              disabled={deleteProjectMutation.isPending}
+            >
+              {deleteProjectMutation.isPending ? 'Удаление...' : 'Удалить'}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

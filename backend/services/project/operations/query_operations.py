@@ -220,7 +220,13 @@ class QueryOperations:
             )
             .join(Equipment, Booking.equipment_id == Equipment.id)
             .outerjoin(Category, Equipment.category_id == Category.id)
-            .where(Booking.project_id == project_id)
+            .join(Shipment, Booking.shipment_id == Shipment.id)
+            .where(
+                Booking.project_id == project_id,
+                Booking.removed_from_shipment_at.is_(None),
+                Booking.deleted_at.is_(None),
+                Shipment.deleted_at.is_(None),
+            )
         )
 
         # Apply search query filter

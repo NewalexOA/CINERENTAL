@@ -16,10 +16,35 @@ from sqlalchemy.sql import Select
 
 # Keep Project import as it's used in joinedload
 from backend.models import Project  # noqa: F401
-from backend.models import Booking, BookingStatus, Client, Equipment, PaymentStatus
+from backend.models import (
+    Booking,
+    BookingStatus,
+    Client,
+    Equipment,
+    PaymentStatus,
+    Shipment,
+)
 from backend.repositories import BaseRepository
 from backend.schemas import BookingWithDetails, EquipmentResponse
 from backend.schemas.project import ProjectBase
+
+
+def _visible_booking_conditions(*, include_deleted_bookings: bool = False) -> list:
+    """Return the shared AD-14 visibility conditions for a Booking query.
+
+    Callers must join ``Shipment`` and ``Project`` on the booking foreign keys.
+    Without ``include_deleted_bookings`` the ``bookings.deleted_at`` marker is
+    filtered as well (general lists); equipment history passes True so
+    completed/cancelled positions remain visible.
+    """
+    conditions = [
+        Booking.removed_from_shipment_at.is_(None),
+        Shipment.deleted_at.is_(None),
+        Project.deleted_at.is_(None),
+    ]
+    if not include_deleted_bookings:
+        conditions.append(Booking.deleted_at.is_(None))
+    return conditions
 
 
 class BookingRepository(BaseRepository[Booking]):
@@ -62,12 +87,19 @@ class BookingRepository(BaseRepository[Booking]):
         # that is in a conflicting status
         # AND overlaps with the requested [start_date, end_date] period.
         # Overlap condition: (ExistingStart <= ReqEnd) AND (ExistingEnd >= ReqStart)
-        query = select(Booking.id).where(
-            Booking.equipment_id == equipment_id,
-            Booking.booking_status.in_(conflicting_statuses),
-            Booking.removed_from_shipment_at.is_(None),
-            Booking.start_date <= end_date,
-            Booking.end_date >= start_date,
+        query = (
+            select(Booking.id)
+            .join(Shipment, Booking.shipment_id == Shipment.id)
+            .join(Project, Booking.project_id == Project.id)
+            .where(
+                Booking.equipment_id == equipment_id,
+                Booking.booking_status.in_(conflicting_statuses),
+                Booking.removed_from_shipment_at.is_(None),
+                Shipment.deleted_at.is_(None),
+                Project.deleted_at.is_(None),
+                Booking.start_date <= end_date,
+                Booking.end_date >= start_date,
+            )
         )
 
         if exclude_booking_id:
@@ -94,7 +126,12 @@ class BookingRepository(BaseRepository[Booking]):
         """
         query = (
             select(self.model)
-            .where(self.model.client_id == client_id, self.model.deleted_at.is_(None))
+            .join(Shipment, self.model.shipment_id == Shipment.id)
+            .join(Project, self.model.project_id == Project.id)
+            .where(
+                self.model.client_id == client_id,
+                *_visible_booking_conditions(include_deleted_bookings=False),
+            )
             .options(
                 joinedload(self.model.equipment).joinedload(Equipment.category),
                 joinedload(self.model.project),
@@ -187,10 +224,12 @@ class BookingRepository(BaseRepository[Booking]):
         ]
         stmt = (
             select(self.model)
+            .join(Shipment, self.model.shipment_id == Shipment.id)
+            .join(Project, self.model.project_id == Project.id)
             .where(
                 self.model.client_id == client_id,
                 self.model.booking_status.in_(active_statuses),
-                self.model.deleted_at.is_(None),
+                *_visible_booking_conditions(include_deleted_bookings=False),
             )
             .options(
                 joinedload(self.model.equipment),
@@ -205,23 +244,32 @@ class BookingRepository(BaseRepository[Booking]):
     ) -> List[Booking]:
         """Get all bookings for equipment.
 
+        Positions with ``removed_from_shipment_at`` set and positions of
+        deleted shipments/projects are always excluded (AD-14). With
+        ``include_deleted=True`` completed/cancelled positions whose
+        ``bookings.deleted_at`` is set remain visible (equipment history).
+
         Args:
             equipment_id: Equipment ID
 
         Returns:
-            List of bookings (includes soft-deleted when include_deleted=True)
+            List of bookings (includes completed positions when
+            include_deleted=True)
         """
         stmt = (
             select(self.model)
-            .where(self.model.equipment_id == equipment_id)
+            .join(Shipment, self.model.shipment_id == Shipment.id)
+            .join(Project, self.model.project_id == Project.id)
+            .where(
+                self.model.equipment_id == equipment_id,
+                *_visible_booking_conditions(include_deleted_bookings=include_deleted),
+            )
             .options(
                 joinedload(self.model.client),
                 joinedload(self.model.project),
                 joinedload(self.model.equipment),
             )
         )
-        if not include_deleted:
-            stmt = stmt.where(self.model.deleted_at.is_(None))
         result = await self.session.execute(stmt)
         return list(result.unique().scalars().all())
 
@@ -244,10 +292,12 @@ class BookingRepository(BaseRepository[Booking]):
         ]
         stmt = (
             select(self.model)
+            .join(Shipment, self.model.shipment_id == Shipment.id)
+            .join(Project, self.model.project_id == Project.id)
             .where(
                 self.model.equipment_id == equipment_id,
                 self.model.booking_status.in_(active_statuses),
-                self.model.deleted_at.is_(None),
+                *_visible_booking_conditions(include_deleted_bookings=False),
             )
             .options(
                 joinedload(self.model.client),
@@ -285,12 +335,17 @@ class BookingRepository(BaseRepository[Booking]):
         # Overlap condition: A booking overlaps if its period intersects
         # with the [start_date, end_date] interval.
         # (ExistingStart <= ReqEnd) AND (ExistingEnd >= ReqStart)
-        stmt = select(self.model).where(
-            self.model.equipment_id == equipment_id,
-            self.model.booking_status.in_(conflicting_statuses),
-            self.model.start_date <= end_date,
-            self.model.end_date >= start_date,
-            self.model.deleted_at.is_(None),
+        stmt = (
+            select(self.model)
+            .join(Shipment, self.model.shipment_id == Shipment.id)
+            .join(Project, self.model.project_id == Project.id)
+            .where(
+                self.model.equipment_id == equipment_id,
+                self.model.booking_status.in_(conflicting_statuses),
+                self.model.start_date <= end_date,
+                self.model.end_date >= start_date,
+                *_visible_booking_conditions(include_deleted_bookings=False),
+            )
         )
 
         if exclude_booking_id:
@@ -321,11 +376,13 @@ class BookingRepository(BaseRepository[Booking]):
         # AND (ExistingEnd >= PeriodStart)
         stmt = (
             select(Booking)
+            .join(Shipment, Booking.shipment_id == Shipment.id)
+            .join(Project, Booking.project_id == Project.id)
             .where(
                 Booking.booking_status == BookingStatus.ACTIVE,
                 Booking.start_date <= end_date,
                 Booking.end_date >= start_date,
-                Booking.deleted_at.is_(None),
+                *_visible_booking_conditions(include_deleted_bookings=False),
             )
             .options(
                 joinedload(Booking.client),
@@ -347,7 +404,12 @@ class BookingRepository(BaseRepository[Booking]):
         """
         stmt = (
             select(Booking)
-            .where(Booking.booking_status == status, Booking.deleted_at.is_(None))
+            .join(Shipment, Booking.shipment_id == Shipment.id)
+            .join(Project, Booking.project_id == Project.id)
+            .where(
+                Booking.booking_status == status,
+                *_visible_booking_conditions(include_deleted_bookings=False),
+            )
             .options(
                 joinedload(Booking.client),
                 joinedload(Booking.equipment),
@@ -368,7 +430,12 @@ class BookingRepository(BaseRepository[Booking]):
         """
         stmt = (
             select(Booking)
-            .where(Booking.payment_status == status, Booking.deleted_at.is_(None))
+            .join(Shipment, Booking.shipment_id == Shipment.id)
+            .join(Project, Booking.project_id == Project.id)
+            .where(
+                Booking.payment_status == status,
+                *_visible_booking_conditions(include_deleted_bookings=False),
+            )
             .options(
                 joinedload(Booking.client),
                 joinedload(Booking.equipment),
@@ -392,10 +459,12 @@ class BookingRepository(BaseRepository[Booking]):
         potential_overdue_statuses = [BookingStatus.ACTIVE, BookingStatus.CONFIRMED]
         stmt = (
             select(Booking)
+            .join(Shipment, Booking.shipment_id == Shipment.id)
+            .join(Project, Booking.project_id == Project.id)
             .where(
                 Booking.booking_status.in_(potential_overdue_statuses),
                 Booking.end_date < now,
-                Booking.deleted_at.is_(None),
+                *_visible_booking_conditions(include_deleted_bookings=False),
             )
             .options(
                 joinedload(Booking.client),
@@ -421,10 +490,12 @@ class BookingRepository(BaseRepository[Booking]):
         # Overlap condition: (ExistingStart <= RangeEnd) AND (ExistingEnd >= RangeStart)
         stmt = (
             select(Booking)
+            .join(Shipment, Booking.shipment_id == Shipment.id)
+            .join(Project, Booking.project_id == Project.id)
             .where(
                 Booking.start_date <= end_date,
                 Booking.end_date >= start_date,
-                Booking.deleted_at.is_(None),
+                *_visible_booking_conditions(include_deleted_bookings=False),
             )
             .options(
                 joinedload(Booking.client),
@@ -451,6 +522,11 @@ class BookingRepository(BaseRepository[Booking]):
         """
         stmt = (
             select(self.model)
+            .join(Shipment, self.model.shipment_id == Shipment.id)
+            .join(Project, self.model.project_id == Project.id)
+            .where(
+                *_visible_booking_conditions(include_deleted_bookings=include_deleted)
+            )
             .options(
                 joinedload(self.model.client),
                 joinedload(self.model.equipment),
@@ -460,25 +536,37 @@ class BookingRepository(BaseRepository[Booking]):
             .offset(skip)
             .limit(limit)
         )
-        if not include_deleted:
-            stmt = stmt.where(self.model.deleted_at.is_(None))
 
         result = await self.session.execute(stmt)
         return list(result.unique().scalars().all())
 
     async def get_with_relations(self, booking_id: int) -> Optional[Booking]:
-        """Get booking by ID with related client, equipment, project loaded.
+        """Get one booking with related client, equipment and project loaded.
+
+        AD-14 visibility: positions with ``removed_from_shipment_at`` set and
+        positions of deleted shipments/projects are not found (None -> 404).
+        Positions of completed/cancelled live shipments carry ``deleted_at``
+        from the status cascade and stay readable; legacy soft-deleted
+        positions without ``removed_from_shipment_at`` are not explicit
+        removals either. The visibility helper is called with
+        ``include_deleted_bookings=True`` so those history rows are kept while
+        removed positions and deleted parents are still excluded.
 
         Args:
             booking_id: Booking ID
 
         Returns:
-            Booking instance with relations loaded, or None if not found
-            (excluding soft-deleted).
+            Booking instance with relations loaded, or None when the booking
+            does not exist, was explicitly removed, or its parent is deleted.
         """
         stmt = (
             select(self.model)
-            .where(self.model.id == booking_id, self.model.deleted_at.is_(None))
+            .join(Shipment, self.model.shipment_id == Shipment.id)
+            .join(Project, self.model.project_id == Project.id)
+            .where(
+                self.model.id == booking_id,
+                *_visible_booking_conditions(include_deleted_bookings=True),
+            )
             .options(
                 joinedload(self.model.client),
                 joinedload(self.model.equipment),
@@ -545,7 +633,9 @@ class BookingRepository(BaseRepository[Booking]):
 
             stmt = (
                 select(Booking)
-                .where(Booking.deleted_at.is_(None))
+                .join(Shipment, Booking.shipment_id == Shipment.id)
+                .join(Project, Booking.project_id == Project.id)
+                .where(*_visible_booking_conditions(include_deleted_bookings=False))
                 .options(
                     joinedload(Booking.client),
                     joinedload(Booking.equipment).joinedload(Equipment.category),
@@ -768,6 +858,11 @@ class BookingRepository(BaseRepository[Booking]):
         # Base query with relationships
         stmt = (
             select(Booking)
+            .join(Shipment, Booking.shipment_id == Shipment.id)
+            .join(Project, Booking.project_id == Project.id)
+            .where(
+                *_visible_booking_conditions(include_deleted_bookings=include_deleted)
+            )
             .options(
                 joinedload(Booking.equipment).joinedload(Equipment.category),
                 joinedload(Booking.client),
@@ -775,8 +870,6 @@ class BookingRepository(BaseRepository[Booking]):
             )
             .order_by(Booking.created_at.desc())
         )
-        if not include_deleted:
-            stmt = stmt.where(Booking.deleted_at.is_(None))
 
         # Apply filters conditionally
         if query:
@@ -914,6 +1007,79 @@ class BookingRepository(BaseRepository[Booking]):
             .where(
                 Booking.shipment_id == shipment_id,
                 Booking.removed_from_shipment_at.is_(None),
+                Booking.deleted_at.is_(None),
+            )
+            .values(deleted_at=func.now())
+            .execution_options(synchronize_session=False)
+        )
+        result = await self.session.execute(stmt)
+        await self.session.flush()
+        return int(getattr(result, 'rowcount', 0) or 0)
+
+    async def lock_by_project(self, project_id: int) -> List[Booking]:
+        """Lock all bookings of a project ordered by ascending ID (AD-7)."""
+        query = (
+            select(Booking)
+            .where(Booking.project_id == project_id)
+            .order_by(Booking.id.asc())
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        result = await self.session.execute(query)
+        return list(result.scalars().all())
+
+    async def soft_delete_position(self, booking_id: int) -> int:
+        """Explicitly remove a position with one server timestamp.
+
+        Both ``deleted_at`` and ``removed_from_shipment_at`` are set to the
+        same database time in a single UPDATE (AD-2, AD-14). Flush-only.
+        """
+        stmt = (
+            update(Booking)
+            .where(
+                Booking.id == booking_id,
+                Booking.deleted_at.is_(None),
+                Booking.removed_from_shipment_at.is_(None),
+            )
+            .values(
+                deleted_at=func.now(),
+                removed_from_shipment_at=func.now(),
+            )
+            .execution_options(synchronize_session=False)
+        )
+        result = await self.session.execute(stmt)
+        await self.session.flush()
+        return int(getattr(result, 'rowcount', 0) or 0)
+
+    async def soft_delete_for_shipment(self, shipment_id: int) -> int:
+        """Set ``deleted_at`` on live positions of a shipment (deletion).
+
+        Only rows with ``deleted_at IS NULL`` are touched; original times of
+        previously deleted positions are preserved. ``removed_from_shipment_at``
+        is not modified. Flush-only.
+        """
+        stmt = (
+            update(Booking)
+            .where(
+                Booking.shipment_id == shipment_id,
+                Booking.deleted_at.is_(None),
+            )
+            .values(deleted_at=func.now())
+            .execution_options(synchronize_session=False)
+        )
+        result = await self.session.execute(stmt)
+        await self.session.flush()
+        return int(getattr(result, 'rowcount', 0) or 0)
+
+    async def soft_delete_for_project(self, project_id: int) -> int:
+        """Set ``deleted_at`` on live positions of a project (deletion).
+
+        Only rows with ``deleted_at IS NULL`` are touched. Flush-only.
+        """
+        stmt = (
+            update(Booking)
+            .where(
+                Booking.project_id == project_id,
                 Booking.deleted_at.is_(None),
             )
             .values(deleted_at=func.now())

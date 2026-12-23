@@ -3,11 +3,11 @@
 This module provides repository functionality for Project model.
 """
 
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any, List, Optional, Tuple, Union, cast
 from uuid import UUID
 
-from sqlalchemy import exists, func, or_, select
+from sqlalchemy import exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 from sqlalchemy.sql import Select
@@ -412,19 +412,26 @@ class ProjectRepository(BaseRepository[Project]):
         return row[0], row[1]
 
     async def delete(self, project_id: Union[int, UUID]) -> bool:
-        """Soft delete project.
+        """Soft delete a live project using the server clock. Flush-only.
+
+        Already deleted projects are left untouched, so an earlier
+        ``deleted_at`` is never overwritten.
 
         Args:
             project_id: Project ID
 
         Returns:
-            True if project was deleted, False otherwise
+            True if a live project was marked deleted, False otherwise
         """
-        project = await self.get_by_id(project_id)
-        if project is None:
-            return False
-
-        # Use soft delete instead of physical deletion
-        project.deleted_at = datetime.now(timezone.utc)
+        stmt = (
+            update(Project)
+            .where(
+                Project.id == project_id,
+                Project.deleted_at.is_(None),
+            )
+            .values(deleted_at=func.now())
+            .execution_options(synchronize_session=False)
+        )
+        result = await self.session.execute(stmt)
         await self.session.flush()
-        return True
+        return bool(getattr(result, 'rowcount', 0))

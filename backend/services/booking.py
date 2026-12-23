@@ -699,68 +699,90 @@ class BookingService:
         return await self.repository.get_overdue(now)
 
     async def delete_booking(self, booking_id: int, commit: bool = True) -> None:
-        """Delete booking.
+        """Soft delete a booking position inside its shipment.
 
-        This is a hard delete that removes the booking from the database
-        regardless of its status. The delete and the equipment release run in
-        one transaction and commit together when ``commit`` is true.
+        In one transaction the position gets both ``deleted_at`` and
+        ``removed_from_shipment_at`` set to the same server time; the shipment,
+        the booking ID and linked documents are preserved, and equipment is
+        released for ACTIVE/OVERDUE positions by the existing rules. Deletion
+        is forbidden in COMPLETED/CANCELLED shipments (400). Deleting an
+        already deleted/removed position is an idempotent no-op.
 
         Args:
             booking_id: Booking ID
             commit: Commit the transaction at the end of the operation
 
         Raises:
-            NotFoundError: If booking is not found
+            ValidationError: Booking ID is invalid or shipment is closed
+            NotFoundError: If booking, shipment or project is not found/deleted
         """
         if booking_id <= 0:
             raise ValidationError('Booking ID must be positive')
 
-        initial = await self.repository.get(booking_id, include_deleted=True)
-        if not initial:
-            raise NotFoundError(f'Booking with ID {booking_id} not found')
+        try:
+            initial = await self.repository.get(booking_id, include_deleted=True)
+            if not initial:
+                raise NotFoundError(f'Booking with ID {booking_id} not found')
 
-        # AD-7 lock order: project -> shipment -> booking -> equipment.
-        project_id = initial.project_id
-        shipment_id = initial.shipment_id
-        project = await lock_project_row(self.repository.session, project_id)
-        if project is None or project.deleted_at is not None:
-            raise NotFoundError(
-                f'Project with ID {project_id} not found',
-                details={'project_id': project_id},
-            )
-        shipment = await lock_shipment_row(self.repository.session, shipment_id)
-        if (
-            shipment is None
-            or shipment.deleted_at is not None
-            or shipment.project_id != project_id
-        ):
-            raise NotFoundError(
-                f'Shipment with ID {shipment_id} not found',
-                details={'shipment_id': shipment_id},
-            )
-        locked = await lock_booking_rows(self.repository.session, [booking_id])
-        booking = locked.get(booking_id)
-        if booking is None:
-            raise NotFoundError(f'Booking with ID {booking_id} not found')
-        await lock_equipment_rows(self.repository.session, [booking.equipment_id])
-        self.ensure_position_writable(booking, shipment)
+            # AD-7 lock order: project -> shipment -> booking -> equipment.
+            project_id = initial.project_id
+            shipment_id = initial.shipment_id
+            project = await lock_project_row(self.repository.session, project_id)
+            if project is None or project.deleted_at is not None:
+                raise NotFoundError(
+                    f'Project with ID {project_id} not found',
+                    details={'project_id': project_id},
+                )
+            shipment = await lock_shipment_row(self.repository.session, shipment_id)
+            if (
+                shipment is None
+                or shipment.deleted_at is not None
+                or shipment.project_id != project_id
+            ):
+                raise NotFoundError(
+                    f'Shipment with ID {shipment_id} not found',
+                    details={'shipment_id': shipment_id},
+                )
+            locked = await lock_booking_rows(self.repository.session, [booking_id])
+            booking = locked.get(booking_id)
+            if booking is None:
+                raise NotFoundError(f'Booking with ID {booking_id} not found')
 
-        # Delete and release equipment inside the same transaction (flush-only
-        # until the caller's commit at the end of the operation).
-        await self.repository.session.delete(booking)
-        await self.repository.session.flush()
+            # Closed shipment is rejected before the idempotency shortcut so a
+            # position of a COMPLETED/CANCELLED shipment always reports 400.
+            self.ensure_shipment_writable(shipment)
+            if (
+                booking.removed_from_shipment_at is not None
+                or booking.deleted_at is not None
+            ):
+                # Repeated deletion of an already removed position is
+                # idempotent; end the transaction so the row locks release.
+                if commit:
+                    await self.repository.session.commit()
+                return
 
-        # Release equipment for ACTIVE and OVERDUE bookings alike.
-        if booking.booking_status in (BookingStatus.ACTIVE, BookingStatus.OVERDUE):
-            await self.equipment_service.change_status(
-                booking.equipment_id,
-                EquipmentStatus.AVAILABLE,
-                exclude_booking_id=booking.id,
-                commit=False,
-            )
+            await lock_equipment_rows(self.repository.session, [booking.equipment_id])
 
-        if commit:
-            await self.repository.session.commit()
+            # Soft delete inside the same transaction (flush-only until the
+            # caller's commit at the end of the operation). Both markers are
+            # set to the same database timestamp in one UPDATE.
+            await self.repository.soft_delete_position(booking.id)
+
+            # Release equipment for ACTIVE and OVERDUE bookings alike.
+            if booking.booking_status in (BookingStatus.ACTIVE, BookingStatus.OVERDUE):
+                await self.equipment_service.change_status(
+                    booking.equipment_id,
+                    EquipmentStatus.AVAILABLE,
+                    exclude_booking_id=booking.id,
+                    commit=False,
+                )
+
+            if commit:
+                await self.repository.session.commit()
+        except Exception:
+            if commit:
+                await self.repository.session.rollback()
+            raise
 
     @staticmethod
     def validate_activation(booking: Booking) -> None:

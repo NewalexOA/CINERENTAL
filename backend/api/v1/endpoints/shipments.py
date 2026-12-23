@@ -17,7 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
-from backend.api.v1.decorators import typed_get, typed_patch, typed_post
+from backend.api.v1.decorators import typed_delete, typed_get, typed_patch, typed_post
 from backend.core.database import get_db
 from backend.core.templates import templates
 from backend.core.timezone_utils import same_minute_utc
@@ -168,6 +168,35 @@ async def get_shipment(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f'Error retrieving shipment: {e}',
+        )
+
+
+@typed_delete(
+    shipments_router,
+    '/{shipment_id}',
+    response_model=bool,
+    summary='Delete shipment',
+)
+async def delete_shipment(
+    project_id: int,
+    shipment_id: int,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> bool:
+    """Soft delete a shipment together with its live positions.
+
+    Repeated deletion of an already deleted shipment returns 200 without
+    writes; a missing or foreign shipment returns 404.
+    """
+    service = ShipmentService(db)
+    try:
+        return await service.delete_shipment(project_id, shipment_id)
+    except BusinessError as e:
+        raise _domain_error(e)
+    except Exception:
+        logger.exception('Unexpected error deleting shipment')
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail='Error deleting shipment',
         )
 
 

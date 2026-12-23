@@ -19,7 +19,13 @@ from backend.core.timezone_utils import ensure_timezone_aware, normalize_project
 from backend.exceptions import CaptchaError, DateError, NotFoundError, ValidationError
 from backend.exceptions.messages import DateErrorMessages, ProjectErrorMessages
 from backend.models import Project, ProjectPaymentStatus, ProjectStatus
-from backend.repositories import BookingRepository, ClientRepository, ProjectRepository
+from backend.repositories import (
+    BookingRepository,
+    ClientRepository,
+    ProjectRepository,
+    ShipmentRepository,
+)
+from backend.repositories.locking import lock_project_row
 
 UNSET: Any = object()
 
@@ -37,6 +43,7 @@ class CrudOperations:
         self.repository = ProjectRepository(db_session)
         self.client_repository = ClientRepository(db_session)
         self.booking_repository = BookingRepository(db_session)
+        self.shipment_repository = ShipmentRepository(db_session)
 
     async def create_project(
         self,
@@ -381,13 +388,18 @@ class CrudOperations:
             raise
 
     async def delete_project(self, project_id: int) -> bool:
-        """Soft delete project.
+        """Soft delete a project, its live shipments and live bookings atomically.
+
+        Rows are locked in AD-7 order (project -> shipments ascending ->
+        bookings ascending). Only rows with ``deleted_at IS NULL`` receive a new
+        server timestamp; earlier ``deleted_at`` values are preserved. Equipment
+        status is not released and documents are kept.
 
         Args:
             project_id: Project ID
 
         Returns:
-            True if project was deleted, False otherwise
+            True if the project was deleted or was already deleted
 
         Raises:
             NotFoundError: If project not found
@@ -395,38 +407,40 @@ class CrudOperations:
         log = logger.bind(project_id=project_id)
 
         try:
-            project = await self.repository.get_by_id_with_bookings(project_id)
+            project = await lock_project_row(self.db_session, project_id)
             if project is None:
                 log.warning(ProjectLogMessages.PROJECT_NOT_FOUND, project_id)
                 raise NotFoundError(
                     ProjectErrorMessages.PROJECT_NOT_FOUND.format(project_id),
                     details={'project_id': project_id},
                 )
+            if project.deleted_at is not None:
+                log.info('Project {} is already deleted (idempotent)', project_id)
+                await self.db_session.commit()
+                return True
 
-            bookings_count = 0
-            if project.bookings:
-                bookings_count = len(project.bookings)
-                log.info(
-                    'Soft deleting {} bookings for project {}',
-                    bookings_count,
-                    project_id,
-                )
+            # AD-7 lock order: project is locked above, then shipments and
+            # bookings of the project in ascending ID order.
+            await self.shipment_repository.lock_by_project(project_id)
+            await self.booking_repository.lock_by_project(project_id)
 
-                # Use soft delete for bookings instead of physical deletion
-                for booking in project.bookings:
-                    log.debug('Soft deleting booking {}', booking.id)
-                    await self.booking_repository.soft_delete(booking.id)
-
-                await self.db_session.flush()
-
-            # Soft delete the project
+            shipments_count = await self.shipment_repository.soft_delete_by_project(
+                project_id
+            )
+            bookings_count = await self.booking_repository.soft_delete_for_project(
+                project_id
+            )
             result = await self.repository.delete(project_id)
             await self.db_session.commit()
 
             if result:
                 log.info(ProjectLogMessages.PROJECT_DELETED, project_id)
-                if bookings_count > 0:
-                    log.info('Successfully soft deleted {} bookings', bookings_count)
+                log.info(
+                    'Soft deleted {} shipment(s) and {} booking(s) for project {}',
+                    shipments_count,
+                    bookings_count,
+                    project_id,
+                )
 
             return result
 

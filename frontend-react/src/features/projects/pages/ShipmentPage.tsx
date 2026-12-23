@@ -7,6 +7,7 @@ import {
   Edit,
   Plus,
   Printer,
+  Trash2,
   User,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -14,6 +15,7 @@ import { Button } from '../../../components/ui/button';
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -40,12 +42,18 @@ import {
 } from '../../../components/ui/table';
 import { PageHeader } from '../../../design-system/components/PageHeader';
 import { StatusBadge } from '../../../design-system/components/StatusBadge';
+import { bookingsService } from '../../../services/bookings';
 import { clientsService } from '../../../services/clients';
 import { projectsService } from '../../../services/projects';
 import { shipmentsService } from '../../../services/shipments';
 import { ClientStatus } from '../../../types/client';
 import { ShipmentStatus } from '../../../types/project';
-import { ShipmentDateConflict, ShipmentUpdate } from '../../../types/shipment';
+import {
+  ShipmentBooking,
+  ShipmentDateConflict,
+  ShipmentUpdate,
+  ShipmentWithBookings,
+} from '../../../types/shipment';
 import { comparePrintOrder } from '../utils/bookingOrder';
 import { formatPeriod } from '../utils/addEquipmentSummary';
 import { DATE_TIME_FORMAT } from '../../../lib/date-formats';
@@ -110,6 +118,10 @@ export default function ShipmentPage() {
   const [editFormDirty, setEditFormDirty] = useState(false);
   const [dateConflicts, setDateConflicts] = useState<ShipmentDateConflict[]>([]);
   const [isConflictsOpen, setIsConflictsOpen] = useState(false);
+  const [isDeleteShipmentOpen, setIsDeleteShipmentOpen] = useState(false);
+  const [positionToDelete, setPositionToDelete] = useState<ShipmentBooking | null>(
+    null,
+  );
   const [editForm, setEditForm] = useState({
     name: '',
     description: '',
@@ -270,6 +282,108 @@ export default function ShipmentPage() {
     },
   });
 
+  const invalidateShipmentRelatedCaches = async (
+    equipmentIds: Set<number>,
+    options: { includeShipmentDetail?: boolean } = {},
+  ) => {
+    const { includeShipmentDetail = true } = options;
+    const invalidations = [
+      ...(includeShipmentDetail
+        ? [
+            queryClient.invalidateQueries({
+              queryKey: ['shipment', projectId, numericShipmentId],
+            }),
+            queryClient.invalidateQueries({
+              queryKey: ['shipment-bookings', projectId, numericShipmentId],
+            }),
+          ]
+        : []),
+      queryClient.invalidateQueries({
+        queryKey: ['shipments', projectId],
+      }),
+      queryClient.invalidateQueries({ queryKey: ['project', projectId] }),
+      queryClient.invalidateQueries({ queryKey: ['projects'] }),
+      queryClient.invalidateQueries({ queryKey: ['bookings'] }),
+      queryClient.invalidateQueries({ queryKey: ['client-projects'] }),
+      queryClient.invalidateQueries({ queryKey: ['clients'] }),
+    ];
+    for (const equipmentId of equipmentIds) {
+      invalidations.push(
+        queryClient.invalidateQueries({
+          queryKey: ['equipment-bookings', equipmentId],
+        }),
+      );
+      // Prefix key covers equipment detail, bookings history and timeline.
+      invalidations.push(
+        queryClient.invalidateQueries({
+          queryKey: ['equipment', equipmentId],
+        }),
+      );
+    }
+    await Promise.all(invalidations);
+  };
+
+  const deleteShipmentMutation = useMutation({
+    mutationFn: () => shipmentsService.delete(projectId, numericShipmentId),
+    onSuccess: async () => {
+      const equipmentIds = new Set<number>();
+      // Shipment detail includes completed/closed positions of this shipment.
+      for (const booking of shipment?.bookings ?? []) {
+        equipmentIds.add(booking.equipment_id);
+      }
+      // Do not refetch the deleted shipment key after removal.
+      queryClient.removeQueries({
+        queryKey: ['shipment', projectId, numericShipmentId],
+      });
+      queryClient.removeQueries({
+        queryKey: ['shipment-bookings', projectId, numericShipmentId],
+      });
+      setIsDeleteShipmentOpen(false);
+      toast.success('Отгрузка удалена', { duration: 2000 });
+      navigate(`/projects/${projectId}`);
+      await invalidateShipmentRelatedCaches(equipmentIds, {
+        includeShipmentDetail: false,
+      });
+    },
+    onError: (err) => {
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Ошибка удаления отгрузки';
+      toast.error(message);
+      console.error(err);
+    },
+  });
+
+  const deletePositionMutation = useMutation({
+    mutationFn: (booking: ShipmentBooking) => bookingsService.delete(booking.id),
+    onSuccess: async (_result, booking) => {
+      queryClient.setQueryData(
+        ['shipment', projectId, numericShipmentId],
+        (current: ShipmentWithBookings | undefined) =>
+          current
+            ? {
+                ...current,
+                bookings: (current.bookings ?? []).filter(
+                  (item) => item.id !== booking.id,
+                ),
+              }
+            : current,
+      );
+      setPositionToDelete(null);
+      toast.success('Позиция удалена', { duration: 2000 });
+      await invalidateShipmentRelatedCaches(new Set([booking.equipment_id]));
+    },
+    onError: (err) => {
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Ошибка удаления позиции';
+      toast.error(message);
+      console.error(err);
+    },
+  });
+
   const handleEditSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!shipment || isSubmitting) return;
@@ -344,6 +458,9 @@ export default function ShipmentPage() {
   const presentation = getShipmentStatusPresentation(shipment.status);
   const projectName = shipment.project_name ?? project?.name;
   const printUrl = `/api/v1/projects/${projectId}/shipments/${numericShipmentId}/print`;
+  const canModifyPositions =
+    shipment.status === ShipmentStatus.DRAFT ||
+    shipment.status === ShipmentStatus.ACTIVE;
 
   return (
     <div className="h-full flex flex-col space-y-4 overflow-hidden">
@@ -421,6 +538,17 @@ export default function ShipmentPage() {
               >
                 <Plus className="mr-1 h-3 w-3" /> Добавить
               </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7 px-2 text-xs text-destructive @5xl:px-3"
+                aria-label="Удалить отгрузку"
+                data-testid="delete-shipment-open"
+                onClick={() => setIsDeleteShipmentOpen(true)}
+              >
+                <Trash2 className="h-3 w-3 @5xl:mr-1" />
+                <span className="hidden @5xl:inline">Удалить</span>
+              </Button>
             </>
           }
         />
@@ -480,12 +608,13 @@ export default function ShipmentPage() {
                 <TableHead className="h-8 py-0 w-[220px]">Период</TableHead>
                 <TableHead className="h-8 py-0 w-[180px]">Статус позиции</TableHead>
                 <TableHead className="h-8 py-0 w-[80px] text-center">Кол-во</TableHead>
+                <TableHead className="h-8 py-0 w-[60px] text-center">Действия</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {sortedBookings.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={5} className="h-24 text-center text-muted-foreground">
+                  <TableCell colSpan={6} className="h-24 text-center text-muted-foreground">
                     Нет оборудования
                   </TableCell>
                 </TableRow>
@@ -526,6 +655,20 @@ export default function ShipmentPage() {
                       </TableCell>
                       <TableCell className="py-1 text-center font-mono text-[0.625rem]">
                         {booking.quantity}
+                      </TableCell>
+                      <TableCell className="py-1 text-center">
+                        {canModifyPositions && (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-6 w-6 text-destructive"
+                            aria-label={`Удалить позицию ${booking.equipment_name || booking.id}`}
+                            data-testid={`delete-position-${booking.id}`}
+                            onClick={() => setPositionToDelete(booking)}
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </Button>
+                        )}
                       </TableCell>
                     </TableRow>
                   );
@@ -728,6 +871,89 @@ export default function ShipmentPage() {
           </div>
           <DialogFooter>
             <Button onClick={() => setIsConflictsOpen(false)}>Понятно</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={isDeleteShipmentOpen}
+        onOpenChange={(open) => {
+          if (deleteShipmentMutation.isPending) return;
+          setIsDeleteShipmentOpen(open);
+        }}
+      >
+        <DialogContent className="sm:max-w-[460px]" data-testid="delete-shipment-dialog">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-destructive">
+              <Trash2 className="h-4 w-4" /> Удалить отгрузку?
+            </DialogTitle>
+            <DialogDescription className="text-xs text-muted-foreground">
+              Отгрузка «{shipment.name}» и все её позиции будут скрыты. Удалить
+              можно отгрузку в любом статусе, включая завершённую и отменённую.
+              Проект и другие отгрузки останутся без изменений.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setIsDeleteShipmentOpen(false)}
+              disabled={deleteShipmentMutation.isPending}
+            >
+              Отмена
+            </Button>
+            <Button
+              variant="destructive"
+              data-testid="confirm-delete-shipment"
+              onClick={() => deleteShipmentMutation.mutate()}
+              disabled={deleteShipmentMutation.isPending}
+            >
+              {deleteShipmentMutation.isPending ? 'Удаление...' : 'Удалить'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={positionToDelete !== null}
+        onOpenChange={(open) => {
+          if (deletePositionMutation.isPending) return;
+          if (!open) setPositionToDelete(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-[460px]" data-testid="delete-position-dialog">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-destructive">
+              <Trash2 className="h-4 w-4" /> Удалить позицию?
+            </DialogTitle>
+            <DialogDescription className="text-xs text-muted-foreground">
+              Позиция «
+              {positionToDelete?.equipment_name ||
+                (positionToDelete ? `#${positionToDelete.equipment_id}` : '')}
+              » будет удалена из отгрузки. Оборудование будет освобождено только
+              для позиций в статусах «Активно» или «Просрочено»; документы
+              сохранятся.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setPositionToDelete(null)}
+              disabled={deletePositionMutation.isPending}
+            >
+              Отмена
+            </Button>
+            <Button
+              variant="destructive"
+              data-testid="confirm-delete-position"
+              onClick={() => {
+                if (positionToDelete) {
+                  deletePositionMutation.mutate(positionToDelete);
+                }
+              }}
+              disabled={deletePositionMutation.isPending}
+            >
+              {deletePositionMutation.isPending ? 'Удаление...' : 'Удалить'}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
