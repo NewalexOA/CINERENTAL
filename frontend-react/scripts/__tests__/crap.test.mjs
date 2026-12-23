@@ -118,6 +118,116 @@ describe('per-function statement coverage', () => {
     expect(stats.get(metas[1].id)).toEqual({ total: 3, covered: 2 }); // inner's body only
   });
 
+  it('assigns the statement at a nested function’s end to the outer function', () => {
+    // V8 positions for this one-line source. Column 110 starts the outer return.
+    const code = 'export function outer() { const unused = (n: number) => { if(n===1) return 1; if(n===2) return 2; return 3 }; return 4 }';
+    const point = (column) => ({ line: 1, column });
+    const sample = {
+      fnMap: {
+        0: { name: 'outer', loc: { start: point(24), end: point(null) } },
+        1: { name: '(anonymous_1)', loc: { start: point(56), end: point(110) } },
+      },
+      statementMap: [32, 58, 68, 78, 88, 98, 110].map((column) => ({ start: point(column) })),
+      s: { 0: 1, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 1 },
+      f: { 0: 1, 1: 0 },
+    };
+
+    const { stats } = computeStatementCoverage(sample);
+    expect(stats.get('0')).toEqual({ total: 2, covered: 2 });
+    expect(stats.get('1')).toEqual({ total: 5, covered: 0 });
+    const rows = analyzeSource(code, sample, 'sample.ts');
+    expect(rows.find((r) => r.name === 'outer')).toMatchObject({ coverage: 1 });
+    expect(rows.find((r) => r.matchedId === '1')).toMatchObject({
+      complexity: 3,
+      coverage: 0,
+      crap: 12,
+    });
+  });
+
+  it('does not credit a module initializer to a callback with a missing start column', () => {
+    const code = 'export const callbacks = [(n: number) => {if(n===1) return 1; if(n===2) return 2; return 3}, (n: number) => 4]';
+    const point = (column) => ({ line: 1, column });
+    const sample = {
+      fnMap: {
+        0: { name: '(anonymous_0)', loc: { start: { line: 1 }, end: point(91) } },
+        1: { name: '(anonymous_1)', loc: { start: point(108), end: point(109) } },
+      },
+      statementMap: [25, 42, 52, 62, 72, 82, 108].map((column) => ({ start: point(column) })),
+      s: { 0: 1, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 1 },
+      f: { 0: 0, 1: 1 },
+    };
+
+    const [first, second] = analyzeSource(code, sample, 'sample.ts');
+    expect(first).toMatchObject({ matched: false, coverage: null, crap: 12 });
+    expect(second).toMatchObject({ matchedId: '1', coverage: 1 });
+  });
+
+  it('keeps coverage before a later declaration with a missing body column', () => {
+    const code = 'const f = () => 1; const g = () => 2;';
+    const sample = {
+      fnMap: {
+        0: {
+          name: 'f',
+          decl: { start: { line: 1, column: 6 } },
+          loc: { start: { line: 1, column: 16 }, end: { line: 1, column: 17 } },
+        },
+        1: {
+          name: 'g',
+          decl: { start: { line: 1, column: 25 } },
+          loc: { start: { line: 1 }, end: { line: 1, column: 36 } },
+        },
+      },
+      statementMap: { 0: { start: { line: 1, column: 16 } } },
+      s: { 0: 1 },
+      f: { 0: 1, 1: 0 },
+    };
+    const [first, second] = analyzeSource(code, sample, 'sample.ts');
+    expect(first).toMatchObject({ matchedId: '0', coverage: 1 });
+    expect(second.coverage).toBeNull();
+  });
+
+  it('does not report full outer coverage when a nested body start is ambiguous', () => {
+    const code = [
+      'function outer(n) {',
+      '  if (n) return 1; const fn = () => 0;',
+      '  return 2;',
+      '}',
+    ].join('\n');
+    const sample = {
+      fnMap: {
+        0: { name: 'outer', loc: { start: { line: 1, column: 18 }, end: { line: 4, column: 1 } } },
+        1: { name: '(anonymous_1)', loc: { start: { line: 2, column: 36 }, end: { line: 2, column: 37 } } },
+      },
+      statementMap: [
+        ...[2, 9, 25, 36].map((column) => ({ start: { line: 2, column } })),
+        { start: { line: 3, column: 2 } },
+      ],
+      s: { 0: 1, 1: 0, 2: 1, 3: 0, 4: 1 },
+      f: { 0: 1, 1: 0 },
+    };
+    const outer = () => analyzeSource(code, sample, 'sample.ts').find((r) => r.name === 'outer');
+    expect(outer().coverage).toBe(0.75);
+    delete sample.fnMap[1].loc.start.column;
+    expect(outer().coverage).toBeNull();
+  });
+
+  it.each([
+    ['function missing() { return 1 }', 'other'],
+    ['export const f = () => 1;', '(anonymous_1)'],
+  ])('ignores a disjoint record on the next line for %s', (code, name) => {
+    const sample = {
+      fnMap: {
+        0: {
+          name,
+          loc: { start: { line: 2, column: 17 }, end: { line: 2, column: 30 } },
+        },
+      },
+      f: { 0: 1 },
+    };
+    const [row] = analyzeSource(code, sample, 'sample.ts');
+    expect(row).toMatchObject({ matched: false, matchedId: null, coverage: null });
+  });
+
   it('reports each function its own instruction share, not the file-wide one', () => {
     const rows = analyzeSource(source, entry, 'sample.ts');
     const outer = rows.find((r) => r.line === 1);
@@ -251,11 +361,13 @@ export function wrap(): number {
 
     const rows = analyzeSource(source, entry, 'sample.ts');
     expect(rows).toHaveLength(2);
-    // AST order: map callback first, filter callback second
-    expect(rows[0].matched).toBe(true);
-    expect(rows[0].coverage).toBe(1);
-    expect(rows[1].matched).toBe(true);
-    expect(rows[1].coverage).toBe(0);
+    // The parser visits the outer filter call before the inner map call.
+    // Identify each callback by its actual source position.
+    const functions = analyzeFunctions(parse(source));
+    const mapIndex = functions.findIndex((fn) => fn.start.column === source.indexOf('(x) => x + 1'));
+    const filterIndex = functions.findIndex((fn) => fn.start.column === source.indexOf('(x) => x > 1'));
+    expect(rows[mapIndex]).toMatchObject({ matched: true, matchedId: '0', coverage: 1 });
+    expect(rows[filterIndex]).toMatchObject({ matched: true, matchedId: '1', coverage: 0 });
   });
 
   it('matches a memo-wrapped named function even when istanbul shifts its line', () => {

@@ -184,13 +184,10 @@ function posDist(a, b) {
   return [Math.abs(a.line - b.line), Math.abs((a.column ?? 0) - (b.column ?? 0))];
 }
 
-/** Is `point` inside [start, end]? A null end column means "to the line end". */
-function within(start, point, end) {
-  if (pos(point, start) < 0) return false;
-  const limit = end.column === null || end.column === undefined
-    ? { line: end.line, column: Infinity }
-    : end;
-  return pos(point, limit) <= 0;
+/** A missing end column extends the range to the end of that line. */
+function beforeEnd(point, end) {
+  if (point.line !== end.line) return point.line < end.line;
+  return (point.column ?? 0) < (end.column ?? Infinity);
 }
 
 /** 0 for an exact or anonymous-to-anonymous name, 1 for a suffixed duplicate. */
@@ -232,14 +229,27 @@ export function computeStatementCoverage(entry) {
   for (const [sid, stmt] of Object.entries(entry.statementMap ?? {})) {
     const start = stmt.start ?? { line: stmt.line ?? 0, column: 0 };
     let owner = null;
+    let ambiguous = false;
     for (const m of metas) {
       if (pos(start, m.start) < 0) continue;
-      const endPos = m.end.column === null ? { line: m.end.line, column: Infinity } : m.end;
-      if (pos(start, endPos) > 0) continue;
+      // Istanbul's end position is exclusive; a statement starting exactly on
+      // that boundary may belong to an enclosing function.
+      if (!beforeEnd(start, m.end)) continue;
+      if (m.bodyStart && m.bodyStart.column == null && start.line === m.bodyStart.line) {
+        // A statement before the declaration cannot belong to this body.
+        if (m.declStart && stmt.start?.column != null && pos(start, m.declStart) < 0) continue;
+        ambiguous = true;
+        continue;
+      }
       // Innermost function starts latest
       if (owner === null || pos(m.start, owner.start) > 0) owner = m;
     }
     if (!owner) continue;
+    // Dropping a possibly nested statement can inflate the enclosing coverage.
+    if (ambiguous) {
+      owner.ambiguous = true;
+      continue;
+    }
     const s = stats.get(owner.id);
     s.total++;
     if ((entry.s?.[sid] ?? 0) > 0) s.covered++;
@@ -271,17 +281,20 @@ export function matchFunctions(functions, metas) {
     const start = fn.start ?? { line: fn.line, column: 0 };
     const end = fn.end ?? { line: fn.line, column: Infinity };
     metas.forEach((m) => {
+      // An unknown body column could include a covered module initializer.
+      // Keep that record unmeasured instead of assuming it starts at column 0.
+      if (m.ambiguous || (m.bodyStart && m.bodyStart.column == null)) return;
       // Optional coordinates: a fixture without loc falls back to its line
       const locStart = m.bodyStart ?? m.start ?? { line: m.line, column: 0 };
       const anchor = m.bodyStart && fn.bodyStart && pos(m.bodyStart, fn.bodyStart) === 0 ? 0 : 1;
       // istanbul's body location lies inside this function's own node range
-      const inside = within(start, locStart, end);
+      const inside = pos(locStart, start) >= 0 && beforeEnd(locStart, end);
       const name = nameRank(fn, m);
       const distance = posDist(fn.bodyStart ?? start, locStart);
-      // A pair must be anchored exactly, sit inside the function's own range,
-      // or lie in the declaration region. Otherwise the entry measures another
-      // function and borrowing it would hide the gap instead of showing N/A.
-      if (anchor === 1 && !inside && distance[0] > LINE_TOLERANCE) return;
+      // Shifted source maps can overlap the declaration. Disjoint ranges never
+      // identify the same function, even for adjacent anonymous callbacks.
+      if (m.bodyStart && m.end && (!beforeEnd(locStart, end) || !beforeEnd(start, m.end))) return;
+      if (anchor === 1 && !inside && (name === 2 || distance[0] > LINE_TOLERANCE)) return;
       pairs.push({ fi, mi: m.id, anchor, inside: inside ? 0 : 1, name, distance, order: order.get(m.id) ?? 0 });
     });
   });
