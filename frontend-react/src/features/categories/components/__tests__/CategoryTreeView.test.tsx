@@ -271,7 +271,17 @@ describe('CategoryTreeView keyboard navigation', () => {
   it('does not toggle on Space keyup without a preceding keydown', () => {
     render(<Harness selectedId={1} />);
 
-    fireEvent.keyUp(nodeButton(1), { key: ' ' });
+    const row = nodeButton(1);
+    row.focus();
+    const onError = vi.fn();
+    window.addEventListener('error', onError);
+    try {
+      const released = fireEvent.keyUp(row, { key: ' ' });
+      expect(onError).not.toHaveBeenCalled();
+      expect(released).toBe(false);
+    } finally {
+      window.removeEventListener('error', onError);
+    }
 
     expect(treeItem(1)).toHaveAttribute('aria-expanded', 'false');
   });
@@ -1553,6 +1563,46 @@ describe('CategoryTreeView interrupted Space presses cannot activate', () => {
 
     expect(storedExpanded()).toEqual([]);
     expect(treeItem(1)).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('retires a held Space after a Control tap when no row is selected', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([]));
+    const onSelect = vi.fn();
+    render(<JournalHarness selectedId={null} onSelect={onSelect} />);
+
+    nodeButton(1).focus();
+    fireEvent.keyDown(nodeButton(1), { key: ' ' });
+    fireEvent.keyDown(nodeButton(1), { key: 'Control' });
+    fireEvent.keyUp(nodeButton(1), { key: 'Control' });
+
+    // The release stays cancelled so the native button click cannot fire,
+    // but the interrupted press selects nothing and leaves the branch closed
+    expect(fireEvent.keyUp(nodeButton(1), { key: ' ' })).toBe(false);
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(storedExpanded()).toEqual([]);
+    expect(treeItem(1)).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('cancels the stale repeated Space release that followed a cross-row press', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([]));
+    const onSelect = vi.fn();
+    render(<JournalHarness selectedId={1} onSelect={onSelect} />);
+
+    nodeButton(1).focus();
+    fireEvent.keyDown(nodeButton(1), { key: ' ' });
+    fireEvent.keyDown(nodeButton(1), { key: 'ArrowDown' });
+    fireEvent.keyUp(nodeButton(1), { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(nodeButton(4));
+
+    // The still-held Space repeats on the leaf row that navigation focused
+    fireEvent.keyDown(nodeButton(4), { key: ' ', repeat: true });
+    const released = fireEvent.keyUp(nodeButton(4), { key: ' ' });
+
+    // ArrowDown already selected the leaf. Releasing Space must not click it again.
+    expect(released).toBe(false);
+    expect(onSelect.mock.calls).toEqual([[4]]);
+    expect(document.activeElement).toBe(nodeButton(4));
+    expect(storedExpanded()).toEqual([]);
   });
 });
 

@@ -46,6 +46,40 @@ const rowIdFromEvent = (e: KeyboardEvent): number | null => {
   return Number(raw);
 };
 
+// Shift+Space behaves like Space. System shortcuts keep their native behavior.
+function hasShortcutModifier(event: KeyboardEvent): boolean {
+  return event.altKey || event.ctrlKey || event.metaKey;
+}
+
+function adjacentRow(key: string, rowId: number, visibleIds: number[]): number | undefined {
+  switch (key) {
+    case 'ArrowDown': return visibleIds[visibleIds.indexOf(rowId) + 1];
+    case 'ArrowUp': return visibleIds[visibleIds.indexOf(rowId) - 1];
+    case 'Home': return visibleIds[0];
+    case 'End': return visibleIds[visibleIds.length - 1];
+  }
+}
+
+function shouldToggle(key: string, node: CategoryTreeNodeType, expanded: boolean): boolean {
+  if (!node.hasChildren) return false;
+  return key === 'Enter' || (key === 'ArrowRight' && !expanded) || (key === 'ArrowLeft' && expanded);
+}
+
+function navigationTarget(
+  key: string,
+  node: CategoryTreeNodeType,
+  tree: CategoryTreeNodeType[],
+  visibleIds: number[],
+): number | undefined {
+  if (key === 'ArrowRight') return node.children[0]?.id;
+  if (key === 'ArrowLeft') {
+    // An orphan promoted to the root still carries its missing parent's ID.
+    if (node.parent_id == null) return;
+    return findNodeInTree(tree, node.parent_id)?.id;
+  }
+  return adjacentRow(key, node.id, visibleIds);
+}
+
 export const CategoryTreeView = memo(function CategoryTreeView({
   categories,
   selectedId,
@@ -193,121 +227,52 @@ export const CategoryTreeView = memo(function CategoryTreeView({
     spaceArmedRef.current = null;
   }, []);
 
-  // Keyboard navigation handler.
-  // preventDefault is called ONLY when a focus/state transition actually happens,
-  // so native viewport/list scrolling is preserved at the boundaries (WCAG 1.4.10).
-  // Every action is anchored to the row that holds DOM focus: the selected node
-  // can be hidden (filtered out or inside a collapsed branch) while focus sits
-  // on another row, and acting on selectedId would activate an invisible row.
+  const handleSpaceDown = useCallback((e: KeyboardEvent, rowId: number) => {
+    const clean = !hasShortcutModifier(e);
+    // Keep the native click on leaves and when there is no selection.
+    if (clean && selectedId !== null && findNodeInTree(filteredTree, rowId)?.hasChildren) {
+      e.preventDefault();
+    }
+    // A repeat must not re-arm a cancelled press or adopt a different row.
+    if (e.repeat) return;
+    spaceArmedRef.current =
+      clean && e.target instanceof HTMLElement ? { rowId, el: e.target } : null;
+  }, [selectedId, filteredTree]);
+
+  // Act on the focused row, since the selection may be filtered or collapsed.
+  const navigate = useCallback((e: KeyboardEvent, rowId: number) => {
+    const node = findNodeInTree(filteredTree, rowId);
+    if (!node) return;
+    if (shouldToggle(e.key, node, expandedIds.has(rowId))) {
+      e.preventDefault();
+      toggleExpanded(rowId);
+      return;
+    }
+    const target = navigationTarget(e.key, node, filteredTree, visibleNodeIds);
+    // Preserve native scrolling at the boundaries.
+    if (target === undefined || target === rowId) return;
+    e.preventDefault();
+    selectAndFocus(target);
+  }, [filteredTree, expandedIds, visibleNodeIds, selectAndFocus, toggleExpanded]);
+
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
     const rowId = rowIdFromEvent(e);
     if (rowId === null) return;
-
     if (e.key === ' ') {
-      // Arm Space activation only on a modifier-free keydown, so Ctrl/Alt/Meta
-      // combinations (and modifiers released before keyup) never toggle.
-      const clean = !(e.altKey || e.ctrlKey || e.metaKey);
-      // Suppress the native click only when the keyup activation will actually
-      // toggle: the activation is gated on the selection, so preventing the
-      // default with nothing selected would make Space a dead key on branch
-      // rows (native click suppressed, no toggle).
-      const toggleable = clean && selectedId !== null && Boolean(findNodeInTree(filteredTree, rowId)?.hasChildren);
-      if (toggleable) e.preventDefault();
-      // A held key repeats: the press keeps the binding of its first keydown,
-      // so a repeat cannot re-arm a cancelled press or adopt the row that
-      // navigation moved the focus to in the meantime.
-      if (e.repeat) return;
-      const target = e.target as HTMLElement | null;
-      spaceArmedRef.current =
-        clean && target instanceof HTMLElement ? { rowId, el: target } : null;
+      handleSpaceDown(e, rowId);
       return;
     }
-
-    // Any other key interrupts a pending Space press. Shift is not an
-    // interrupting modifier, so Shift+Space behaves like a plain Space press.
-    if (e.key !== 'Shift') spaceArmedRef.current = null;
-
-    if (e.altKey || e.ctrlKey || e.metaKey) return;
-
-    if (selectedId === null) {
-      // If nothing selected and there are nodes, select first
-      if (visibleNodeIds.length > 0 && (e.key === 'ArrowDown' || e.key === 'Home')) {
-        e.preventDefault();
-        selectAndFocus(visibleNodeIds[0]);
-      }
+    if (e.key !== 'Shift') cancelSpacePress();
+    if (hasShortcutModifier(e)) return;
+    if (selectedId !== null) {
+      navigate(e, rowId);
       return;
     }
-
-    const currentNode = findNodeInTree(filteredTree, rowId);
-    if (!currentNode) return;
-    const currentIndex = visibleNodeIds.indexOf(rowId);
-
-    switch (e.key) {
-      case 'ArrowDown':
-        if (currentIndex < visibleNodeIds.length - 1) {
-          e.preventDefault();
-          selectAndFocus(visibleNodeIds[currentIndex + 1]);
-        }
-        break;
-
-      case 'ArrowUp':
-        if (currentIndex > 0) {
-          e.preventDefault();
-          selectAndFocus(visibleNodeIds[currentIndex - 1]);
-        }
-        break;
-
-      case 'ArrowRight':
-        if (currentNode.hasChildren && !expandedIds.has(rowId)) {
-          e.preventDefault();
-          toggleExpanded(rowId);
-        } else if (currentNode.hasChildren && expandedIds.has(rowId) && currentNode.children.length > 0) {
-          e.preventDefault();
-          selectAndFocus(currentNode.children[0].id);
-        }
-        break;
-
-      case 'ArrowLeft':
-        if (currentNode.hasChildren && expandedIds.has(rowId)) {
-          e.preventDefault();
-          toggleExpanded(rowId);
-        } else if (currentNode.parent_id != null && findNodeInTree(filteredTree, currentNode.parent_id)) {
-          // buildCategoryTree promotes a node whose parent is missing from the
-          // data to a root but keeps the stale parent_id, so the parent must
-          // be resolved in the tree before it can be focused or selected.
-          e.preventDefault();
-          selectAndFocus(currentNode.parent_id);
-        }
-        break;
-
-      case 'Home': {
-        const first = visibleNodeIds[0];
-        if (first !== undefined && first !== rowId) {
-          e.preventDefault();
-          selectAndFocus(first);
-        }
-        break;
-      }
-
-      case 'End': {
-        const last = visibleNodeIds[visibleNodeIds.length - 1];
-        if (last !== undefined && last !== rowId) {
-          e.preventDefault();
-          selectAndFocus(last);
-        }
-        break;
-      }
-
-      case 'Enter':
-        // Enter toggles on keydown; preventDefault suppresses the native
-        // button activation (click) so the node is not also selected
-        if (currentNode.hasChildren) {
-          e.preventDefault();
-          toggleExpanded(rowId);
-        }
-        break;
+    if (visibleNodeIds.length > 0 && (e.key === 'ArrowDown' || e.key === 'Home')) {
+      e.preventDefault();
+      selectAndFocus(visibleNodeIds[0]);
     }
-  }, [selectedId, visibleNodeIds, filteredTree, expandedIds, selectAndFocus, toggleExpanded]);
+  }, [handleSpaceDown, cancelSpacePress, selectedId, navigate, visibleNodeIds, selectAndFocus]);
 
   const handleKeyUp = useCallback((e: KeyboardEvent) => {
     if (e.key !== ' ') {
@@ -317,21 +282,21 @@ export const CategoryTreeView = memo(function CategoryTreeView({
     }
     const armed = spaceArmedRef.current;
     spaceArmedRef.current = null;
-    if (armed === null) return;
-    // Activate only when the clean press and the release happened on the same row
     const rowId = rowIdFromEvent(e);
-    if (rowId === null || rowId !== armed.rowId) return;
-    // The press belongs to one DOM node and only that node releases it: focus
-    // moving anywhere else, including a re-render that replaced the row,
-    // retires the press. A detached node can never be the active element, so
-    // one comparison covers both cases.
-    if (document.activeElement !== armed.el) return;
-    // Mirrors the keydown guard: a modifier held at any point (including one
-    // released before keyup) cancels the activation.
-    if (e.altKey || e.ctrlKey || e.metaKey || selectedId === null) return;
-    const currentNode = findNodeInTree(filteredTree, armed.rowId);
-    if (!currentNode) return;
-    if (currentNode.hasChildren) {
+    // Nested buttons keep their native keyboard behavior.
+    if (rowId === null) return;
+    // Cancelled press: suppress the native click, which a release would still
+    // deliver to the row button and could overwrite a draft edit.
+    if (
+      armed === null ||
+      rowId !== armed.rowId ||
+      document.activeElement !== armed.el ||
+      hasShortcutModifier(e)
+    ) {
+      e.preventDefault();
+      return;
+    }
+    if (selectedId !== null && findNodeInTree(filteredTree, rowId)?.hasChildren) {
       e.preventDefault();
       toggleExpanded(armed.rowId);
     }

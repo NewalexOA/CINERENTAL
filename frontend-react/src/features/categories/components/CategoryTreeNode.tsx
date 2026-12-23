@@ -67,26 +67,7 @@ export const CategoryTreeNode = memo(function CategoryTreeNode({
           )}
           style={{ paddingLeft: `${depth * 16 + 8}px` }}
         >
-          {/* Expand/collapse button */}
-          {node.hasChildren ? (
-            <CollapsibleTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-6 w-6 p-0 hover:bg-transparent"
-                aria-label={isExpanded ? "Свернуть" : "Развернуть"}
-                tabIndex={-1}
-              >
-                {isExpanded ? (
-                  <ChevronDown className="h-4 w-4" />
-                ) : (
-                  <ChevronRight className="h-4 w-4" />
-                )}
-              </Button>
-            </CollapsibleTrigger>
-          ) : (
-            <div className="w-5" />
-          )}
+          <ExpandButton hasChildren={node.hasChildren} isExpanded={isExpanded} />
 
           {/* Clickable row content */}
           <button
@@ -103,16 +84,7 @@ export const CategoryTreeNode = memo(function CategoryTreeNode({
               isSelected && "bg-transparent hover:bg-transparent"
             )}
           >
-            {/* Folder/file icon */}
-            {node.hasChildren ? (
-              isExpanded ? (
-                <FolderOpen className="h-4 w-4 text-warning shrink-0" />
-              ) : (
-                <Folder className="h-4 w-4 text-warning shrink-0" />
-              )
-            ) : (
-              <FileText className="h-4 w-4 text-muted-foreground shrink-0" />
-            )}
+            <CategoryIcon hasChildren={node.hasChildren} isExpanded={isExpanded} />
 
             {/* Category name */}
             <span className="flex-1 truncate text-sm">{node.name}</span>
@@ -164,3 +136,32 @@ export const CategoryTreeNode = memo(function CategoryTreeNode({
     </div>
   );
 });
+
+interface BranchProps {
+  hasChildren: boolean;
+  isExpanded: boolean;
+}
+
+function ExpandButton({ hasChildren, isExpanded }: BranchProps) {
+  if (!hasChildren) return <div className="w-5" />;
+  const Chevron = isExpanded ? ChevronDown : ChevronRight;
+  return (
+    <CollapsibleTrigger asChild>
+      <Button
+        variant="ghost"
+        size="icon"
+        className="h-6 w-6 p-0 hover:bg-transparent"
+        aria-label={isExpanded ? "Свернуть" : "Развернуть"}
+        tabIndex={-1}
+      >
+        <Chevron className="h-4 w-4" />
+      </Button>
+    </CollapsibleTrigger>
+  );
+}
+
+function CategoryIcon({ hasChildren, isExpanded }: BranchProps) {
+  if (!hasChildren) return <FileText className="h-4 w-4 text-muted-foreground shrink-0" />;
+  const Icon = isExpanded ? FolderOpen : Folder;
+  return <Icon className="h-4 w-4 text-warning shrink-0" />;
+}

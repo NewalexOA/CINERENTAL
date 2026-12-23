@@ -6,6 +6,7 @@ import { Category, CategoryCreate } from '../../../types/category';
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogFooter,
@@ -101,6 +102,9 @@ export function SubcategoriesDialog({
         <DialogContent className="sm:max-w-[700px]">
           <DialogHeader>
             <DialogTitle>Подкатегории: {parentCategory?.name}</DialogTitle>
+            <DialogDescription className="sr-only">
+              Добавьте подкатегорию или выберите в таблице действие для существующей подкатегории.
+            </DialogDescription>
           </DialogHeader>
 
           <div className="flex justify-end mb-4">
