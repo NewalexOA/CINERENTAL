@@ -24,7 +24,6 @@ from backend.core.logging import configure_logging
 from backend.core.scheduler import setup_scheduler
 from backend.core.templates import static_files
 from backend.exceptions import BusinessError
-from backend.repositories import ScanSessionRepository
 from backend.web.router import web_router
 
 
@@ -51,13 +50,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     await init_redis()
 
     # Setup scheduler for background tasks (only in non-testing environment)
-    if settings.ENVIRONMENT != 'testing':
+    if settings.ENVIRONMENT != 'testing' and settings.SCHEDULER_ENABLED:
+        if settings.WORKERS_COUNT > 1:
+            logger.warning(
+                f'Scheduler enabled with WORKERS_COUNT={settings.WORKERS_COUNT}; '
+                'every worker process runs its own scheduler'
+            )
 
-        def get_scan_session_repository() -> ScanSessionRepository:
-            db = AsyncSessionLocal()
-            return ScanSessionRepository(db)
-
-        setup_scheduler(app, get_scan_session_repository)
+        setup_scheduler(app, AsyncSessionLocal)
         logger.info('Scheduled background tasks')
 
     yield

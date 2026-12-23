@@ -65,6 +65,7 @@ class BookingService:
         quantity: int = 1,
         notes: Optional[str] = None,
         project_id: Optional[int] = None,
+        commit: bool = True,
     ) -> Booking:
         """Create new booking.
 
@@ -78,6 +79,9 @@ class BookingService:
             quantity: Quantity of equipment items (default: 1)
             notes: Additional notes (optional)
             project_id: Project ID (optional)
+            commit: Commit the transaction. Pass False to keep the booking
+                in the current transaction and commit it together with the
+                caller's other operations.
 
         Returns:
             Created booking with related objects loaded
@@ -202,7 +206,7 @@ class BookingService:
                 notes=notes,
                 project_id=project_id,
             )
-            created_booking = await self.repository.create(booking)
+            created_booking = await self.repository.create(booking, commit=commit)
 
             # Load related objects
             return await self.get_booking_with_relations(created_booking.id)
@@ -501,21 +505,43 @@ class BookingService:
         Raises:
             NotFoundError: If booking is not found
         """
-        # First check if booking exists
-        booking = await self.get_booking(booking_id)
-        if not booking:
-            raise NotFoundError(f'Booking with ID {booking_id} not found')
+        session = self.repository.session
+        try:
+            # First check if booking exists
+            booking = await self.get_booking(booking_id)
 
-        # Delete the booking directly instead of changing status
-        await self.repository.delete(booking_id)
+            # Lock the equipment row before deleting the booking so the lock
+            # order matches BookingService.change_status and
+            # EquipmentService.change_status.
+            if booking.booking_status in (
+                BookingStatus.ACTIVE,
+                BookingStatus.OVERDUE,
+            ):
+                await session.execute(
+                    select(Equipment.id)
+                    .where(Equipment.id == booking.equipment_id)
+                    .with_for_update()
+                )
 
-        # Release equipment for ACTIVE and OVERDUE bookings alike.
-        if booking.booking_status in (BookingStatus.ACTIVE, BookingStatus.OVERDUE):
-            await self.equipment_service.change_status(
-                booking.equipment_id,
-                EquipmentStatus.AVAILABLE,
-                exclude_booking_id=booking.id,
-            )
+            # Delete the booking directly instead of changing status
+            await self.repository.delete(booking_id, commit=False)
+
+            # Release equipment for ACTIVE and OVERDUE bookings alike.
+            if booking.booking_status in (
+                BookingStatus.ACTIVE,
+                BookingStatus.OVERDUE,
+            ):
+                await self.equipment_service.change_status(
+                    booking.equipment_id,
+                    EquipmentStatus.AVAILABLE,
+                    exclude_booking_id=booking.id,
+                    commit=False,
+                )
+
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            raise
 
     @staticmethod
     def validate_activation(booking: Booking) -> None:

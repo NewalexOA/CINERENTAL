@@ -443,3 +443,369 @@ async def test_filter_by_equipment_query(
     pagination_response = response.json()
     bookings = pagination_response['items']
     assert any(b['equipment_id'] == test_equipment.id for b in bookings)
+
+
+BOOKING_RESPONSE_FIELDS = {
+    'id',
+    'equipment_id',
+    'client_id',
+    'start_date',
+    'end_date',
+    'total_amount',
+    'quantity',
+    'project_id',
+    'booking_status',
+    'payment_status',
+    'created_at',
+    'updated_at',
+    'equipment_name',
+    'client_name',
+    'project_name',
+}
+
+
+async def _create_booking_for_patch(
+    async_client: AsyncClient,
+    test_client: Any,
+    test_equipment: Any,
+    start_date: datetime,
+    end_date: datetime,
+) -> Dict[str, Any]:
+    """Create a booking through the API and return its response body."""
+    payload = {
+        'client_id': test_client.id,
+        'equipment_id': test_equipment.id,
+        'start_date': start_date.isoformat(),
+        'end_date': end_date.isoformat(),
+        'total_amount': 300.00,
+    }
+    response = await async_client.post('/api/v1/bookings/', json=payload)
+    assert response.status_code == status.HTTP_201_CREATED
+    return cast(Dict[str, Any], response.json())
+
+
+def _assert_extra_forbidden(detail: Any, field: str) -> None:
+    """Assert validation detail has an extra_forbidden error for the field."""
+    assert isinstance(detail, list)
+    matching = [
+        item
+        for item in detail
+        if isinstance(item, dict)
+        and item.get('type') == 'extra_forbidden'
+        and list(item.get('loc', [])) == ['body', field]
+    ]
+    assert matching, f'No extra_forbidden for {field}: {detail}'
+
+
+@async_test
+async def test_patch_booking_rejects_booking_status(
+    async_client: AsyncClient, test_client: Any, test_equipment: Any
+) -> None:
+    """PATCH /bookings/{id} must reject booking_status with 400."""
+    start_date = datetime.now() + timedelta(days=1)
+    end_date = start_date + timedelta(days=3)
+    booking = await _create_booking_for_patch(
+        async_client, test_client, test_equipment, start_date, end_date
+    )
+    booking_id = booking['id']
+    url = f'/api/v1/bookings/{booking_id}'
+
+    before = await async_client.get(url)
+    assert before.status_code == status.HTTP_200_OK
+    assert before.json()['booking_status'] == 'ACTIVE'
+    assert before.json()['payment_status'] == 'PENDING'
+
+    response = await async_client.patch(url, json={'booking_status': 'COMPLETED'})
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    _assert_extra_forbidden(response.json()['detail'], 'booking_status')
+
+    after = await async_client.get(url)
+    assert after.status_code == status.HTTP_200_OK
+    assert after.json()['booking_status'] == 'ACTIVE'
+    assert after.json()['payment_status'] == 'PENDING'
+
+
+@async_test
+async def test_patch_booking_rejects_payment_status(
+    async_client: AsyncClient, test_client: Any, test_equipment: Any
+) -> None:
+    """PATCH /bookings/{id} must reject payment_status with 400."""
+    start_date = datetime.now() + timedelta(days=1)
+    end_date = start_date + timedelta(days=3)
+    booking = await _create_booking_for_patch(
+        async_client, test_client, test_equipment, start_date, end_date
+    )
+    booking_id = booking['id']
+    url = f'/api/v1/bookings/{booking_id}'
+
+    before = await async_client.get(url)
+    assert before.status_code == status.HTTP_200_OK
+    assert before.json()['booking_status'] == 'ACTIVE'
+    assert before.json()['payment_status'] == 'PENDING'
+
+    response = await async_client.patch(url, json={'payment_status': 'PAID'})
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    _assert_extra_forbidden(response.json()['detail'], 'payment_status')
+
+    after = await async_client.get(url)
+    assert after.status_code == status.HTTP_200_OK
+    assert after.json()['booking_status'] == 'ACTIVE'
+    assert after.json()['payment_status'] == 'PENDING'
+
+
+@async_test
+async def test_patch_booking_rejects_project_id(
+    async_client: AsyncClient, test_client: Any, test_equipment: Any
+) -> None:
+    """PATCH /bookings/{id} must reject project_id with 400."""
+    start_date = datetime.now() + timedelta(days=1)
+    end_date = start_date + timedelta(days=3)
+    booking = await _create_booking_for_patch(
+        async_client, test_client, test_equipment, start_date, end_date
+    )
+    booking_id = booking['id']
+    url = f'/api/v1/bookings/{booking_id}'
+
+    before = await async_client.get(url)
+    assert before.status_code == status.HTTP_200_OK
+    assert before.json()['booking_status'] == 'ACTIVE'
+    assert before.json()['payment_status'] == 'PENDING'
+
+    response = await async_client.patch(url, json={'project_id': 1})
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    _assert_extra_forbidden(response.json()['detail'], 'project_id')
+
+    after = await async_client.get(url)
+    assert after.status_code == status.HTTP_200_OK
+    assert after.json()['booking_status'] == 'ACTIVE'
+    assert after.json()['payment_status'] == 'PENDING'
+
+
+@async_test
+async def test_patch_booking_rejects_unknown_field(
+    async_client: AsyncClient, test_client: Any, test_equipment: Any
+) -> None:
+    """PATCH /bookings/{id} rejects an arbitrary unknown field with 400."""
+    start_date = datetime.now() + timedelta(days=1)
+    end_date = start_date + timedelta(days=3)
+    booking = await _create_booking_for_patch(
+        async_client, test_client, test_equipment, start_date, end_date
+    )
+    booking_id = booking['id']
+    url = f'/api/v1/bookings/{booking_id}'
+
+    before = await async_client.get(url)
+    assert before.status_code == status.HTTP_200_OK
+
+    response = await async_client.patch(url, json={'notes': 'x'})
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    _assert_extra_forbidden(response.json()['detail'], 'notes')
+
+    after = await async_client.get(url)
+    assert after.status_code == status.HTTP_200_OK
+    assert after.json() == before.json()
+
+
+@async_test
+async def test_patch_booking_rejects_status_with_valid_field(
+    async_client: AsyncClient, test_client: Any, test_equipment: Any
+) -> None:
+    """PATCH with quantity plus booking_status returns 400 and no changes."""
+    start_date = datetime.now() + timedelta(days=1)
+    end_date = start_date + timedelta(days=3)
+    booking = await _create_booking_for_patch(
+        async_client, test_client, test_equipment, start_date, end_date
+    )
+    booking_id = booking['id']
+    url = f'/api/v1/bookings/{booking_id}'
+
+    before = await async_client.get(url)
+    assert before.status_code == status.HTTP_200_OK
+    assert before.json()['quantity'] == 1
+
+    response = await async_client.patch(
+        url, json={'quantity': 2, 'booking_status': 'COMPLETED'}
+    )
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    _assert_extra_forbidden(response.json()['detail'], 'booking_status')
+
+    after = await async_client.get(url)
+    assert after.status_code == status.HTTP_200_OK
+    assert after.json()['booking_status'] == 'ACTIVE'
+    assert after.json()['payment_status'] == 'PENDING'
+    assert after.json()['quantity'] == 1
+
+
+@async_test
+async def test_patch_booking_updates_quantity(
+    async_client: AsyncClient, test_client: Any, test_equipment: Any
+) -> None:
+    """PATCH /bookings/{id} with quantity returns updated BookingResponse."""
+    start_date = datetime.now() + timedelta(days=1)
+    end_date = start_date + timedelta(days=3)
+    booking = await _create_booking_for_patch(
+        async_client, test_client, test_equipment, start_date, end_date
+    )
+    booking_id = booking['id']
+    url = f'/api/v1/bookings/{booking_id}'
+
+    response = await async_client.patch(url, json={'quantity': 2})
+    assert response.status_code == status.HTTP_200_OK
+
+    body = cast(Dict[str, Any], response.json())
+    assert set(body.keys()) == BOOKING_RESPONSE_FIELDS
+    assert body['id'] == booking_id
+    assert body['quantity'] == 2
+
+
+@async_test
+async def test_patch_booking_updates_dates(
+    async_client: AsyncClient, test_client: Any, test_equipment: Any
+) -> None:
+    """PATCH /bookings/{id} with valid dates returns updated BookingResponse."""
+    start_date = datetime.now() + timedelta(days=1)
+    end_date = start_date + timedelta(days=3)
+    booking = await _create_booking_for_patch(
+        async_client, test_client, test_equipment, start_date, end_date
+    )
+    booking_id = booking['id']
+    url = f'/api/v1/bookings/{booking_id}'
+
+    new_start = datetime.now(timezone.utc) + timedelta(days=10)
+    new_end = new_start + timedelta(days=3)
+    response = await async_client.patch(
+        url,
+        json={
+            'start_date': new_start.isoformat(),
+            'end_date': new_end.isoformat(),
+        },
+    )
+    assert response.status_code == status.HTTP_200_OK
+
+    body = cast(Dict[str, Any], response.json())
+    assert set(body.keys()) == BOOKING_RESPONSE_FIELDS
+    assert datetime.fromisoformat(body['start_date']) == new_start
+    assert datetime.fromisoformat(body['end_date']) == new_end
+
+
+@async_test
+async def test_patch_booking_rejects_zero_quantity(
+    async_client: AsyncClient, test_client: Any, test_equipment: Any
+) -> None:
+    """PATCH /bookings/{id} with quantity=0 returns 400."""
+    start_date = datetime.now() + timedelta(days=1)
+    end_date = start_date + timedelta(days=3)
+    booking = await _create_booking_for_patch(
+        async_client, test_client, test_equipment, start_date, end_date
+    )
+    url = f'/api/v1/bookings/{booking["id"]}'
+
+    response = await async_client.patch(url, json={'quantity': 0})
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+
+@async_test
+async def test_patch_booking_rejects_start_after_end(
+    async_client: AsyncClient, test_client: Any, test_equipment: Any
+) -> None:
+    """PATCH /bookings/{id} with start_date after end_date returns 400."""
+    start_date = datetime.now() + timedelta(days=1)
+    end_date = start_date + timedelta(days=3)
+    booking = await _create_booking_for_patch(
+        async_client, test_client, test_equipment, start_date, end_date
+    )
+    url = f'/api/v1/bookings/{booking["id"]}'
+
+    later = datetime.now(timezone.utc) + timedelta(days=12)
+    earlier = datetime.now(timezone.utc) + timedelta(days=10)
+    response = await async_client.patch(
+        url,
+        json={
+            'start_date': later.isoformat(),
+            'end_date': earlier.isoformat(),
+        },
+    )
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+
+@async_test
+async def test_patch_booking_overlap_returns_500(
+    async_client: AsyncClient, test_client: Any, test_equipment: Any
+) -> None:
+    """PATCH /bookings/{id} into another booking's range returns 500 as today."""
+    start_a = datetime.now(timezone.utc) + timedelta(days=1)
+    end_a = start_a + timedelta(days=2)
+    booking_a = await _create_booking_for_patch(
+        async_client, test_client, test_equipment, start_a, end_a
+    )
+
+    start_b = start_a + timedelta(days=10)
+    end_b = start_b + timedelta(days=2)
+    await _create_booking_for_patch(
+        async_client, test_client, test_equipment, start_b, end_b
+    )
+
+    url = f'/api/v1/bookings/{booking_a["id"]}'
+    response = await async_client.patch(
+        url,
+        json={
+            'start_date': start_b.isoformat(),
+            'end_date': end_b.isoformat(),
+        },
+    )
+    assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+
+
+@async_test
+async def test_patch_booking_not_found(async_client: AsyncClient) -> None:
+    """PATCH /bookings/{id} for a missing booking returns 404."""
+    response = await async_client.patch('/api/v1/bookings/9999', json={'quantity': 2})
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+@async_test
+async def test_patch_booking_empty_body_keeps_booking(
+    async_client: AsyncClient, test_client: Any, test_equipment: Any
+) -> None:
+    """PATCH /bookings/{id} with an empty body returns 200 without changes."""
+    start_date = datetime.now() + timedelta(days=1)
+    end_date = start_date + timedelta(days=3)
+    booking = await _create_booking_for_patch(
+        async_client, test_client, test_equipment, start_date, end_date
+    )
+    booking_id = booking['id']
+    url = f'/api/v1/bookings/{booking_id}'
+
+    before = await async_client.get(url)
+    assert before.status_code == status.HTTP_200_OK
+
+    response = await async_client.patch(url, json={})
+    assert response.status_code == status.HTTP_200_OK
+
+    body = cast(Dict[str, Any], response.json())
+    assert set(body.keys()) == BOOKING_RESPONSE_FIELDS
+    before_body = cast(Dict[str, Any], before.json())
+    for field_name in BOOKING_RESPONSE_FIELDS:
+        assert body[field_name] == before_body[field_name]
+
+
+@async_test
+async def test_patch_booking_rejects_year_out_of_range(
+    async_client: AsyncClient, test_client: Any, test_equipment: Any
+) -> None:
+    """PATCH /bookings/{id} with a year outside 2020-2100 returns 400."""
+    start_date = datetime.now() + timedelta(days=1)
+    end_date = start_date + timedelta(days=3)
+    booking = await _create_booking_for_patch(
+        async_client, test_client, test_equipment, start_date, end_date
+    )
+    url = f'/api/v1/bookings/{booking["id"]}'
+
+    response = await async_client.patch(
+        url,
+        json={
+            'start_date': '0026-04-19T10:00:00',
+            'end_date': '0026-04-25T18:00:00',
+        },
+    )
+    assert response.status_code == status.HTTP_400_BAD_REQUEST

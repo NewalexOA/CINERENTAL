@@ -27,6 +27,7 @@ services:
       - LOG_LEVEL=${LOG_LEVEL:-info}
       - ALLOWED_HOSTS=${ALLOWED_HOSTS:-localhost,127.0.0.1}
       - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:5173,http://localhost:3000}
+      - SCHEDULER_ENABLED=${SCHEDULER_ENABLED:-false}
     volumes:
       - media_volume:/app/media
     deploy:

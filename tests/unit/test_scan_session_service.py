@@ -1,14 +1,33 @@
 """Unit tests for scan session service."""
 
-from datetime import datetime, timezone
+import os
+import time
+from datetime import datetime, timedelta, timezone
 from typing import Any
+from unittest.mock import patch
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.models import ScanSession
+from backend.repositories import ScanSessionRepository
 from backend.services import ScanSessionService
 
 pytestmark = pytest.mark.asyncio
+
+
+def _fixed_datetime_class(fixed: datetime, calls: list[Any]) -> type[datetime]:
+    """Build a datetime subclass whose now() returns a fixed instant."""
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> Any:
+            calls.append(tz)
+            if tz is None:
+                return fixed.replace(tzinfo=None)
+            return fixed.astimezone(tz)
+
+    return FixedDateTime
 
 
 async def test_create_session(
@@ -187,3 +206,185 @@ async def test_clean_expired_sessions(
     await db_session.delete(expired_session)
     await db_session.delete(valid_session)
     await db_session.commit()
+
+
+async def test_create_with_expiration_returns_aware_utc() -> None:
+    """create_with_expiration stores expires_at as timezone-aware UTC."""
+    before = datetime.now(timezone.utc)
+    session = ScanSession.create_with_expiration(name='Aware Session', days=7)
+    after = datetime.now(timezone.utc)
+
+    assert session.expires_at.tzinfo == timezone.utc
+    assert session.expires_at.utcoffset() == timedelta(0)
+    expected_min = before + timedelta(days=7) - timedelta(seconds=5)
+    expected_max = after + timedelta(days=7) + timedelta(seconds=5)
+    assert expected_min <= session.expires_at <= expected_max
+
+
+async def test_active_session_lists_hide_expired_and_deleted(
+    db_session: AsyncSession,
+    scan_session_repository: ScanSessionRepository,
+    test_user: Any,
+) -> None:
+    """get_all_active and get_by_user exclude expired, equal and deleted rows."""
+    fixed = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
+    active = ScanSession(
+        name='Active Session',
+        user_id=test_user.id,
+        items=[],
+        expires_at=fixed + timedelta(days=1),
+    )
+    expired = ScanSession(
+        name='Expired Session',
+        user_id=test_user.id,
+        items=[],
+        expires_at=fixed - timedelta(days=1),
+    )
+    boundary = ScanSession(
+        name='Boundary Session',
+        user_id=test_user.id,
+        items=[],
+        expires_at=fixed,
+    )
+    deleted = ScanSession(
+        name='Deleted Session',
+        user_id=test_user.id,
+        items=[],
+        expires_at=fixed + timedelta(days=1),
+        deleted_at=fixed,
+    )
+    created = [active, expired, boundary, deleted]
+    db_session.add_all(created)
+    await db_session.commit()
+    for item in created:
+        await db_session.refresh(item)
+
+    try:
+        calls: list[Any] = []
+        with patch(
+            'backend.repositories.scan_session.datetime',
+            _fixed_datetime_class(fixed, calls),
+        ):
+            all_active_ids = {
+                item.id for item in await scan_session_repository.get_all_active()
+            }
+            user_session_ids = {
+                item.id
+                for item in await scan_session_repository.get_by_user(test_user.id)
+            }
+
+        assert active.id in all_active_ids
+        assert expired.id not in all_active_ids
+        assert boundary.id not in all_active_ids
+        assert deleted.id not in all_active_ids
+
+        assert active.id in user_session_ids
+        assert expired.id not in user_session_ids
+        assert boundary.id not in user_session_ids
+        assert deleted.id not in user_session_ids
+        assert calls == [timezone.utc, timezone.utc]
+    finally:
+        for item in created:
+            await db_session.delete(item)
+        await db_session.commit()
+
+
+async def test_clean_expired_default_now_uses_aware_utc(
+    db_session: AsyncSession,
+    scan_session_repository: ScanSessionRepository,
+    test_user: Any,
+) -> None:
+    """clean_expired() without now uses fixed aware UTC clock."""
+    fixed = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
+    expired = ScanSession(
+        name='Expired Default Now',
+        user_id=test_user.id,
+        items=[],
+        expires_at=fixed - timedelta(hours=1),
+    )
+    boundary = ScanSession(
+        name='Boundary Default Now',
+        user_id=test_user.id,
+        items=[],
+        expires_at=fixed,
+    )
+    active = ScanSession(
+        name='Active Default Now',
+        user_id=test_user.id,
+        items=[],
+        expires_at=fixed + timedelta(hours=1),
+    )
+    created = [expired, boundary, active]
+    db_session.add_all(created)
+    await db_session.commit()
+    for item in created:
+        await db_session.refresh(item)
+
+    try:
+        calls: list[Any] = []
+        with patch(
+            'backend.repositories.scan_session.datetime',
+            _fixed_datetime_class(fixed, calls),
+        ):
+            cleaned = await scan_session_repository.clean_expired()
+
+        assert cleaned == 2
+        assert calls == [timezone.utc]
+        assert expired.deleted_at is not None
+        assert boundary.deleted_at is not None
+        assert active.deleted_at is None
+    finally:
+        for item in created:
+            await db_session.delete(item)
+        await db_session.commit()
+
+
+async def test_naive_now_is_treated_as_utc_under_non_utc_local_tz(
+    db_session: AsyncSession,
+    scan_session_repository: ScanSessionRepository,
+    test_user: Any,
+) -> None:
+    """Naive now is interpreted as UTC even when local TZ is not UTC."""
+    fixed = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
+    naive_now = datetime(2026, 12, 22, 12, 0, 0)
+    expired = ScanSession(
+        name='Expired Naive UTC',
+        user_id=test_user.id,
+        items=[],
+        expires_at=fixed - timedelta(hours=1),
+    )
+    active = ScanSession(
+        name='Active Naive UTC',
+        user_id=test_user.id,
+        items=[],
+        expires_at=fixed + timedelta(hours=1),
+    )
+    created = [expired, active]
+    db_session.add_all(created)
+    await db_session.commit()
+    for item in created:
+        await db_session.refresh(item)
+
+    original_tz = os.environ.get('TZ')
+    try:
+        os.environ['TZ'] = 'Europe/Moscow'
+        time.tzset()
+
+        expired_ids = {
+            item.id for item in await scan_session_repository.get_expired(naive_now)
+        }
+        assert expired_ids == {expired.id}
+
+        cleaned = await scan_session_repository.clean_expired(naive_now)
+        assert cleaned == 1
+        assert expired.deleted_at is not None
+        assert active.deleted_at is None
+    finally:
+        if original_tz is None:
+            os.environ.pop('TZ', None)
+        else:
+            os.environ['TZ'] = original_tz
+        time.tzset()
+        for item in created:
+            await db_session.delete(item)
+        await db_session.commit()

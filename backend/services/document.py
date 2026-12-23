@@ -97,6 +97,7 @@ class DocumentService:
         document_id: int,
         file_path: Optional[str] = None,
         notes: Optional[str] = None,
+        status: Optional[DocumentStatus] = None,
     ) -> Document:
         """Update document.
 
@@ -104,26 +105,44 @@ class DocumentService:
             document_id: Document ID
             file_path: New file path (optional)
             notes: New notes (optional)
+            status: New status (optional)
 
         Returns:
             Updated document
 
         Raises:
             ValueError: If document not found
-            DocumentError: If document update fails
+            StatusTransitionError: If status transition not allowed
         """
         # Get document
         document = await self.repository.get(document_id)
         if not document:
             raise ValueError(f'Document with ID {document_id} not found')
 
-        # Update fields
-        if file_path is not None:
-            document.file_path = file_path
-        if notes is not None:
-            document.notes = notes
+        if status is not None and not self._is_valid_status_transition(
+            document.status, status
+        ):
+            raise StatusTransitionError(
+                f'Invalid status transition from {document.status} to {status}',
+                document.status,
+                status,
+            )
 
-        return await self.repository.update(document)
+        try:
+            # Update fields
+            if file_path is not None:
+                document.file_path = file_path
+            if notes is not None:
+                document.notes = notes
+            if status is not None:
+                document.status = status
+
+            updated_document = await self.repository.update(document, commit=False)
+            await self.session.commit()
+            return updated_document
+        except Exception:
+            await self.session.rollback()
+            raise
 
     async def change_status(
         self,

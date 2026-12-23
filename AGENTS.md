@@ -105,13 +105,22 @@ cd ACT-Rental-Launcher
             result = await self.session.execute(query)
             return result.scalar_one_or_none()
 
-        async def soft_delete(self, id: Union[int, UUID]) -> Optional[ModelType]:
+        # commit=False path; legacy default commit=True is a documented exception:
+        # see docs/architecture/transaction-boundaries.md
+        async def soft_delete(
+            self, id: Union[int, UUID], commit: bool = True
+        ) -> Optional[ModelType]:
             instance = await self.get(id)
             if instance:
                 instance.deleted_at = datetime.now(timezone.utc)
-                await self.session.commit()
+                await self.session.flush()
+                await self.session.refresh(instance)
             return instance
     ```
+
+The example shows the `commit=False` path. The default `commit=True`
+conditional commit/rollback behavior is a documented legacy exception in
+[docs/architecture/transaction-boundaries.md](docs/architecture/transaction-boundaries.md).
 
 **Service Pattern** (backend/services/equipment.py):
 
@@ -541,21 +550,57 @@ npm run dev  # Starts Vite dev server on port 5173
 ### Service → Repository → Database Transaction Pattern
 
     ```python
-    async def create_equipment(self, **kwargs) -> EquipmentResponse:
-        # Business validation
-        await self.category_service.get_category(category_id)  # Validate FK
+    async def create_booking_endpoint(booking: BookingCreate, db: AsyncSession):
+        booking_service = BookingService(db)
+        try:
+            # Composite scenario: service and repository only flush
+            created = await booking_service.create_booking(
+                client_id=booking.client_id,
+                equipment_id=booking.equipment_id,
+                start_date=booking.start_date,
+                end_date=booking.end_date,
+                total_amount=float(booking.total_amount),
+                deposit_amount=float(booking.total_amount) * 0.2,
+                commit=False,
+            )
+            response = await _booking_to_response(created, db)
 
-        # Generate/validate barcode
-        barcode = await self.barcode_service.generate_barcode()
-
-        # Create via repository (handles transaction)
-        equipment = Equipment(name=name, category_id=category_id, barcode=barcode)
-        db_equipment = await self.repository.create(equipment)
-
-        # Load relationships and return response
-        loaded_equipment = await self._load_equipment_with_category(db_equipment)
-        return EquipmentResponse.model_validate(loaded_equipment)
+            # Scenario boundary owns the single transaction
+            await db.commit()
+            return response
+        except Exception:
+            await db.rollback()
+            raise
     ```
+
+Rule: repositories read, write, and `flush`; they do not call `commit` or
+`rollback`. The scenario boundary (service or HTTP handler) performs one
+`commit` on success and `rollback` on error paths that can follow a write;
+pre-write validation errors that made no writes may return without an explicit
+rollback (the request-scoped session is closed afterwards). Methods
+participating in a composite scenario accept `commit: bool = True`; with
+`commit=False` they only `flush` (and `refresh`), never `commit` or `rollback`,
+and the caller owns the transaction. See
+[docs/architecture/transaction-boundaries.md](docs/architecture/transaction-boundaries.md)
+for the full rule, matrix of owners, and exception list.
+
+Explicit exceptions/debt kept by current code:
+
+- `BaseRepository.create/update/delete/soft_delete` and
+  `BookingRepository.update` keep default `commit=True` for simple CRUD
+  callers; composite flows pass `commit=False`.
+- `GlobalBarcodeSequenceRepository.increment_sequence`
+  (`backend/repositories/global_barcode.py:64`) commits the barcode sequence.
+- `ScanSessionRepository.clean_expired`
+  (`backend/repositories/scan_session.py:122-124`) owns its transaction by
+  decision B4.
+- `EquipmentService.regenerate_barcode` (`backend/services/equipment.py:599`)
+  performs a direct commit on the session.
+- `POST /api/v1/bookings/batch` and `POST /projects/` with bookings commit
+  per item and keep partial success.
+
+See [docs/architecture/transaction-boundaries.md](docs/architecture/transaction-boundaries.md)
+for the full rule, matrix of owners, and exception list.
 
 ---
 

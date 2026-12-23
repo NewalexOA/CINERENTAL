@@ -1,4 +1,5 @@
 #!/bin/bash
+set -euo pipefail
 
 # Wait for dependencies
 ./docker/wait-for.sh postgres db 5432
@@ -8,10 +9,10 @@
 alembic upgrade head
 
 # Debug output
-echo "Current environment: $ENVIRONMENT"
+echo "Current environment: ${ENVIRONMENT:-}"
 
 # Seed data based on environment
-if [ "$ENVIRONMENT" = "development" ]; then
+if [ "${ENVIRONMENT:-}" = "development" ]; then
     # Check if extended data file exists
     if [ -f "backend/scripts/extended_data.json" ]; then
         echo "Found extended data file, seeding extended dataset..."

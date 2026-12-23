@@ -58,6 +58,11 @@ class Settings(BaseSettings):
     COMPANY_EMAIL: str = os.environ.get('COMPANY_EMAIL', 'info@actfilm.ru')
     ENVIRONMENT: str = os.environ.get('ENVIRONMENT', 'development')
     DEBUG: bool = os.environ.get('DEBUG', 'true').lower() in ('true', '1', 't')
+    SCHEDULER_ENABLED: bool = os.environ.get('SCHEDULER_ENABLED', 'false').lower() in (
+        'true',
+        '1',
+        't',
+    )
     SECRET_KEY: str = Field(
         os.environ.get('SECRET_KEY', DEFAULT_SECRET_KEY),
         description='Secret key for security',

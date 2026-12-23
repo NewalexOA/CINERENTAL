@@ -31,6 +31,7 @@ from backend.schemas import (
     CategoryWithEquipmentCount,
 )
 from backend.services import CategoryService
+from backend.services.category import PARENT_ID_UNSET
 
 categories_router: APIRouter = APIRouter()
 
@@ -55,11 +56,16 @@ async def _update_category_impl(
     """
     service = CategoryService(session)
     try:
+        parent_id = (
+            category.parent_id
+            if 'parent_id' in category.model_fields_set
+            else PARENT_ID_UNSET
+        )
         db_category = await service.update_category(
             category_id=category_id,
             name=category.name,
             description=category.description,
-            parent_id=category.parent_id,
+            parent_id=parent_id,
             show_in_print_overview=category.show_in_print_overview,
         )
         return CategoryResponse.model_validate(db_category)

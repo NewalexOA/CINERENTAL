@@ -827,6 +827,8 @@ class BookingRepository(BaseRepository[Booking]):
             instance: Booking instance to update
             commit: Commit the transaction. When False the change is only
                 flushed, so a caller can commit several updates atomically.
+                On exception with commit=False the error propagates without
+                an internal rollback and the caller owns the transaction.
 
         Returns:
             Updated booking instance
@@ -839,5 +841,6 @@ class BookingRepository(BaseRepository[Booking]):
                 await self.session.commit()
             return instance
         except Exception as e:
-            await self.session.rollback()
+            if commit:
+                await self.session.rollback()
             raise e

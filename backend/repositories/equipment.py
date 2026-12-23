@@ -326,16 +326,19 @@ class EquipmentRepository(BaseRepository[Equipment]):
         """
         return await super().get(id=id, include_deleted=include_deleted)
 
-    async def delete(self, id: Union[int, UUID]) -> bool:
+    async def delete(self, id: Union[int, UUID], commit: bool = True) -> bool:
         """Delete equipment by ID.
 
         Args:
             id: Equipment ID
+            commit: Commit the transaction. When False the DELETE is executed
+                without commit, so the caller can commit several operations
+                atomically.
 
         Returns:
             True if equipment was deleted, False otherwise
         """
-        return await super().delete(id=id)
+        return await super().delete(id=id, commit=commit)
 
     async def get_bookings(self, equipment_id: int) -> List[Booking]:
         """Get equipment bookings.
