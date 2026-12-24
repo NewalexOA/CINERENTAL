@@ -352,9 +352,9 @@ async def test_parallel_acceptance_and_mixed_put_both_succeed(
 
     Both requests start together behind a barrier and target the same
     booking: acceptance completes it and the PUT raises its quantity from 1
-    to 2. If the PUT wins the lock it succeeds; if acceptance wins, the PUT
-    sees the accepted COMPLETED position and is rejected with 400 (story 9
-    merge rule). Neither order may deadlock or return 5xx.
+    to 2. If the PUT wins the lock it succeeds; if acceptance wins, it also
+    auto-completes the shipment, so the PUT is rejected with 400 because the
+    shipment is COMPLETED. Neither order may deadlock or return 5xx.
     """
     sessions = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
     barrier = asyncio.Barrier(2)
@@ -391,12 +391,16 @@ async def test_parallel_acceptance_and_mixed_put_both_succeed(
             400,
         ), f'round {round_number + 1}: PUT {update.status_code}: {update.text}'
         if update.status_code == 400:
-            assert 'Quantity' in update.text, update.text
+            assert 'shipment_status_forbidden' in update.text, update.text
         else:
             assert update.json()['quantity'] == 2, update.text
         async with sessions() as check:
             stored = await check.get(Booking, booking.id)
+            stored_shipment = await check.get(Shipment, booking.shipment_id)
             assert stored is not None
+            assert stored_shipment is not None
             assert stored.booking_status == BookingStatus.COMPLETED
             assert stored.actual_return_date is not None
+            assert stored.deleted_at is not None
+            assert stored_shipment.status == ShipmentStatus.COMPLETED
             assert stored.quantity == (2 if update.status_code == 200 else 1)

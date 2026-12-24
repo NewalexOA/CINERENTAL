@@ -983,12 +983,17 @@ class BookingRepository(BaseRepository[Booking]):
         await self.session.flush()
         return int(getattr(result, 'rowcount', 0) or 0)
 
-    async def complete_positions_for_shipment(self, shipment_id: int) -> int:
-        """Move non-final live positions of one shipment to COMPLETED.
+    async def apply_completion_cascade(self, shipment_id: int) -> None:
+        """Apply the AD-21 completion cascade to live positions of one shipment.
 
-        Positions already in COMPLETED/CANCELLED keep their status. Flush-only.
+        Live positions are rows with ``removed_from_shipment_at IS NULL``
+        regardless of ``bookings.deleted_at``. Non-final statuses become
+        ``COMPLETED``; live positions with ``deleted_at IS NULL`` receive the
+        server timestamp. ``actual_return_date``, ``removed_from_shipment_at``
+        and equipment are not touched. Flush-only: the caller owns the
+        transaction. Repeated calls are idempotent.
         """
-        stmt = (
+        await self.session.execute(
             update(Booking)
             .where(
                 Booking.shipment_id == shipment_id,
@@ -1000,17 +1005,7 @@ class BookingRepository(BaseRepository[Booking]):
             .values(booking_status=BookingStatus.COMPLETED)
             .execution_options(synchronize_session='fetch')
         )
-        result = await self.session.execute(stmt)
-        await self.session.flush()
-        return int(getattr(result, 'rowcount', 0) or 0)
-
-    async def soft_delete_positions_for_shipment(self, shipment_id: int) -> int:
-        """Set deleted_at on live positions of one shipment where NULL.
-
-        Does not touch ``removed_from_shipment_at``, ``actual_return_date`` or
-        equipment. Flush-only.
-        """
-        stmt = (
+        await self.session.execute(
             update(Booking)
             .where(
                 Booking.shipment_id == shipment_id,
@@ -1020,9 +1015,7 @@ class BookingRepository(BaseRepository[Booking]):
             .values(deleted_at=func.now())
             .execution_options(synchronize_session='fetch')
         )
-        result = await self.session.execute(stmt)
         await self.session.flush()
-        return int(getattr(result, 'rowcount', 0) or 0)
 
     async def lock_by_project(self, project_id: int) -> List[Booking]:
         """Lock all bookings of a project ordered by ascending ID (AD-7)."""

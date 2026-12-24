@@ -607,6 +607,47 @@ describe('EquipmentAcceptancePanel', () => {
     expect(toast.success).toHaveBeenCalled();
   });
 
+  it('invalidates equipment caches for cascade-affected positions from the response', async () => {
+    const project = makeProject({
+      bookings: [makeBooking({ id: 1, equipment_name: 'Камера Sony' })],
+    });
+    const shipment = makeShipment(project);
+    const cascadeAffected = makeBooking({
+      id: 2,
+      equipment_id: 200,
+      booking_status: BookingStatus.COMPLETED,
+      actual_return_date: '2026-05-17T00:00:00Z',
+    });
+    const updated = {
+      ...shipment,
+      bookings: [
+        ...(shipment.bookings ?? []),
+        cascadeAffected as unknown as ShipmentBooking,
+      ],
+    };
+    const applySpy = vi
+      .spyOn(shipmentsService, 'applyAcceptance')
+      .mockResolvedValue(updated);
+    const { invalidateSpy } = renderPanel(project);
+    await openPanel();
+
+    fireEvent.click(acceptButton(1));
+    fireEvent.click(submitButton());
+
+    await waitFor(() => expect(applySpy).toHaveBeenCalled());
+    for (const queryKey of [
+      queryKeys.shipments.list(project.id),
+      queryKeys.equipment.history(100),
+      queryKeys.equipment.detail(100),
+      queryKeys.equipment.history(200),
+      queryKeys.equipment.detail(200),
+    ]) {
+      await waitFor(() =>
+        expect(invalidateSpy).toHaveBeenCalledWith({ queryKey }),
+      );
+    }
+  });
+
   it('names the action by database state and shows the session mark in the button', async () => {
     const project = makeProject({
       bookings: [
