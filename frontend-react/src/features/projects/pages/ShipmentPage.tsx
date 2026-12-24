@@ -442,6 +442,10 @@ export default function ShipmentPage() {
       shipment.end_date,
     );
     if (periodChanged) {
+      if (!isShipmentMutableStatus(shipment.status)) {
+        toast.error('Даты завершённой или отменённой отгрузки изменить нельзя');
+        return;
+      }
       if (!editForm.start_date || !editForm.end_date) {
         toast.error('Укажите обе даты периода отгрузки');
         return;
@@ -786,7 +790,7 @@ export default function ShipmentPage() {
                   });
                   setEditFormDirty(true);
                 }}
-                disabled={isSubmitting}
+                disabled={isSubmitting || !canModifyPositions}
               />
             </div>
             <div className="space-y-2">

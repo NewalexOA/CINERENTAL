@@ -57,7 +57,7 @@ function makeShipment(project: Project): ShipmentWithBookings {
     contact_client_name: project.client_name ?? '',
     start_date: project.start_date ?? '2026-02-12T09:00:00Z',
     end_date: project.end_date ?? '2026-05-31T12:00:00Z',
-    status: ShipmentStatus.DRAFT,
+    status: ShipmentStatus.BOOKED,
     bookings: bookings as unknown as ShipmentBooking[],
   };
 }
@@ -245,7 +245,7 @@ describe('AddEquipmentPanel — partial success', () => {
       contact_client_name: 'Черных Максим',
       start_date: '2026-02-12T09:00:00Z',
       end_date: '2026-05-31T12:00:00Z',
-      status: ShipmentStatus.DRAFT,
+      status: ShipmentStatus.BOOKED,
       bookings: [],
     };
     const create = vi.spyOn(bookingsService, 'create').mockResolvedValue({} as Booking);

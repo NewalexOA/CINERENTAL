@@ -990,11 +990,6 @@ async def test_acceptance_mid_failure_rolls_back_all_changes(
     )
     assert added.status_code == 201, added.text
     booking_ids = [shipment['bookings'][0]['id'], added.json()['id']]
-    activated = await async_client.patch(
-        f"/api/v1/projects/{project['id']}/shipments/{shipment['id']}",
-        json={'status': 'ACTIVE'},
-    )
-    assert activated.status_code == 200, activated.text
 
     original = AcceptanceOperations._set_equipment_status
     calls = {'count': 0}
@@ -1291,16 +1286,8 @@ async def test_change_status_rolls_back_equipment_status_on_update_failure(
         async_client, project['id'], equipment_id, start, end
     )
     booking_id = shipment['bookings'][0]['id']
-    activate_shipment = await async_client.patch(
-        f"/api/v1/projects/{project['id']}/shipments/{shipment['id']}",
-        json={'status': 'ACTIVE'},
-    )
-    assert activate_shipment.status_code == 200, activate_shipment.text
-    activate_booking = await async_client.patch(
-        f'/api/v1/bookings/{booking_id}/status',
-        json={'booking_status': 'ACTIVE'},
-    )
-    assert activate_booking.status_code == 200, activate_booking.text
+    equipment.status = EquipmentStatus.RENTED
+    await db_session.commit()
 
     async def failing_update(
         self: BookingRepository, instance: Booking, commit: bool = True
@@ -1368,7 +1355,7 @@ async def test_period_change_partial_conflicts_in_one_shipment(
         shipment_start=new_start,
         shipment_end=new_end,
     )
-    assert blocker['status'] == 'DRAFT'
+    assert blocker['status'] == 'BOOKED'
 
     changed = await async_client.patch(
         f"/api/v1/projects/{project['id']}/shipments/{shipment['id']}",
@@ -1409,11 +1396,6 @@ async def test_quantity_increase_open_position_allowed_then_acceptance_rejects(
         async_client, project['id'], equipment.id, start, end
     )
     booking_id = shipment['bookings'][0]['id']
-    activate_shipment = await async_client.patch(
-        f"/api/v1/projects/{project['id']}/shipments/{shipment['id']}",
-        json={'status': 'ACTIVE'},
-    )
-    assert activate_shipment.status_code == 200, activate_shipment.text
 
     merged = await async_client.put(
         f'/api/v1/bookings/{booking_id}', json={'quantity': 2}

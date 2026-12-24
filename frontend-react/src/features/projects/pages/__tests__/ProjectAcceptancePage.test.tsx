@@ -99,7 +99,7 @@ function makeProject(overrides: Partial<Project> = {}): Project {
         contact_client_name: 'Черных Максим',
         start_date: '2026-05-18T09:00:00Z',
         end_date: '2026-05-20T09:00:00Z',
-        status: ShipmentStatus.DRAFT,
+        status: ShipmentStatus.BOOKED,
       },
     ],
     ...overrides,
@@ -196,7 +196,7 @@ describe('ProjectAcceptancePage — header', () => {
     await screen.findByTestId('acceptance-list');
     const meta = screen.getByTestId('acceptance-page-meta');
     expect(meta).toHaveTextContent('Завершен');
-    expect(meta).not.toHaveTextContent('Черновик');
+    expect(meta).not.toHaveTextContent('Бронь');
   });
 
   it('keeps the session counters in the panel summary, not the header', async () => {
@@ -227,7 +227,9 @@ describe('ProjectAcceptancePage — header', () => {
     first.unmount();
 
     const activeProject = makeProject({ status: ProjectStatus.ACTIVE });
-    renderPage(activeProject, '/projects/10/shipments/102/acceptance');
+    renderPage(activeProject, '/projects/10/shipments/102/acceptance', {
+      102: ShipmentStatus.CANCELLED,
+    });
     expect(await screen.findByText('Приёмка недоступна для этой отгрузки')).toBeInTheDocument();
     expect(screen.queryByTestId('acceptance-list')).not.toBeInTheDocument();
   });

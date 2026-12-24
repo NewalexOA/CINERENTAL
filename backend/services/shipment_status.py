@@ -10,12 +10,15 @@ from datetime import datetime, timezone
 from typing import Callable, Iterable, List, Optional
 
 from loguru import logger
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.core.timezone_utils import ensure_timezone_aware
 from backend.models import Booking, BookingStatus, Shipment, ShipmentStatus
 from backend.repositories import BookingRepository
+from backend.repositories.locking import (
+    lock_live_bookings_for_shipments,
+    lock_unfinished_shipments,
+)
 
 FINAL_SHIPMENT_STATUSES = (
     ShipmentStatus.COMPLETED,
@@ -50,8 +53,8 @@ def status_for_period(
     now: Optional[datetime] = None,
 ) -> ShipmentStatus:
     """Return the time-based shipment status for a non-empty shipment."""
-    current = ensure_timezone_aware(now) if now is not None else datetime.now(
-        timezone.utc
+    current = (
+        ensure_timezone_aware(now) if now is not None else datetime.now(timezone.utc)
     )
     start = ensure_timezone_aware(start_date)
     end = ensure_timezone_aware(end_date)
@@ -82,9 +85,7 @@ def compute_shipment_status(
     if not live:
         return ShipmentStatus.BOOKED
 
-    has_returned = any(
-        booking.actual_return_date is not None for booking in live
-    )
+    has_returned = any(booking.actual_return_date is not None for booking in live)
     all_closed = all(is_position_closed(booking) for booking in live)
     if has_returned and all_closed:
         return ShipmentStatus.COMPLETED
@@ -103,38 +104,21 @@ async def sync_shipment_statuses(
     when a shipment becomes COMPLETED, and commits once.  Returns the number
     of changed shipments.
     """
-    current = ensure_timezone_aware(now) if now is not None else datetime.now(
-        timezone.utc
+    current = (
+        ensure_timezone_aware(now) if now is not None else datetime.now(timezone.utc)
     )
     session = session_factory()
     try:
-        shipments_result = await session.execute(
-            select(Shipment)
-            .where(
-                Shipment.deleted_at.is_(None),
-                Shipment.status.notin_(FINAL_SHIPMENT_STATUSES),
-            )
-            .order_by(Shipment.id.asc())
-            .with_for_update()
-        )
-        shipments = list(shipments_result.scalars().all())
+        shipments = await lock_unfinished_shipments(session)
         if not shipments:
             return 0
 
         shipment_ids = [shipment.id for shipment in shipments]
-        bookings_result = await session.execute(
-            select(Booking)
-            .where(
-                Booking.shipment_id.in_(shipment_ids),
-                Booking.removed_from_shipment_at.is_(None),
-            )
-            .order_by(Booking.id.asc())
-            .with_for_update()
-        )
+        live_bookings = await lock_live_bookings_for_shipments(session, shipment_ids)
         live_by_shipment: dict[int, List[Booking]] = {
             shipment_id: [] for shipment_id in shipment_ids
         }
-        for booking in bookings_result.scalars().all():
+        for booking in live_bookings:
             live_by_shipment[booking.shipment_id].append(booking)
 
         booking_repository = BookingRepository(session)

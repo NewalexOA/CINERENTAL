@@ -601,6 +601,13 @@ class ShipmentService:
                 previous_start = shipment.start_date
                 previous_end = shipment.end_date
                 new_start, new_end = requested_period
+                period_changed = not (
+                    same_minute_utc(new_start, previous_start)
+                    and same_minute_utc(new_end, previous_end)
+                )
+                if period_changed:
+                    # AD-15: dates of COMPLETED/CANCELLED shipments are frozen.
+                    BookingService.ensure_shipment_writable(shipment)
                 candidates = [
                     booking
                     for booking in positions
@@ -728,11 +735,19 @@ class ShipmentService:
                             'requested_status': new_status.value,
                         },
                     )
+                if shipment.status == ShipmentStatus.COMPLETED:
+                    raise ValidationError(
+                        'Shipment in status COMPLETED cannot be cancelled',
+                        details={
+                            'project_id': project_id,
+                            'shipment_id': shipment_id,
+                            'current_status': shipment.status.value,
+                            'requested_status': new_status.value,
+                        },
+                    )
                 if shipment.status != ShipmentStatus.CANCELLED:
                     shipment.status = ShipmentStatus.CANCELLED
-                    await self.booking_repository.apply_completion_cascade(
-                        shipment_id
-                    )
+                    await self.booking_repository.apply_completion_cascade(shipment_id)
                     manual_cancelled = True
 
             if not manual_cancelled and shipment.status != ShipmentStatus.CANCELLED:

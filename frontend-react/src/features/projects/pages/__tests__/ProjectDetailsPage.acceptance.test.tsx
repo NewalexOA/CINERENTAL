@@ -71,7 +71,7 @@ function makeProject(overrides: Partial<Project> = {}): Project {
         contact_client_name: 'Клиент',
         start_date: '2026-05-10T09:00:00Z',
         end_date: '2026-05-17T12:00:00Z',
-        status: ShipmentStatus.DRAFT,
+        status: ShipmentStatus.BOOKED,
       },
     ],
     ...overrides,
@@ -135,7 +135,7 @@ describe('ProjectDetailsPage — shipments card', () => {
     expect(screen.getByTestId('shipment-row-1')).toHaveTextContent('Отгрузка №1');
     expect(screen.getByTestId('shipment-row-1')).toHaveTextContent('Клиент');
     expect(screen.getByTestId('shipment-row-1')).toHaveTextContent('10.05.2026 – 17.05.2026');
-    expect(screen.getByTestId('shipment-row-1')).toHaveTextContent('Черновик');
+    expect(screen.getByTestId('shipment-row-1')).toHaveTextContent('Бронь');
     expect(screen.getByTestId('shipment-row-2')).toHaveTextContent('Активен');
     // Equipment table is not rendered on the project card.
     expect(screen.queryByText('Камера Sony')).not.toBeInTheDocument();

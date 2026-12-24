@@ -295,7 +295,7 @@ describe('ShipmentPage', () => {
     );
   });
 
-  it('updates contact and status through the edit dialog', async () => {
+  it('updates contact through the edit dialog without a manual status field', async () => {
     const { queryClient } = renderPage();
     await screen.findByText('Отгрузка №1');
     queryClient.setQueryData(queryKeys.equipment.history(100), []);
@@ -303,24 +303,21 @@ describe('ShipmentPage', () => {
     fireEvent.click(screen.getByTestId('edit-shipment-open'));
     const dialog = await screen.findByRole('dialog');
 
+    expect(within(dialog).queryByLabelText('Статус')).not.toBeInTheDocument();
+
     const contactTrigger = within(dialog).getByLabelText('Контактное лицо');
     openRadixSelect(contactTrigger);
     fireEvent.click(await screen.findByRole('option', { name: 'Иванова Анна' }));
-
-    const statusTrigger = within(dialog).getByLabelText('Статус');
-    openRadixSelect(statusTrigger);
-    fireEvent.click(await screen.findByRole('option', { name: 'Завершен' }));
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
 
     await waitFor(() => expect(shipmentsService.update).toHaveBeenCalledTimes(1));
     expect(shipmentsService.update).toHaveBeenCalledWith(10, 101, {
       contact_client_id: 2,
-      status: ShipmentStatus.COMPLETED,
     });
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(await screen.findByText('Иванова Анна')).toBeInTheDocument();
-    expect(screen.getByText('Завершен')).toBeInTheDocument();
+    expect(screen.getByText('Активен')).toBeInTheDocument();
     await waitFor(() => {
       expect(queryClient.getQueryState(queryKeys.equipment.history(100))?.isInvalidated).toBe(
         true,
@@ -419,47 +416,86 @@ describe('ShipmentPage', () => {
     );
   });
 
-  it('hides the acceptance button for DRAFT and CANCELLED shipments', async () => {
-    currentShipment = { ...currentShipment, status: ShipmentStatus.DRAFT };
-    const first = renderPage();
-    await screen.findByText('Отгрузка №1');
-    expect(screen.queryByTestId('acceptance-open')).not.toBeInTheDocument();
-    first.unmount();
-
+  it('hides the acceptance button for CANCELLED shipments', async () => {
     currentShipment = { ...currentShipment, status: ShipmentStatus.CANCELLED };
     renderPage();
     await screen.findByText('Отгрузка №1');
     expect(screen.queryByTestId('acceptance-open')).not.toBeInTheDocument();
   });
 
-  it('shows the acceptance button for COMPLETED shipments', async () => {
-    currentShipment = { ...currentShipment, status: ShipmentStatus.COMPLETED };
+  it.each([
+    ShipmentStatus.BOOKED,
+    ShipmentStatus.ACTIVE,
+    ShipmentStatus.OVERDUE,
+    ShipmentStatus.COMPLETED,
+  ])('shows the acceptance button for %s shipments', async (status) => {
+    currentShipment = { ...currentShipment, status };
     renderPage();
     await screen.findByText('Отгрузка №1');
     expect(screen.getByTestId('acceptance-open')).toBeInTheDocument();
+  });
+
+  it('hides the acceptance button immediately after cancelling the shipment', async () => {
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    expect(screen.getByTestId('acceptance-open')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('cancel-shipment-open'));
+    const dialog = await screen.findByTestId('cancel-shipment-dialog');
+    fireEvent.click(within(dialog).getByTestId('confirm-cancel-shipment'));
+
+    await waitFor(() =>
+      expect(shipmentsService.update).toHaveBeenCalledWith(10, 101, {
+        status: ShipmentStatus.CANCELLED,
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByTestId('cancel-shipment-dialog')).not.toBeInTheDocument(),
+    );
+    expect(await screen.findByText('Отменен')).toBeInTheDocument();
+    expect(screen.queryByTestId('acceptance-open')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('cancel-shipment-open')).not.toBeInTheDocument();
   });
 
   it.each([
-    ['Черновик', ShipmentStatus.DRAFT],
-    ['Отменен', ShipmentStatus.CANCELLED],
-  ])('hides the acceptance button immediately after saving %s', async (label, status) => {
+    ShipmentStatus.BOOKED,
+    ShipmentStatus.ACTIVE,
+    ShipmentStatus.OVERDUE,
+  ])('shows the cancel action for %s shipments', async (status) => {
+    currentShipment = { ...currentShipment, status };
     renderPage();
     await screen.findByText('Отгрузка №1');
-    expect(screen.getByTestId('acceptance-open')).toBeInTheDocument();
+    expect(screen.getByTestId('cancel-shipment-open')).toBeInTheDocument();
+  });
+
+  it.each([ShipmentStatus.COMPLETED, ShipmentStatus.CANCELLED])(
+    'hides the cancel action for %s shipments',
+    async (status) => {
+      currentShipment = { ...currentShipment, status };
+      renderPage();
+      await screen.findByText('Отгрузка №1');
+      expect(screen.queryByTestId('cancel-shipment-open')).not.toBeInTheDocument();
+    },
+  );
+
+  it('does not offer a manual status choice in the edit dialog', async () => {
+    renderPage();
+    await screen.findByText('Отгрузка №1');
     fireEvent.click(screen.getByTestId('edit-shipment-open'));
     const dialog = await screen.findByRole('dialog');
-    openRadixSelect(within(dialog).getByLabelText('Статус'));
-    fireEvent.click(await screen.findByRole('option', { name: label }));
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
-
-    await waitFor(() => expect(shipmentsService.update).toHaveBeenCalledWith(
-      10,
-      101,
-      { status },
-    ));
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(screen.queryByTestId('acceptance-open')).not.toBeInTheDocument();
+    expect(within(dialog).queryByLabelText('Статус')).not.toBeInTheDocument();
   });
+
+  it.each([ShipmentStatus.COMPLETED, ShipmentStatus.CANCELLED])(
+    'disables period editing for %s shipments',
+    async (status) => {
+      currentShipment = { ...currentShipment, status };
+      renderPage();
+      await screen.findByText('Отгрузка №1');
+      fireEvent.click(screen.getByTestId('edit-shipment-open'));
+      const dialog = await screen.findByRole('dialog');
+      expect(within(dialog).getByPlaceholderText('Выберите период')).toBeDisabled();
+    },
+  );
 
   it('derives position status from the shipment status, not the project status', async () => {
     vi.spyOn(projectsService, 'getById').mockResolvedValue({
@@ -718,7 +754,11 @@ describe('ShipmentPage', () => {
     expect(deleteSpy).not.toHaveBeenCalled();
   });
 
-  it.each([ShipmentStatus.DRAFT, ShipmentStatus.ACTIVE])(
+  it.each([
+    ShipmentStatus.BOOKED,
+    ShipmentStatus.ACTIVE,
+    ShipmentStatus.OVERDUE,
+  ])(
     'deletes a position in a %s shipment after confirmation and refreshes caches',
     async (status) => {
       currentShipment = { ...currentShipment, status };

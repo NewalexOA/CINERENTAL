@@ -161,7 +161,7 @@ async def test_downgrade_guards_reject_unsafe_state(engine: AsyncEngine) -> None
                         start_date, end_date, status, deleted_at
                     ) VALUES (
                         :project_id, 2, 'Удалённая', :client_id,
-                        '2026-12-01T00:00:00Z', '2026-12-05T00:00:00Z', 'DRAFT', now()
+                        '2026-12-01T00:00:00Z', '2026-12-05T00:00:00Z', 'BOOKED', now()
                     )
                     '''
                 ),

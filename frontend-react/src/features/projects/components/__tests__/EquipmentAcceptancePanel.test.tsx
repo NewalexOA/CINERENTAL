@@ -356,20 +356,29 @@ afterEach(() => {
 });
 
 describe('EquipmentAcceptancePanel', () => {
-  it('renders the panel for ACTIVE and COMPLETED shipments and refuses other statuses', async () => {
-    for (const status of [ProjectStatus.ACTIVE, ProjectStatus.COMPLETED]) {
-      const { unmount } = renderPanel(makeProject({ status }));
+  it('renders the panel for BOOKED, ACTIVE, OVERDUE and COMPLETED shipments and refuses CANCELLED', async () => {
+    for (const status of [
+      ShipmentStatus.BOOKED,
+      ShipmentStatus.ACTIVE,
+      ShipmentStatus.OVERDUE,
+      ShipmentStatus.COMPLETED,
+    ]) {
+      const project = makeProject();
+      const shipment = makeShipment(project, SHIPMENT_ID, status);
+      const { unmount } = renderPanel(project, SHIPMENT_ID, shipment);
       await openPanel();
       expect(screen.getByTestId('acceptance-list')).toBeInTheDocument();
       unmount();
     }
 
-    for (const status of [ProjectStatus.DRAFT, ProjectStatus.CANCELLED]) {
-      const { unmount } = renderPanel(makeProject({ status }));
-      expect(screen.queryByTestId('acceptance-list')).not.toBeInTheDocument();
-      expect(screen.getByText('Приёмка недоступна для этой отгрузки')).toBeInTheDocument();
-      unmount();
-    }
+    const project = makeProject();
+    renderPanel(
+      project,
+      SHIPMENT_ID,
+      makeShipment(project, SHIPMENT_ID, ShipmentStatus.CANCELLED),
+    );
+    expect(screen.queryByTestId('acceptance-list')).not.toBeInTheDocument();
+    expect(screen.getByText('Приёмка недоступна для этой отгрузки')).toBeInTheDocument();
   });
 
   it('uses the selected shipment status and positions instead of project fields', async () => {

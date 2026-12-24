@@ -71,7 +71,7 @@ class BookingService:
 
     @staticmethod
     def ensure_shipment_writable(shipment: Shipment) -> None:
-        """Reject position writes for COMPLETED/CANCELLED shipments (AD-15)."""
+        """Reject position/date writes for COMPLETED/CANCELLED shipments (AD-15)."""
         if shipment.status not in (
             ShipmentStatus.BOOKED,
             ShipmentStatus.ACTIVE,

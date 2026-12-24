@@ -37,7 +37,8 @@ PREVIOUS_ACCEPTANCE_DATE = datetime(2026, 11, 10, 0, 0, tzinfo=timezone.utc)
 
 
 async def _make_project(db_session: AsyncSession, client: Client) -> Project:
-    start_date = datetime.now(timezone.utc) + timedelta(days=30)
+    # Running period: date-based status for open shipments is ACTIVE.
+    start_date = datetime.now(timezone.utc) - timedelta(days=1)
     project = Project(
         name=f'Auto-complete project {uuid4().hex[:8]}',
         client_id=client.id,
@@ -1132,13 +1133,13 @@ async def test_manual_booking_status_change_does_not_auto_complete(
 
 
 @pytest.mark.asyncio
-async def test_manual_shipment_patch_applies_cascade_and_is_idempotent(
+async def test_manual_shipment_patch_recalculates_and_cascades_once(
     async_client: AsyncClient,
     db_session: AsyncSession,
     test_client: Client,
     test_category: Category,
 ) -> None:
-    """Manual PATCH keeps AD-4 cascade via the shared helper and stays idempotent."""
+    """PATCH recalculates status, cascades once, rejects manual reopen."""
     project = await _make_project(db_session, test_client)
     shipment = await _make_shipment(db_session, project)
     active_equipment = await _make_equipment(
@@ -1147,6 +1148,9 @@ async def test_manual_shipment_patch_applies_cascade_and_is_idempotent(
     cancelled_equipment = await _make_equipment(
         db_session, test_category, status=EquipmentStatus.AVAILABLE
     )
+    # Returned (closed) live position in a non-final status plus a cancelled
+    # live position: all live positions are closed and one is returned, while
+    # the stored shipment status is stale ACTIVE.
     active_booking = await _make_booking(
         db_session,
         test_client,
@@ -1154,6 +1158,7 @@ async def test_manual_shipment_patch_applies_cascade_and_is_idempotent(
         project,
         shipment,
         status=BookingStatus.ACTIVE,
+        actual_return_date=datetime.now(timezone.utc),
     )
     cancelled_booking = await _make_booking(
         db_session,
@@ -1164,40 +1169,62 @@ async def test_manual_shipment_patch_applies_cascade_and_is_idempotent(
         status=BookingStatus.CANCELLED,
     )
 
-    first_patch = await async_client.patch(
-        f'/api/v1/projects/{project.id}/shipments/{shipment.id}',
-        json={'status': 'COMPLETED'},
-    )
+    cascade_calls: list[int] = []
+    original_cascade = BookingRepository.apply_completion_cascade
+
+    async def counting_cascade(self: BookingRepository, shipment_id: int) -> None:
+        cascade_calls.append(shipment_id)
+        await original_cascade(self, shipment_id)
+
+    with patch.object(
+        BookingRepository, 'apply_completion_cascade', new=counting_cascade
+    ):
+        first_patch = await async_client.patch(
+            f'/api/v1/projects/{project.id}/shipments/{shipment.id}',
+            json={'notes': 'trigger status recalculation'},
+        )
     assert first_patch.status_code == 200, first_patch.text
+    assert first_patch.json()['status'] == 'COMPLETED'
+    assert cascade_calls == [shipment.id]
     await db_session.refresh(shipment)
     await db_session.refresh(active_booking)
     await db_session.refresh(cancelled_booking)
     first_deleted_at = active_booking.deleted_at
+    cancelled_deleted_at = cancelled_booking.deleted_at
     assert shipment.status.value == 'COMPLETED'
     assert active_booking.booking_status == BookingStatus.COMPLETED
     assert active_booking.deleted_at is not None
     assert cancelled_booking.booking_status == BookingStatus.CANCELLED
     assert cancelled_booking.deleted_at is not None
 
-    repeat_patch = await async_client.patch(
-        f'/api/v1/projects/{project.id}/shipments/{shipment.id}',
-        json={'status': 'COMPLETED'},
-    )
+    cascade_calls.clear()
+    with patch.object(
+        BookingRepository, 'apply_completion_cascade', new=counting_cascade
+    ):
+        repeat_patch = await async_client.patch(
+            f'/api/v1/projects/{project.id}/shipments/{shipment.id}',
+            json={'notes': 'second recalculation'},
+        )
     assert repeat_patch.status_code == 200, repeat_patch.text
+    assert repeat_patch.json()['status'] == 'COMPLETED'
+    assert cascade_calls == []
     await db_session.refresh(active_booking)
+    await db_session.refresh(cancelled_booking)
     assert active_booking.deleted_at == first_deleted_at
+    assert cancelled_booking.deleted_at == cancelled_deleted_at
 
     reopen_patch = await async_client.patch(
         f'/api/v1/projects/{project.id}/shipments/{shipment.id}',
         json={'status': 'ACTIVE'},
     )
-    assert reopen_patch.status_code == 200, reopen_patch.text
+    assert reopen_patch.status_code == 400, reopen_patch.text
+    assert 'only CANCELLED' in reopen_patch.text
     await db_session.refresh(shipment)
     await db_session.refresh(active_booking)
     await db_session.refresh(cancelled_booking)
-    assert shipment.status.value == 'ACTIVE'
+    assert shipment.status.value == 'COMPLETED'
     assert active_booking.deleted_at == first_deleted_at
-    assert cancelled_booking.deleted_at is not None
+    assert cancelled_booking.deleted_at == cancelled_deleted_at
 
 
 @pytest.mark.asyncio

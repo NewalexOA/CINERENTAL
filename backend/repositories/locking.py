@@ -16,7 +16,7 @@ from typing import Dict, Iterable, List, Optional
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.models import Booking, Equipment, Project, Shipment
+from backend.models import Booking, Equipment, Project, Shipment, ShipmentStatus
 
 
 async def lock_project_row(session: AsyncSession, project_id: int) -> Optional[Project]:
@@ -87,6 +87,51 @@ async def lock_bookings_for_project(
     result = await session.execute(
         select(Booking)
         .where(Booking.project_id == project_id)
+        .order_by(Booking.id.asc())
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return list(result.scalars().all())
+
+
+async def lock_unfinished_shipments(session: AsyncSession) -> List[Shipment]:
+    """Lock non-deleted shipments in BOOKED/ACTIVE/OVERDUE, ascending id.
+
+    Used by the periodic shipment status sync so concurrent writers serialize
+    on the same lock order (shipments ascending, then their live positions).
+    """
+    result = await session.execute(
+        select(Shipment)
+        .where(
+            Shipment.deleted_at.is_(None),
+            Shipment.status.in_(
+                (
+                    ShipmentStatus.BOOKED,
+                    ShipmentStatus.ACTIVE,
+                    ShipmentStatus.OVERDUE,
+                )
+            ),
+        )
+        .order_by(Shipment.id.asc())
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return list(result.scalars().all())
+
+
+async def lock_live_bookings_for_shipments(
+    session: AsyncSession, shipment_ids: Iterable[int]
+) -> List[Booking]:
+    """Lock live positions of the given shipments, ascending booking id."""
+    ids = sorted(set(shipment_ids))
+    if not ids:
+        return []
+    result = await session.execute(
+        select(Booking)
+        .where(
+            Booking.shipment_id.in_(ids),
+            Booking.removed_from_shipment_at.is_(None),
+        )
         .order_by(Booking.id.asc())
         .with_for_update()
         .execution_options(populate_existing=True)
