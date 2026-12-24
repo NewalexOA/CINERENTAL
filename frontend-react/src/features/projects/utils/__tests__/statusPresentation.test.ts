@@ -80,8 +80,8 @@ describe('shipment status presentation', () => {
   });
 
   it('falls back to a neutral tone for an unknown shipment status', () => {
-    expect(getShipmentStatusPresentation('DRAFT')).toEqual({
-      label: 'DRAFT',
+    expect(getShipmentStatusPresentation('UNKNOWN')).toEqual({
+      label: 'UNKNOWN',
       tone: 'neutral',
     });
   });

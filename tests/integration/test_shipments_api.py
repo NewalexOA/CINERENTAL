@@ -1157,7 +1157,7 @@ async def test_patch_shipment_status_cascades_only_to_its_positions(
 
     # Manual status transitions other than CANCELLED are rejected and do not
     # touch positions.
-    for rejected_status in ('DRAFT', 'ACTIVE', 'COMPLETED'):
+    for rejected_status in ('BOOKED', 'ACTIVE', 'OVERDUE', 'COMPLETED'):
         rejected = await async_client.patch(
             f"/api/v1/projects/{project['id']}/shipments/{shipment_id}",
             json={'status': rejected_status},

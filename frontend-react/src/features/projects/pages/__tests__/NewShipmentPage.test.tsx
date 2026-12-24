@@ -7,7 +7,7 @@ import NewShipmentPage from '../NewShipmentPage';
 import { clientsService } from '../../../../services/clients';
 import { projectsService } from '../../../../services/projects';
 import { shipmentsService } from '../../../../services/shipments';
-import { ProjectStatus } from '../../../../types/project';
+import { ProjectStatus, ShipmentStatus } from '../../../../types/project';
 
 vi.mock('sonner', () => ({
   toast: {
@@ -97,7 +97,7 @@ const createdShipment = {
   contact_client_id: 1,
   start_date: projectFixture.start_date,
   end_date: projectFixture.end_date,
-  status: 'DRAFT',
+  status: ShipmentStatus.BOOKED,
   bookings: [
     {
       id: 1,
@@ -264,7 +264,9 @@ describe('NewShipmentPage — unified create editor', () => {
     vi.spyOn(projectsService, 'getById').mockResolvedValue({
       ...projectFixture,
       next_shipment_number: 7,
-      shipments: [{ id: 99, number: 99, name: 'Отгрузка №99', status: 'DRAFT' }],
+      shipments: [
+        { id: 99, number: 99, name: 'Отгрузка №99', status: ShipmentStatus.BOOKED },
+      ],
     } as never);
     renderPage();
 

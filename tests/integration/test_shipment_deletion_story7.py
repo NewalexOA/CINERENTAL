@@ -1009,13 +1009,13 @@ async def test_delete_position_boundary_ids_and_deleted_project(
 
 
 @pytest.mark.asyncio
-async def test_delete_position_in_draft_shipment_and_preserves_removed_marker(
+async def test_delete_position_in_booked_shipment_and_preserves_removed_marker(
     async_client: AsyncClient,
     db_session: AsyncSession,
     test_client: Client,
     test_category: Category,
 ) -> None:
-    """DRAFT positions delete cleanly without release; removed marker kept."""
+    """BOOKED positions delete cleanly without release; removed marker kept."""
     project = await _make_project(db_session, test_client)
     shipment = await _make_shipment(
         db_session, project, test_client, number=1, status=ShipmentStatus.BOOKED

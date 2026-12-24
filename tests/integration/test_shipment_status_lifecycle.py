@@ -31,7 +31,6 @@ MANUAL_REJECTED_STATUSES = (
     'ACTIVE',
     'OVERDUE',
     'COMPLETED',
-    'DRAFT',
 )
 
 
