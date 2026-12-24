@@ -4,12 +4,14 @@ import { ArrowLeft } from 'lucide-react';
 
 import { Button } from '../../../components/ui/button';
 import { AddEquipmentPanel } from '../components/AddEquipmentPanel';
-import { ProjectStatusBadge } from '../components/ProjectStatusBadge';
 import { useSelectedShipment } from '../hooks/useSelectedShipment';
-import { formatPeriod, positionsWord } from '../utils/addEquipmentSummary';
 
 /**
  * Equipment staging as a full page for a selected shipment.
+ *
+ * The unified editor owns the header, fields, cart, PATCH controller and cache
+ * invalidation (AD-18); the page only selects the shipment, renders navigation
+ * states and hands the completion callback over.
  *
  * Nested routes use the shipment id from the URL; the legacy
  * `/projects/:id/add-equipment` route resolves shipment number 1 among
@@ -22,7 +24,6 @@ export default function ProjectAddEquipmentPage() {
     project,
     shipment,
     shipmentDetail,
-    shipmentStatus,
     isProjectLoading,
     projectError,
     isShipmentLoading,
@@ -68,12 +69,6 @@ export default function ProjectAddEquipmentPage() {
     );
   }
 
-  const effectiveStatus = shipmentStatus ?? shipment.status;
-  const clientName = project.client_name ?? project.client?.name;
-  const positionsLabel = shipmentDetail
-    ? `${shipmentDetail.bookings.length} ${positionsWord(shipmentDetail.bookings.length)}`
-    : '—';
-
   return (
     <div className="flex h-full flex-col gap-4">
       <div className="flex shrink-0 flex-col gap-2">
@@ -86,42 +81,6 @@ export default function ProjectAddEquipmentPage() {
         >
           <ArrowLeft className="mr-1 h-3 w-3" /> Назад к отгрузке
         </Button>
-
-        <div className="min-w-0">
-          <h1 className="text-2xl font-bold tracking-tight">Добавить оборудование</h1>
-          <div
-            className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground"
-            data-testid="add-equipment-page-meta"
-          >
-            <span className="text-muted-foreground">Проект:</span>
-            <span className="font-semibold text-foreground">{project.name}</span>
-            <ProjectStatusBadge status={effectiveStatus} className="text-xs" />
-            {clientName && (
-              <>
-                <span aria-hidden="true" className="text-border">
-                  ·
-                </span>
-                <span className="text-muted-foreground">Клиент:</span>
-                <span>{clientName}</span>
-              </>
-            )}
-            <span aria-hidden="true" className="text-border">
-              ·
-            </span>
-            <span className="text-muted-foreground">Отгрузка:</span>
-            <span>{shipment.name}</span>
-            <span aria-hidden="true" className="text-border">
-              ·
-            </span>
-            <span className="text-muted-foreground">Период отгрузки:</span>
-            <span>{formatPeriod(shipment.start_date, shipment.end_date)}</span>
-            <span aria-hidden="true" className="text-border">
-              ·
-            </span>
-            <span className="text-muted-foreground">В отгрузке:</span>
-            <span>{positionsLabel}</span>
-          </div>
-        </div>
       </div>
 
       <div className="min-h-0 flex-1">
