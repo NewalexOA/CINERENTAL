@@ -1,4 +1,4 @@
-import { format } from 'date-fns';
+import { format, isSameMinute, parseISO } from 'date-fns';
 import { DATE_FORMAT } from '../../../lib/date-formats';
 import { CartEntry, isSerialized } from './equipmentCart';
 import { moscowCalendarDay } from './positionStatus';
@@ -98,10 +98,16 @@ export function cartBreakdown(
       continue;
     }
 
-    const matchesProjectPeriod =
-      Boolean(projectStart && projectEnd && entry.custom_start && entry.custom_end) &&
-      Date.parse(entry.custom_start!) === Date.parse(projectStart!) &&
-      Date.parse(entry.custom_end!) === Date.parse(projectEnd!);
+    let matchesProjectPeriod = false;
+    if (projectStart && projectEnd && entry.custom_start && entry.custom_end) {
+      try {
+        matchesProjectPeriod =
+          isSameMinute(parseISO(entry.custom_start), parseISO(projectStart)) &&
+          isSameMinute(parseISO(entry.custom_end), parseISO(projectEnd));
+      } catch {
+        matchesProjectPeriod = false;
+      }
+    }
     if (matchesProjectPeriod) {
       summary.projectDatePositions += 1;
     } else {

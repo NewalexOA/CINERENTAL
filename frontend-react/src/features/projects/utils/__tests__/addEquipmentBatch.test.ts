@@ -73,6 +73,18 @@ describe('addEquipmentBatchToProject', () => {
     });
   });
 
+  it('counts a custom period differing only in seconds as the project period', () => {
+    const entry = makeEntry({
+      use_project_dates: false,
+      custom_start: '2026-08-01T10:00:30.000Z',
+      custom_end: '2026-08-10T18:00:45.000Z'
+    });
+    expect(cartBreakdown([entry], PROJECT_START, PROJECT_END)).toMatchObject({
+      projectDatePositions: 1,
+      customDatePositions: 0
+    });
+  });
+
   it('creates a booking for a non-serialized item with no match', async () => {
     const deps = makeDeps();
     const result = await run([makeEntry({ quantity: 3 })], [], deps);

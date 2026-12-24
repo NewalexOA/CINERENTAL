@@ -167,7 +167,7 @@ describe('NewShipmentPage — unified create editor', () => {
     renderPage();
     expect(await screen.findByLabelText('Название отгрузки')).toBeInTheDocument();
     expect(screen.getByTestId('shipment-header-project')).toHaveTextContent('Проект: Проект RENTAL');
-    expect(screen.getByTestId('shipment-status')).toHaveTextContent('DRAFT');
+    expect(screen.getByTestId('shipment-status')).toHaveTextContent('Черновик');
     expect(screen.getByTestId('shipment-positions-count')).toHaveTextContent('0');
     expect(screen.getByLabelText('Название отгрузки')).toBeInTheDocument();
     expect(screen.getByLabelText('Клиент')).toBeInTheDocument();
@@ -175,6 +175,64 @@ describe('NewShipmentPage — unified create editor', () => {
     expect(screen.getByLabelText('Заметки')).toBeInTheDocument();
     expect(screen.queryByLabelText('Описание')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Применить даты ко всем/ })).not.toBeInTheDocument();
+  });
+
+  it('falls back to the highest existing shipment number when next_shipment_number is absent', async () => {
+    vi.spyOn(projectsService, 'getById').mockResolvedValue({
+      ...projectFixture,
+      next_shipment_number: undefined,
+      shipments: [
+        { id: 98, number: 4, name: 'Отгрузка №4', status: 'COMPLETED' },
+        { id: 99, number: 2, name: 'Отгрузка №2', status: 'COMPLETED' },
+      ],
+    } as never);
+    renderPage();
+
+    expect(await screen.findByLabelText('Название отгрузки')).toHaveValue('Отгрузка №5');
+  });
+
+  it.each([
+    ['both dates absent', { start_date: null, end_date: null }],
+    ['only start absent', { start_date: null, end_date: '2026-05-12T12:00:00Z' }],
+    ['only end absent', { start_date: '2026-05-10T09:00:00Z', end_date: null }]
+  ])('requires both shipment dates when the project plan period is incomplete (%s)', async (_label, dates) => {
+    vi.spyOn(projectsService, 'getById').mockResolvedValue({
+      ...projectFixture,
+      ...dates,
+    } as never);
+    renderPage();
+    await waitForPrefilledContact();
+    await addEquipment();
+
+    const periodInput = screen.getByLabelText('Даты отгрузки') as HTMLInputElement;
+    expect(periodInput.value).toBe('');
+    expect(createButton()).toBeDisabled();
+
+    fireEvent.change(periodInput, {
+      target: { value: '01.06.2026 10:00 - 02.06.2026 12:00' },
+    });
+    fireEvent.blur(periodInput);
+    await waitFor(() => expect(createButton()).toBeEnabled());
+  });
+
+  it('shows a client loading error with retry and unblocks creation after retry', async () => {
+    vi.spyOn(clientsService, 'getAll')
+      .mockRejectedValueOnce(new Error('Клиенты недоступны'))
+      .mockResolvedValue([{ id: 1, name: 'Иван', status: 'ACTIVE' }] as never);
+    renderPage();
+
+    expect(await screen.findByTestId('shipment-clients-error')).toHaveTextContent(
+      'Не удалось загрузить клиентов',
+    );
+    await addEquipment();
+    expect(createButton()).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
+    await waitFor(() =>
+      expect(screen.queryByTestId('shipment-clients-error')).not.toBeInTheDocument(),
+    );
+    await waitFor(() => expect(screen.getByRole('combobox')).toHaveTextContent('Иван'));
+    await waitFor(() => expect(createButton()).toBeEnabled());
   });
 
   it('prefills the next shipment number from project.next_shipment_number, active primary client and plan period', async () => {

@@ -61,17 +61,13 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function renderPage(initialState?: unknown) {
+function renderPage() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  const entry =
-    initialState === undefined
-      ? '/projects/new'
-      : { pathname: '/projects/new', state: initialState };
   render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[entry]}>
+      <MemoryRouter initialEntries={['/projects/new']}>
         <NewProjectPage />
       </MemoryRouter>
     </QueryClientProvider>,
@@ -221,11 +217,9 @@ describe('NewProjectPage — simplified project creation', () => {
     });
   });
 
-  it('pre-fills the project name from the scanner session name when provided', async () => {
-    renderPage({ sessionName: '  Смена в павильоне  ' });
-    expect(screen.getByPlaceholderText('Например: Съемка клипа')).toHaveValue(
-      'Смена в павильоне',
-    );
+  it('starts with an empty project name regardless of route state', async () => {
+    renderPage();
+    expect(screen.getByPlaceholderText('Например: Съемка клипа')).toHaveValue('');
   });
 
   it('keeps the existing validation error when name or client is empty', async () => {

@@ -99,15 +99,22 @@ function renderPanel(
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
 
-  const utils = render(
+  const renderTree = (currentShipment: ShipmentWithBookings) => (
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
-        <AddEquipmentPanel project={project} shipment={shipment} onDone={onDone} />
+        <AddEquipmentPanel project={project} shipment={currentShipment} onDone={onDone} />
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const utils = render(renderTree(shipment));
 
-  return { ...utils, onDone, queryClient };
+  return {
+    ...utils,
+    onDone,
+    queryClient,
+    rerenderWithShipment: (nextShipment: ShipmentWithBookings) =>
+      utils.rerender(renderTree(nextShipment))
+  };
 }
 
 beforeAll(() => {
@@ -994,6 +1001,12 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
       fireEvent.click(
         await screen.findByRole('button', { name: 'Добавить в корзину: Камера Sony' }),
       );
+      expect(toast.warning).toHaveBeenCalledWith(
+        'Отгрузка недоступна для добавления позиций',
+      );
+      expect(
+        within(screen.getByTestId('add-equipment-cart')).queryByTestId('cart-item-1'),
+      ).not.toBeInTheDocument();
       expect(screen.getByTestId('add-to-project')).toBeDisabled();
 
       const nameInput = screen.getByLabelText('Название отгрузки');
@@ -1020,4 +1033,140 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
       );
     },
   );
+
+  it('does not treat fast keystrokes and Enter in header fields as a barcode scan', async () => {
+    const lookup = vi.spyOn(equipmentService, 'getByBarcode');
+    renderPanel();
+
+    const notes = await screen.findByLabelText('Заметки');
+    for (const key of '00000000101') {
+      fireEvent.keyDown(notes, { key });
+    }
+    fireEvent.keyDown(notes, { key: 'Enter' });
+
+    expect(lookup).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('prefills notes from the existing shipment', async () => {
+    const project = makeProject();
+    const shipment = { ...makeShipment(project), notes: 'Забрать утром' };
+    renderPanel(project, shipment);
+
+    expect(await screen.findByLabelText('Заметки')).toHaveValue('Забрать утром');
+  });
+
+  it('disables the add button while any header PATCH is in flight', async () => {
+    const project = makeProject();
+    const shipment = makeShipment(project);
+    const request = deferred<ShipmentWithBookings>();
+    const update = vi.spyOn(shipmentsService, 'update').mockReturnValue(request.promise);
+    renderPanel(project, shipment);
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Добавить в корзину: Камера Sony' }),
+    );
+    expect(screen.getByTestId('add-to-project')).toBeEnabled();
+
+    const nameInput = screen.getByLabelText('Название отгрузки');
+    fireEvent.change(nameInput, { target: { value: 'Камера 1' } });
+    fireEvent.blur(nameInput);
+    await waitFor(() =>
+      expect(update).toHaveBeenCalledWith(10, 101, { name: 'Камера 1' }),
+    );
+    expect(screen.getByTestId('add-to-project')).toBeDisabled();
+
+    request.resolve({ ...shipment, name: 'Камера 1' });
+    await waitFor(() => expect(screen.getByTestId('add-to-project')).toBeEnabled());
+  });
+
+  it('keeps the add button disabled when the shipment has no saved period', async () => {
+    const project = makeProject();
+    const shipment = {
+      ...makeShipment(project),
+      start_date: null,
+      end_date: null
+    } as unknown as ShipmentWithBookings;
+    renderPanel(project, shipment);
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Добавить в корзину: Камера Sony' }),
+    );
+    expect(screen.getByTestId('add-to-project')).toBeDisabled();
+  });
+
+  it('syncs refreshed server positions and header fields from the parent prop', async () => {
+    const project = makeProject();
+    const shipment = {
+      ...makeShipment(project),
+      status: ShipmentStatus.ACTIVE,
+      notes: 'Старые заметки'
+    };
+    const update = vi.spyOn(bookingsService, 'update').mockResolvedValue({} as Booking);
+    vi.spyOn(bookingsService, 'create').mockResolvedValue({} as Booking);
+    const view = renderPanel(project, shipment);
+
+    const nameInput = await screen.findByLabelText('Название отгрузки');
+    fireEvent.change(nameInput, { target: { value: 'Мой черновик' } });
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Добавить в корзину: Кабель BNC' }),
+    );
+
+    const newStart = new Date(2026, 5, 3, 10, 0).toISOString();
+    const newEnd = new Date(2026, 5, 4, 12, 0).toISOString();
+    const refreshedBooking = makeExistingBooking(shipment, {
+      id: 901,
+      equipment_id: 2,
+      equipment_name: 'Кабель BNC',
+      quantity: 1,
+      start_date: newStart,
+      end_date: newEnd
+    });
+    view.rerenderWithShipment({
+      ...shipment,
+      name: 'Серверное имя',
+      notes: 'Новые заметки',
+      contact_client_id: 2,
+      contact_client_name: 'Анна',
+      start_date: newStart,
+      end_date: newEnd,
+      bookings: [refreshedBooking]
+    });
+
+    await waitFor(() =>
+      expect(screen.getByTestId('shipment-positions-count')).toHaveTextContent('1'),
+    );
+    expect(screen.getByTestId('shipment-status')).toHaveTextContent('Активен');
+    expect(screen.getByLabelText('Заметки')).toHaveValue('Новые заметки');
+    expect(screen.getByLabelText('Клиент')).toHaveTextContent('Анна');
+    // An actively edited draft is not overwritten by the refreshed server value.
+    expect(screen.getByLabelText('Название отгрузки')).toHaveValue('Мой черновик');
+
+    fireEvent.click(screen.getByTestId('add-to-project'));
+    await waitFor(() =>
+      expect(update).toHaveBeenCalledWith(901, {
+        quantity: 2,
+        project_id: 10,
+        shipment_id: 101
+      }),
+    );
+  });
+
+  it('locks adding when a refreshed shipment prop becomes COMPLETED', async () => {
+    const project = makeProject();
+    const shipment = { ...makeShipment(project), status: ShipmentStatus.ACTIVE };
+    const view = renderPanel(project, shipment);
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Добавить в корзину: Камера Sony' }),
+    );
+    expect(screen.getByTestId('add-to-project')).toBeEnabled();
+
+    view.rerenderWithShipment({ ...shipment, status: ShipmentStatus.COMPLETED });
+    await waitFor(() =>
+      expect(screen.getByTestId('add-to-project')).toBeDisabled(),
+    );
+    expect(screen.getByTestId('shipment-status')).toHaveTextContent('Завершен');
+  });
 });

@@ -8,7 +8,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { projectsService } from '../../../services/projects';
 import { clientsService } from '../../../services/clients';
 import { toast } from 'sonner';
-import { useNavigate, useLocation } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { Popover, PopoverContent, PopoverTrigger } from '../../../components/ui/popover';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '../../../components/ui/command';
 import { cn } from '../../../lib/utils';
@@ -20,16 +20,10 @@ import { parseISO } from 'date-fns';
 
 export default function NewProjectPage() {
   const navigate = useNavigate();
-  const location = useLocation();
   const queryClient = useQueryClient();
 
-  // Project Form State — pre-fill with session name if navigated from scanner
-  const rawState = location.state;
-  const [name, setName] = useState(
-    rawState !== null && typeof rawState === 'object' && 'sessionName' in rawState && typeof (rawState as Record<string, unknown>).sessionName === 'string'
-      ? ((rawState as Record<string, unknown>).sessionName as string).trim()
-      : ''
-  );
+  // Project Form State
+  const [name, setName] = useState('');
   const [clientId, setClientId] = useState('');
   const [clientOpen, setClientOpen] = useState(false);
   const [description, setDescription] = useState('');

@@ -550,6 +550,59 @@ async def test_noop_revert_does_not_reopen_with_open_live_position(
 
 
 @pytest.mark.asyncio
+async def test_accept_of_cascaded_position_keeps_completed_shipment_completed(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+) -> None:
+    """A changed request with all live positions closed keeps COMPLETED."""
+    project = await _make_project(db_session, test_client)
+    shipment = await _make_shipment(
+        db_session, project, status=ShipmentStatus.COMPLETED
+    )
+    cascaded_equipment = await _make_equipment(
+        db_session, test_category, status=EquipmentStatus.RENTED
+    )
+    cascaded = await _make_booking(
+        db_session,
+        test_client,
+        cascaded_equipment,
+        project,
+        shipment,
+        status=BookingStatus.COMPLETED,
+        deleted_at=CASCADE_TIMESTAMP,
+    )
+
+    recalc_calls: list[int] = []
+    original_recalc = AcceptanceOperations._recalculate_shipment_status
+
+    async def counting_recalc(self: AcceptanceOperations, locked: Shipment) -> bool:
+        recalc_calls.append(locked.id)
+        return await original_recalc(self, locked)
+
+    with patch.object(
+        AcceptanceOperations, '_recalculate_shipment_status', counting_recalc
+    ):
+        response = await _post_acceptance(
+            async_client, project.id, shipment.id, accepted=[cascaded.id]
+        )
+
+    assert response.status_code == 200, response.text
+    assert response.json()['status'] == 'COMPLETED'
+    assert recalc_calls == [shipment.id]
+    await db_session.refresh(shipment)
+    await db_session.refresh(cascaded)
+    await db_session.refresh(cascaded_equipment)
+    assert shipment.status == ShipmentStatus.COMPLETED
+    assert cascaded.booking_status == BookingStatus.COMPLETED
+    assert cascaded.actual_return_date == ACCEPTANCE_DATE
+    assert cascaded.deleted_at == CASCADE_TIMESTAMP
+    assert cascaded.removed_from_shipment_at is None
+    assert cascaded_equipment.status == EquipmentStatus.AVAILABLE
+
+
+@pytest.mark.asyncio
 async def test_cancelled_shipment_is_not_reopened(
     async_client: AsyncClient,
     db_session: AsyncSession,

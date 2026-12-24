@@ -121,7 +121,11 @@ const MIN_PERIOD_MS = 60 * 60 * 1000;
 const MAX_PERIOD_MS = 365 * 24 * 60 * 60 * 1000;
 
 function defaultShipmentName(project: Project): string {
-  const nextNumber = project.next_shipment_number ?? 1;
+  const highestExistingNumber = Math.max(
+    0,
+    ...(project.shipments ?? []).map((shipment) => shipment.number)
+  );
+  const nextNumber = project.next_shipment_number ?? highestExistingNumber + 1;
   return `Отгрузка №${nextNumber}`;
 }
 
@@ -163,6 +167,12 @@ function samePeriod(
 }
 
 type HeaderField = 'name' | 'notes' | 'contact' | 'period';
+
+const HEADER_SCAN_IGNORE_IDS = new Set(['shipment-name', 'shipment-notes']);
+
+function shouldIgnoreHeaderScan(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && HEADER_SCAN_IGNORE_IDS.has(target.id);
+}
 
 const DATE_CONFLICT_REASON_LABELS: Record<string, string> = {
   equipment_unavailable: 'Оборудование недоступно на выбранный период'
@@ -674,7 +684,12 @@ export function ShipmentEquipmentEditor(props: ShipmentEquipmentEditorProps) {
   const [periodPickerKey, setPeriodPickerKey] = useState(0);
   const [savingFields, setSavingFields] = useState<Set<HeaderField>>(() => new Set());
 
-  const { data: activeClients } = useQuery({
+  const {
+    data: activeClients,
+    isError: clientsLoadFailed,
+    isFetching: clientsFetching,
+    refetch: refetchClients
+  } = useQuery({
     queryKey: queryKeys.clients.active(),
     queryFn: async () => {
       const all = await clientsService.getAll();
@@ -706,7 +721,8 @@ export function ShipmentEquipmentEditor(props: ShipmentEquipmentEditorProps) {
   const addStatusAllowed =
     savedStatus === ShipmentStatus.DRAFT || savedStatus === ShipmentStatus.ACTIVE;
   const isFieldSaving = (field: HeaderField) => savingFields.has(field);
-  const periodSaving = savingFields.has('period');
+  const headerSaving = savingFields.size > 0;
+  const canAddPositions = isCreate || addStatusAllowed;
 
   // Mirrors `entries` so a burst of scans composes correctly before React
   // re-renders, without computing the next cart inside a state updater —
@@ -745,12 +761,42 @@ export function ShipmentEquipmentEditor(props: ShipmentEquipmentEditorProps) {
   }, [entries]);
 
   // The parent query may refetch positions after a batch or an external
-  // update; keep the server mirror in sync without touching header drafts.
+  // update; keep the server mirror in sync. A header draft changes to the new
+  // server value only when it still matches the previous confirmed value.
+  const lastSyncedShipmentRef = useRef<ShipmentWithBookings | null>(null);
   useEffect(() => {
-    if (!addShipment) return;
+    if (!addShipment || addShipment === lastSyncedShipmentRef.current) return;
+    lastSyncedShipmentRef.current = addShipment;
+    const nextName = addShipment.name ?? '';
+    const nextNotes = addShipment.notes ?? '';
+    const nextPeriod = { start: addShipment.start_date, end: addShipment.end_date };
+    const nextContactId = addShipment.contact_client_id ?? null;
+
     setSavedStatus(addShipment.status);
     setSavedBookings(addShipment.bookings ?? []);
-  }, [addShipment]);
+    setSavedName(nextName);
+    setSavedNotes(nextNotes);
+    setSavedPeriod(nextPeriod);
+    setSavedContactId(nextContactId);
+    setSavedContactName(addShipment.contact_client_name);
+
+    if (name === savedName) setName(nextName);
+    if (notes === savedNotes) setNotes(nextNotes);
+    if (samePeriod(period.start, period.end, savedPeriod.start, savedPeriod.end)) {
+      setPeriod(nextPeriod);
+    }
+    if (contactSelection === savedContactId) setContactSelection(nextContactId);
+  }, [
+    addShipment,
+    contactSelection,
+    name,
+    notes,
+    period,
+    savedContactId,
+    savedName,
+    savedNotes,
+    savedPeriod
+  ]);
 
   useEffect(() => {
     if (highlightedId === null) return;
@@ -794,6 +840,14 @@ export function ShipmentEquipmentEditor(props: ShipmentEquipmentEditorProps) {
     return { outcome, entries: next };
   };
 
+  const handleAddEquipment = (equipment: Equipment) => {
+    if (!canAddPositions) {
+      toast.warning('Отгрузка недоступна для добавления позиций');
+      return;
+    }
+    push(equipment);
+  };
+
   /** A catalogue click previews the position; the «+» button owns the cart. */
   const handlePreviewEquipment = (equipment: Equipment) => {
     setLastScan({
@@ -809,6 +863,11 @@ export function ShipmentEquipmentEditor(props: ShipmentEquipmentEditorProps) {
   const lookupAndAdd = async (code: string) => {
     const trimmed = code.trim();
     if (!trimmed || isLookingUp || submitLock.current) return;
+    if (!canAddPositions) {
+      toast.warning('Отгрузка недоступна для добавления позиций');
+      setBarcode('');
+      return;
+    }
 
     setIsLookingUp(true);
     try {
@@ -841,6 +900,7 @@ export function ShipmentEquipmentEditor(props: ShipmentEquipmentEditorProps) {
   // nowhere at all. The field below stays for typing a code by hand.
   useGlobalScanCapture({
     enabled: !isSubmitting,
+    shouldIgnore: shouldIgnoreHeaderScan,
     onScan: (scanned) => {
       setBarcode('');
       void lookupAndAdd(scanned);
@@ -1149,7 +1209,7 @@ export function ShipmentEquipmentEditor(props: ShipmentEquipmentEditorProps) {
       isLookingUp ||
       submitLock.current ||
       !addStatusAllowed ||
-      periodSaving ||
+      headerSaving ||
       !shipmentStart ||
       !shipmentEnd
     ) {
@@ -1394,10 +1454,12 @@ export function ShipmentEquipmentEditor(props: ShipmentEquipmentEditorProps) {
     isSubmitting ||
     isLookingUp ||
     !addStatusAllowed ||
-    periodSaving;
-  const statusLabel = isCreate
-    ? ShipmentStatus.DRAFT
-    : getShipmentStatusPresentation(savedStatus).label;
+    headerSaving ||
+    !shipmentStart ||
+    !shipmentEnd;
+  const statusLabel = getShipmentStatusPresentation(
+    isCreate ? ShipmentStatus.DRAFT : savedStatus
+  ).label;
 
   return (
     <fieldset disabled={isSubmitting} aria-busy={isSubmitting} className="flex min-h-0 min-w-0 flex-col gap-3 xl:h-full">
@@ -1512,6 +1574,24 @@ export function ShipmentEquipmentEditor(props: ShipmentEquipmentEditorProps) {
                 </Command>
               </PopoverContent>
             </Popover>
+            {clientsLoadFailed && (
+              <div
+                className="flex items-center justify-between gap-2 text-[0.6875rem] text-destructive"
+                data-testid="shipment-clients-error"
+              >
+                <span>Не удалось загрузить клиентов</span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-auto px-1 py-0 text-[0.6875rem]"
+                  disabled={clientsFetching}
+                  onClick={() => void refetchClients()}
+                >
+                  Повторить
+                </Button>
+              </div>
+            )}
           </div>
 
           <div className="space-y-1.5">
@@ -1614,7 +1694,7 @@ export function ShipmentEquipmentEditor(props: ShipmentEquipmentEditorProps) {
                 lastScan.equipment && entries.some((entry) => entry.equipment_id === lastScan.equipment?.id)
               )}
               onAdd={() => {
-                if (lastScan.equipment) push(lastScan.equipment);
+                if (lastScan.equipment) handleAddEquipment(lastScan.equipment);
               }}
               onShowInCart={showInCart}
               onClose={() => setLastScan(null)}
@@ -1647,7 +1727,11 @@ export function ShipmentEquipmentEditor(props: ShipmentEquipmentEditorProps) {
 
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[10px] border bg-card">
             <div className="min-h-0 flex-1 p-2">
-              <EquipmentPicker onAdd={push} inCartIds={inCartIds} onPreview={handlePreviewEquipment} />
+              <EquipmentPicker
+                onAdd={handleAddEquipment}
+                inCartIds={inCartIds}
+                onPreview={handlePreviewEquipment}
+              />
             </div>
           </div>
         </div>
