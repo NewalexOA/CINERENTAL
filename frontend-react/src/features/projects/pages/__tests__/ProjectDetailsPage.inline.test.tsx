@@ -286,6 +286,62 @@ describe('ProjectDetailsPage inline description editing', () => {
   });
 });
 
+describe('ProjectDetailsPage inline notes editing', () => {
+  it('saves changed notes on blur and has no save button', async () => {
+    const { updateSpy } = renderPage(makeProject({ notes: 'Исходные заметки' }));
+    await screen.findByText('Исходные заметки');
+    expect(
+      screen.queryByRole('button', { name: /Сохранить заметки/ }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('project-notes'));
+    const notes = screen.getByLabelText('Заметки');
+    fireEvent.change(notes, { target: { value: 'Новые заметки' } });
+    expect(updateSpy).not.toHaveBeenCalled();
+    fireEvent.blur(notes);
+
+    await waitFor(() =>
+      expect(updateSpy).toHaveBeenCalledWith(10, { notes: 'Новые заметки' }),
+    );
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText('Новые заметки')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Заметки')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /Сохранить заметки/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('restores the previous notes and reports an error when the save fails', async () => {
+    const { updateSpy } = renderPage(makeProject({ notes: 'Старые заметки' }));
+    await screen.findByText('Старые заметки');
+    updateSpy.mockRejectedValueOnce(new Error('Заметки не сохранены'));
+
+    fireEvent.click(screen.getByTestId('project-notes'));
+    const notes = screen.getByLabelText('Заметки');
+    fireEvent.change(notes, { target: { value: 'Новые заметки' } });
+    fireEvent.blur(notes);
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith('Ошибка сохранения заметок'),
+    );
+    expect(await screen.findByText('Старые заметки')).toBeInTheDocument();
+    expect(screen.queryByText('Новые заметки')).not.toBeInTheDocument();
+  });
+
+  it('allows clearing existing notes and shows the empty state', async () => {
+    const { updateSpy } = renderPage(makeProject({ notes: 'Текущие заметки' }));
+    await screen.findByText('Текущие заметки');
+
+    fireEvent.click(screen.getByTestId('project-notes'));
+    const notes = screen.getByLabelText('Заметки');
+    fireEvent.change(notes, { target: { value: '' } });
+    fireEvent.blur(notes);
+
+    await waitFor(() => expect(updateSpy).toHaveBeenCalledWith(10, { notes: '' }));
+    expect(await screen.findByText('Добавить заметки')).toBeInTheDocument();
+  });
+});
+
 describe('ProjectDetailsPage inline client selection', () => {
   it('selects a different client immediately and skips the request for the current one', async () => {
     const { updateSpy } = renderPage();

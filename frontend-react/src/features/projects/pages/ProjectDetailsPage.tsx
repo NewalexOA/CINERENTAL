@@ -29,13 +29,12 @@ import {
   SelectValue
 } from '../../../components/ui/select';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '../../../components/ui/dialog';
-import { Textarea } from '../../../components/ui/textarea';
 import { formatPeriod } from '../utils/addEquipmentSummary';
 import { getShipmentStatusPresentation, projectStatusPresentation } from '../utils/statusPresentation';
 import { StatusBadge } from '../../../design-system/components/StatusBadge';
 import { PageHeader } from '../../../design-system/components/PageHeader';
-import { ArrowLeft, Trash2, Plus, User, Save, AlertTriangle } from 'lucide-react';
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { ArrowLeft, Trash2, Plus, User, AlertTriangle } from 'lucide-react';
+import { useState, useMemo, useRef } from 'react';
 import { toast } from 'sonner';
 import { format, isValid, parseISO } from 'date-fns';
 import { DATE_FORMAT, TIME_FORMAT } from '../../../lib/date-formats';
@@ -88,18 +87,9 @@ export default function ProjectDetailsPage() {
   const projectId = Number(id);
 
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
-  const [notes, setNotes] = useState('');
   const [contactOpen, setContactOpen] = useState(false);
   const [savingFields, setSavingFields] = useState<Set<ProjectField>>(() => new Set());
   const patchQueueRef = useRef<Promise<void>>(Promise.resolve());
-
-  // The note draft must survive leaving and returning to the page: without an
-  // infinite gc time the cache entry is dropped as soon as it has no observers.
-  // Set once per project instead of on every keystroke.
-  useEffect(() => {
-    if (!projectId) return;
-    queryClient.setQueryDefaults(queryKeys.project.noteDraft(projectId), { gcTime: Infinity });
-  }, [projectId, queryClient]);
 
   const { data: project, isLoading, error } = useQuery({
     queryKey: queryKeys.project.detail(projectId),
@@ -116,13 +106,6 @@ export default function ProjectDetailsPage() {
     queryFn: clientsService.getAll,
     enabled: contactOpen,
   });
-
-  // Sync state when project loads
-  useEffect(() => {
-    if (project) {
-      setNotes(queryClient.getQueryData<string>(queryKeys.project.noteDraft(project.id)) ?? project.notes ?? '');
-    }
-  }, [project, queryClient]);
 
   const sortedShipments = useMemo(
     () => [...(project?.shipments ?? [])].sort((a, b) => a.number - b.number),
@@ -305,18 +288,16 @@ export default function ProjectDetailsPage() {
     }
   };
 
-  const handleSaveNotes = async () => {
-    if (!project || isSaving('notes') || notes === (project.notes ?? '')) return;
+  const handleSaveNotes = async (nextNotes: string) => {
+    if (isSaving('notes')) return;
     markSaving('notes', true);
     try {
-      await saveProjectFields({ notes });
-      if (queryClient.getQueryData(queryKeys.project.noteDraft(projectId)) === notes) {
-        queryClient.removeQueries({ queryKey: queryKeys.project.noteDraft(projectId), exact: true });
-      }
+      await saveProjectFields({ notes: nextNotes });
       toast.success('Заметки сохранены', { duration: 2000 });
     } catch (err) {
       toast.error('Ошибка сохранения заметок');
       console.error(err);
+      throw err;
     } finally {
       markSaving('notes', false);
     }
@@ -468,27 +449,20 @@ export default function ProjectDetailsPage() {
         data-testid="project-notes-card"
       >
         <h3 className="font-semibold mb-2 text-sm">Заметки</h3>
-        <div className="flex flex-col gap-2">
-          <Textarea
-            value={notes}
-            onChange={(e) => {
-              setNotes(e.target.value);
-              queryClient.setQueryData(queryKeys.project.noteDraft(projectId), e.target.value);
-            }}
-            placeholder="Добавьте заметки к проекту..."
-            className="resize-none min-h-[60px] text-xs"
-          />
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => void handleSaveNotes()}
-            className="self-end h-6 text-xs"
-            disabled={isSaving('notes') || notes === (project.notes ?? '')}
-          >
-            <Save className="mr-1 h-3 w-3"/>
-            Сохранить заметки
-          </Button>
-        </div>
+        <InlineEditableText
+          value={project.notes ?? ''}
+          onSave={handleSaveNotes}
+          label="Заметки"
+          placeholder="Добавьте заметки к проекту..."
+          emptyText="Добавить заметки"
+          multiline
+          disabled={isSaving('notes')}
+          className="w-full"
+          displayClassName="block w-full whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground"
+          inputClassName="min-h-[60px] w-full text-xs"
+          testId="project-notes"
+          savingTestId="project-notes-saving"
+        />
       </div>
 
       {/* Shipments */}

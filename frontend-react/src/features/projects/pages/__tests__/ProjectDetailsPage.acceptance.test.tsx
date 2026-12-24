@@ -203,15 +203,21 @@ describe('ProjectDetailsPage — shipments card', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
-  it('keeps unsaved notes after navigating to a shipment and back', async () => {
+  it('saves notes on blur before navigating to a shipment and keeps them on return', async () => {
     renderPage(makeProject());
+    fireEvent.click(await screen.findByTestId('project-notes'));
     const notes = await screen.findByPlaceholderText('Добавьте заметки к проекту...');
     fireEvent.change(notes, { target: { value: 'Черновик склада' } });
+    fireEvent.blur(notes);
+    await waitFor(() =>
+      expect(projectsService.update).toHaveBeenCalledWith(10, { notes: 'Черновик склада' }),
+    );
+    expect(await screen.findByText('Черновик склада')).toBeInTheDocument();
+
     fireEvent.click(screen.getByTestId('shipment-row-1'));
     await screen.findByText('shipment route');
     fireEvent.click(screen.getByText('back to project'));
-    const restored = await screen.findByPlaceholderText('Добавьте заметки к проекту...');
-    await waitFor(() => expect(restored).toHaveValue('Черновик склада'));
+    expect(await screen.findByText('Черновик склада')).toBeInTheDocument();
   });
 
   it('sends only the changed plan dates without touching shipment or booking fields', async () => {
