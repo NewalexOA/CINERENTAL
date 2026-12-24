@@ -290,12 +290,12 @@ async def test_main_acceptance_scenario_two_shipments_dobor_acceptance_contact(
     assert oleg_change.status_code == 200, oleg_change.text
     assert oleg_change.json()['contact_client_id'] == oleg.id
 
-    # 6. Summary period is 1–10 January, planned period stays 1–12 January.
-    project_summary = await _project_detail(async_client, project_id)
-    assert _parse(project_summary['summary_start_date']) == _dt(1)
-    assert _parse(project_summary['summary_end_date']) == _dt(10)
-    assert _parse(project_summary['start_date']) == _dt(1)
-    assert _parse(project_summary['end_date']) == _dt(12)
+    # 6. The project keeps its planned period of 1–12 January.
+    project_detail = await _project_detail(async_client, project_id)
+    assert _parse(project_detail['start_date']) == _dt(1)
+    assert _parse(project_detail['end_date']) == _dt(12)
+    assert 'summary_start_date' not in project_detail
+    assert 'summary_end_date' not in project_detail
 
     # Returning a Cam1 position does not mark positions of other shipments.
     cam1_detail = await _shipment_detail(async_client, project_id, cam1['id'])
@@ -478,10 +478,6 @@ async def test_extension_after_partial_acceptance_keeps_foreign_dates(
     assert _parse(positions[lens.id]['start_date']) == _dt(1)
     assert _parse(positions[lens.id]['end_date']) == _dt(8)
 
-    summary = await _project_detail(async_client, project['id'])
-    assert _parse(summary['summary_start_date']) == _dt(1)
-    assert _parse(summary['summary_end_date']) == _dt(8)
-
 
 # ---------------------------------------------------------------------------
 # Replacing the only position of a shipment
@@ -525,15 +521,15 @@ async def test_replacing_only_position_keeps_shipment_and_restores_period(
     assert kept['contact_client_id'] == client.id
     assert _parse(kept['start_date']) == _dt(1)
     assert _parse(kept['end_date']) == _dt(5)
-    assert after_delete['summary_start_date'] is None
-    assert after_delete['summary_end_date'] is None
+    assert 'summary_start_date' not in after_delete
+    assert 'summary_end_date' not in after_delete
 
     listed = await async_client.get('/api/v1/projects/', params={'query': project_name})
     assert listed.status_code == 200, listed.text
     matched = [item for item in listed.json() if item['id'] == project['id']]
     assert len(matched) == 1
-    assert matched[0]['summary_start_date'] is None
-    assert matched[0]['summary_end_date'] is None
+    assert 'summary_start_date' not in matched[0]
+    assert 'summary_end_date' not in matched[0]
 
     added = await async_client.post(
         '/api/v1/bookings/',
@@ -556,8 +552,8 @@ async def test_replacing_only_position_keeps_shipment_and_restores_period(
     after_add = await _project_detail(async_client, project['id'])
     assert len(after_add['shipments']) == 1
     assert after_add['shipments'][0]['number'] == 1
-    assert _parse(after_add['summary_start_date']) == _dt(1)
-    assert _parse(after_add['summary_end_date']) == _dt(5)
+    assert 'summary_start_date' not in after_add
+    assert 'summary_end_date' not in after_add
 
 
 # ---------------------------------------------------------------------------

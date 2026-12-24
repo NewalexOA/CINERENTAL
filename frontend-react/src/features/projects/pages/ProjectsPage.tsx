@@ -116,7 +116,7 @@ function PaymentStatusDot({ status }: { status: ProjectPaymentStatus }) {
   return (
     <span
       role="img"
-      aria-label={`Оплата: ${presentation.label}`}
+      aria-label={presentation.label}
       className={cn('h-3 w-3 shrink-0 rounded-full', presentation.dotClassName)}
       title={presentation.label}
     />

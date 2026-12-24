@@ -719,9 +719,7 @@ class TestProjectAcceptanceAPI:
         assert own_equipment.status == EquipmentStatus.RENTED
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        'shipment_status', [ShipmentStatus.CANCELLED]
-    )
+    @pytest.mark.parametrize('shipment_status', [ShipmentStatus.CANCELLED])
     async def test_invalid_shipment_status_rejected(
         self,
         async_client: AsyncClient,

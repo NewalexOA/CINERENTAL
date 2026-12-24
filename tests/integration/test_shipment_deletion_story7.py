@@ -619,7 +619,7 @@ async def test_delete_last_position_keeps_shipment_attributes(
     test_client: Client,
     test_category: Category,
 ) -> None:
-    """Deleting the only position keeps shipment attributes and hides summary."""
+    """Deleting the only position keeps shipment attributes and project links."""
     project_response = await async_client.post(
         '/api/v1/projects/',
         json={
@@ -669,8 +669,8 @@ async def test_delete_last_position_keeps_shipment_attributes(
     assert shipment_data['end_date'] is not None
 
     project_data = (await async_client.get(f'/api/v1/projects/{project_id}')).json()
-    assert project_data['summary_start_date'] is None
-    assert project_data['summary_end_date'] is None
+    assert 'summary_start_date' not in project_data
+    assert 'summary_end_date' not in project_data
     assert [item['id'] for item in project_data['shipments']] == [shipment_id]
 
     # Equipment can be added back to the same shipment without changing number.
@@ -688,8 +688,8 @@ async def test_delete_last_position_keeps_shipment_attributes(
     )
     assert added.status_code == 201, added.text
     project_after = (await async_client.get(f'/api/v1/projects/{project_id}')).json()
-    assert project_after['summary_start_date'] is not None
-    assert project_after['summary_end_date'] is not None
+    assert 'summary_start_date' not in project_after
+    assert 'summary_end_date' not in project_after
     assert len(project_after['shipments']) == 1
     assert project_after['shipments'][0]['number'] == 1
 

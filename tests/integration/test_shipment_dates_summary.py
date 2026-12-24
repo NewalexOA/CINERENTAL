@@ -1,4 +1,4 @@
-"""Integration tests for project summary period and shipment period (story 4)."""
+"""Integration tests for shipment period behaviour (story 4)."""
 
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -16,10 +16,6 @@ from backend.models import (
     Client,
     Equipment,
     EquipmentStatus,
-    Project,
-    ProjectStatus,
-    Shipment,
-    ShipmentStatus,
 )
 
 BASE_TIME = datetime(2027, 1, 10, 10, 0, tzinfo=timezone.utc)
@@ -92,217 +88,6 @@ async def _reload_booking(db_session: AsyncSession, booking_id: int) -> Booking:
     )
     booking = result.scalar_one()
     return booking
-
-
-@pytest.mark.asyncio
-async def test_project_summary_period_rules_and_endpoints(
-    async_client: AsyncClient,
-    db_session: AsyncSession,
-    test_client: Client,
-    test_category: Category,
-) -> None:
-    """Summary uses only DRAFT/ACTIVE/COMPLETED shipments and live positions."""
-    plan_start, plan_end = _future(10), _future(40)
-    project = await _create_project(
-        async_client, test_client.id, 'Summary', plan_start, plan_end
-    )
-    project_id = project['id']
-    assert project['summary_start_date'] is None
-    assert project['summary_end_date'] is None
-    assert _parse(project['start_date']) == plan_start
-    assert _parse(project['end_date']) == plan_end
-
-    e_draft = await _make_equipment(db_session, test_category, 'Draft cam')
-    e_active = await _make_equipment(db_session, test_category, 'Active cam')
-    e_completed = await _make_equipment(db_session, test_category, 'Done cam')
-    e_cancelled = await _make_equipment(db_session, test_category, 'Cancel cam')
-    e_deleted = await _make_equipment(db_session, test_category, 'Deleted cam')
-
-    draft = await _create_shipment(
-        async_client,
-        project_id,
-        [
-            {
-                'equipment_id': e_draft.id,
-                'start_date': _future(12).isoformat(),
-                'end_date': _future(14).isoformat(),
-            }
-        ],
-        start_date=_future(12).isoformat(),
-        end_date=_future(14).isoformat(),
-    )
-    active = await _create_shipment(
-        async_client,
-        project_id,
-        [
-            {
-                'equipment_id': e_active.id,
-                'start_date': _future(15).isoformat(),
-                'end_date': _future(18).isoformat(),
-            }
-        ],
-        start_date=_future(15).isoformat(),
-        end_date=_future(18).isoformat(),
-    )
-    completed = await _create_shipment(
-        async_client,
-        project_id,
-        [
-            {
-                'equipment_id': e_completed.id,
-                'start_date': _future(11).isoformat(),
-                'end_date': _future(22).isoformat(),
-            }
-        ],
-        start_date=_future(11).isoformat(),
-        end_date=_future(22).isoformat(),
-    )
-    cancelled = await _create_shipment(
-        async_client,
-        project_id,
-        [
-            {
-                'equipment_id': e_cancelled.id,
-                'start_date': _future(1).isoformat(),
-                'end_date': _future(30).isoformat(),
-            }
-        ],
-        start_date=_future(1).isoformat(),
-        end_date=_future(30).isoformat(),
-    )
-    deleted = await _create_shipment(
-        async_client,
-        project_id,
-        [
-            {
-                'equipment_id': e_deleted.id,
-                'start_date': _future(1).isoformat(),
-                'end_date': _future(35).isoformat(),
-            }
-        ],
-        start_date=_future(1).isoformat(),
-        end_date=_future(35).isoformat(),
-    )
-
-    # Completed shipment counts even with booking.deleted_at set and a
-    # CANCELLED booking status; project status is also ignored.
-    completed_row = await db_session.get(Shipment, completed['id'])
-    assert completed_row is not None
-    completed_row.status = ShipmentStatus.COMPLETED
-    cancelled_row = await db_session.get(Shipment, cancelled['id'])
-    assert cancelled_row is not None
-    cancelled_row.status = ShipmentStatus.CANCELLED
-    deleted_row = await db_session.get(Shipment, deleted['id'])
-    assert deleted_row is not None
-    deleted_row.deleted_at = datetime.now(timezone.utc)
-    completed_booking = await _reload_booking(
-        db_session, completed['bookings'][0]['id']
-    )
-    completed_booking.deleted_at = datetime.now(timezone.utc)
-    completed_booking.booking_status = BookingStatus.CANCELLED
-    active_booking = await _reload_booking(db_session, active['bookings'][0]['id'])
-    e_removed = await _make_equipment(db_session, test_category, 'Removed cam')
-    removed_booking = Booking(
-        equipment_id=e_removed.id,
-        client_id=test_client.id,
-        contact_client_id=test_client.id,
-        project_id=project_id,
-        shipment_id=draft['id'],
-        start_date=_future(1),
-        end_date=_future(45),
-        booking_status=BookingStatus.ACTIVE,
-        payment_status=active_booking.payment_status,
-        total_amount=0,
-        deposit_amount=0,
-        removed_from_shipment_at=datetime.now(timezone.utc),
-    )
-    db_session.add(removed_booking)
-    project_row = await db_session.get(Project, project_id)
-    assert project_row is not None
-    project_row.status = ProjectStatus.CANCELLED
-    await db_session.commit()
-
-    expected_start = _future(11)
-    expected_end = _future(22)
-
-    def assert_summary(item: dict[str, Any]) -> None:
-        assert _parse(item['summary_start_date']) == expected_start
-        assert _parse(item['summary_end_date']) == expected_end
-        assert _parse(item['start_date']) == plan_start
-        assert _parse(item['end_date']) == plan_end
-
-    detail = await async_client.get(f'/api/v1/projects/{project_id}')
-    assert detail.status_code == 200, detail.text
-    assert_summary(detail.json())
-
-    listing = await async_client.get('/api/v1/projects/')
-    assert listing.status_code == 200, listing.text
-    listed = [item for item in listing.json() if item['id'] == project_id]
-    assert len(listed) == 1
-    assert_summary(listed[0])
-
-    paginated = await async_client.get(
-        '/api/v1/projects/paginated',
-        params={'client_id': test_client.id, 'size': 100},
-    )
-    assert paginated.status_code == 200, paginated.text
-    paged = [item for item in paginated.json()['items'] if item['id'] == project_id]
-    assert len(paged) == 1
-    assert_summary(paged[0])
-
-    updated = await async_client.put(
-        f'/api/v1/projects/{project_id}',
-        json={
-            'name': project['name'],
-            'start_date': plan_start.isoformat(),
-            'end_date': plan_end.isoformat(),
-        },
-    )
-    assert updated.status_code == 200, updated.text
-    assert_summary(updated.json())
-
-
-@pytest.mark.asyncio
-async def test_project_without_counted_positions_has_null_summary(
-    async_client: AsyncClient,
-    db_session: AsyncSession,
-    test_client: Client,
-    test_category: Category,
-) -> None:
-    """Test scenario."""
-    plan_start, plan_end = _future(5), _future(9)
-    project = await _create_project(
-        async_client, test_client.id, 'Empty summary', plan_start, plan_end
-    )
-    equipment = await _make_equipment(db_session, test_category, 'Only cancelled')
-    shipment = await _create_shipment(
-        async_client,
-        project['id'],
-        [
-            {
-                'equipment_id': equipment.id,
-                'start_date': _future(6).isoformat(),
-                'end_date': _future(7).isoformat(),
-            }
-        ],
-        start_date=_future(6).isoformat(),
-        end_date=_future(7).isoformat(),
-    )
-    shipment_row = await db_session.get(Shipment, shipment['id'])
-    assert shipment_row is not None
-    shipment_row.status = ShipmentStatus.CANCELLED
-    await db_session.commit()
-
-    detail = (await async_client.get(f"/api/v1/projects/{project['id']}")).json()
-    assert detail['summary_start_date'] is None
-    assert detail['summary_end_date'] is None
-    assert _parse(detail['start_date']) == plan_start
-    assert _parse(detail['end_date']) == plan_end
-
-    listing = (await async_client.get('/api/v1/projects/')).json()
-    found = [item for item in listing if item['id'] == project['id']][0]
-    assert found['summary_start_date'] is None
-    assert found['summary_end_date'] is None
 
 
 @pytest.mark.asyncio
@@ -433,13 +218,6 @@ async def test_patch_shipment_period_updates_matching_positions_and_reports_conf
     assert detail.status_code == 200, detail.text
     assert detail.json()['date_conflicts'] == []
 
-    # Summary is recomputed from booking dates of this DRAFT shipment.
-    project_detail = (await async_client.get(f'/api/v1/projects/{project_id}')).json()
-    expected_start = min(plan_start, _future(11), new_start)
-    expected_end = max(plan_end, _future(19), new_end)
-    assert _parse(project_detail['summary_start_date']) == expected_start
-    assert _parse(project_detail['summary_end_date']) == expected_end
-
 
 @pytest.mark.asyncio
 async def test_project_plan_change_and_dobor_do_not_rewrite_dates(
@@ -489,8 +267,8 @@ async def test_project_plan_change_and_dobor_do_not_rewrite_dates(
     assert _parse(shipment_after_plan['end_date']) == plan_end
     assert _parse(shipment_after_plan['bookings'][0]['start_date']) == plan_start
     assert _parse(shipment_after_plan['bookings'][0]['end_date']) == plan_end
-    assert _parse(updated.json()['summary_start_date']) == plan_start
-    assert _parse(updated.json()['summary_end_date']) == plan_end
+    assert 'summary_start_date' not in updated.json()
+    assert 'summary_end_date' not in updated.json()
 
     # Dobor: position dates outside the shipment period are preserved.
     added_start, added_end = _future(5), _future(16)
@@ -527,8 +305,8 @@ async def test_project_plan_change_and_dobor_do_not_rewrite_dates(
     ).json()
     assert _parse(project_after_add['start_date']) == new_plan_start
     assert _parse(project_after_add['end_date']) == new_plan_end
-    assert _parse(project_after_add['summary_start_date']) == added_start
-    assert _parse(project_after_add['summary_end_date']) == added_end
+    assert 'summary_start_date' not in project_after_add
+    assert 'summary_end_date' not in project_after_add
 
 
 @pytest.mark.asyncio
@@ -774,21 +552,21 @@ async def test_patch_shipment_period_skips_deleted_and_removed_and_checks_overdu
 
 
 @pytest.mark.asyncio
-async def test_post_project_and_payment_status_return_summary_fields(
+async def test_post_project_and_payment_status_return_planned_dates_without_summary(
     async_client: AsyncClient,
     db_session: AsyncSession,
     test_client: Client,
     test_category: Category,
 ) -> None:
-    """Test scenario."""
+    """Project responses expose planned dates and no summary period fields."""
     plan_start, plan_end = _future(10), _future(20)
     booking_start, booking_end = _future(12), _future(18)
-    equipment = await _make_equipment(db_session, test_category, 'Create summary')
+    equipment = await _make_equipment(db_session, test_category, 'Create project')
 
     created = await async_client.post(
         '/api/v1/projects/',
         json={
-            'name': f'Create summary {uuid4().hex[:6]}',
+            'name': f'Create project {uuid4().hex[:6]}',
             'client_id': test_client.id,
             'start_date': plan_start.isoformat(),
             'end_date': plan_end.isoformat(),
@@ -806,8 +584,8 @@ async def test_post_project_and_payment_status_return_summary_fields(
     created_data = created.json()
     assert _parse(created_data['start_date']) == plan_start
     assert _parse(created_data['end_date']) == plan_end
-    assert _parse(created_data['summary_start_date']) == booking_start
-    assert _parse(created_data['summary_end_date']) == booking_end
+    assert 'summary_start_date' not in created_data
+    assert 'summary_end_date' not in created_data
 
     paid = await async_client.patch(
         f"/api/v1/projects/{created_data['id']}/payment-status",
@@ -816,9 +594,9 @@ async def test_post_project_and_payment_status_return_summary_fields(
     assert paid.status_code == 200, paid.text
     paid_data = paid.json()
     assert paid_data['payment_status'] == 'PAID'
-    assert _parse(paid_data['summary_start_date']) == booking_start
-    assert _parse(paid_data['summary_end_date']) == booking_end
+    assert 'summary_start_date' not in paid_data
+    assert 'summary_end_date' not in paid_data
 
     empty = await _create_project(async_client, test_client.id, 'Empty create')
-    assert empty['summary_start_date'] is None
-    assert empty['summary_end_date'] is None
+    assert 'summary_start_date' not in empty
+    assert 'summary_end_date' not in empty

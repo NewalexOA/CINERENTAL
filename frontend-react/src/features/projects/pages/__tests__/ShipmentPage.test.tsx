@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -82,12 +82,14 @@ const shipmentFixture: ShipmentWithBookings = {
   ],
 };
 
-/** Radix Select needs the pointer-capture methods jsdom does not implement. */
-function openRadixSelect(trigger: HTMLElement) {
-  if (!trigger.hasPointerCapture) trigger.hasPointerCapture = () => false;
-  if (!trigger.releasePointerCapture) trigger.releasePointerCapture = () => undefined;
-  fireEvent.pointerDown(trigger);
-  fireEvent.click(trigger);
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
 }
 
 function renderPage(path = '/projects/10/shipments/101') {
@@ -121,6 +123,11 @@ beforeAll(() => {
 });
 
 let currentShipment: ShipmentWithBookings;
+const contactNames: Record<number, string> = {
+  1: 'Черных Максим',
+  2: 'Иванова Анна',
+  3: 'Архивный Клиент',
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -133,10 +140,6 @@ beforeEach(() => {
   );
   vi.spyOn(shipmentsService, 'update').mockImplementation(
     async (_projectId, _shipmentId, data) => {
-      const contactNames: Record<number, string> = {
-        1: 'Черных Максим',
-        2: 'Иванова Анна',
-      };
       currentShipment = {
         ...currentShipment,
         ...data,
@@ -182,6 +185,15 @@ describe('ShipmentPage', () => {
     expect(screen.getByTestId('shipment-notes')).toHaveTextContent('Заметки отгрузки');
   });
 
+  it('does not render the «Редактировать» button or an edit dialog', async () => {
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    expect(screen.queryByTestId('edit-shipment-open')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Редактировать/ })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Редактировать отгрузку')).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
   it('navigates to the nested add and acceptance pages and back to the project', async () => {
     renderPage();
     await screen.findByText('Отгрузка №1');
@@ -213,132 +225,272 @@ describe('ShipmentPage', () => {
       '_blank',
     );
   });
+});
 
-  it('updates name, description and notes through the edit dialog', async () => {
-    renderPage();
-    await screen.findByText('Отгрузка №1');
-    fireEvent.click(screen.getByTestId('edit-shipment-open'));
-    const dialog = await screen.findByRole('dialog');
-    fireEvent.change(within(dialog).getByLabelText('Название отгрузки'), {
-      target: { value: 'Камера 1' },
-    });
-    fireEvent.change(within(dialog).getByLabelText('Описание'), {
-      target: { value: 'Новое описание' },
-    });
-    fireEvent.change(within(dialog).getByLabelText('Заметки'), {
-      target: { value: 'Новые заметки' },
-    });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
-
-    await waitFor(() => expect(shipmentsService.update).toHaveBeenCalledTimes(1));
-    expect(shipmentsService.update).toHaveBeenCalledWith(10, 101, {
-      name: 'Камера 1',
-      description: 'Новое описание',
-      notes: 'Новые заметки',
-    });
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(await screen.findByText('Камера 1')).toBeInTheDocument();
-  });
-
-  it('omits unchanged contact and status when only name and notes change', async () => {
-    renderPage();
-    await screen.findByText('Отгрузка №1');
-    fireEvent.click(screen.getByTestId('edit-shipment-open'));
-    const dialog = await screen.findByRole('dialog');
-    fireEvent.change(within(dialog).getByLabelText('Название отгрузки'), {
-      target: { value: 'Камера 2' },
-    });
-    fireEvent.change(within(dialog).getByLabelText('Заметки'), {
-      target: { value: 'Только заметки' },
-    });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
-
-    await waitFor(() => expect(shipmentsService.update).toHaveBeenCalledTimes(1));
-    expect(shipmentsService.update).toHaveBeenCalledWith(10, 101, {
-      name: 'Камера 2',
-      notes: 'Только заметки',
-    });
-  });
-
-  it('does not submit an empty shipment name', async () => {
-    renderPage();
-    await screen.findByText('Отгрузка №1');
-    fireEvent.click(screen.getByTestId('edit-shipment-open'));
-    const dialog = await screen.findByRole('dialog');
-    fireEvent.change(within(dialog).getByLabelText('Название отгрузки'), {
-      target: { value: '   ' },
-    });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
-    expect(shipmentsService.update).not.toHaveBeenCalled();
-  });
-
-  it('keeps the dialog open with the typed values when PATCH is rejected', async () => {
-    vi.spyOn(shipmentsService, 'update').mockRejectedValue(
-      new Error('Сервер отклонил обновление'),
-    );
-    renderPage();
-    await screen.findByText('Отгрузка №1');
-    fireEvent.click(screen.getByTestId('edit-shipment-open'));
-    const dialog = await screen.findByRole('dialog');
-    fireEvent.change(within(dialog).getByLabelText('Название отгрузки'), {
-      target: { value: 'Несохранённое имя' },
-    });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
-
-    await waitFor(() => expect(shipmentsService.update).toHaveBeenCalledTimes(1));
-    await waitFor(() =>
-      expect(toast.error).toHaveBeenCalledWith('Сервер отклонил обновление'),
-    );
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
-    expect(within(dialog).getByLabelText('Название отгрузки')).toHaveValue(
-      'Несохранённое имя',
-    );
-  });
-
-  it('updates contact through the edit dialog without a manual status field', async () => {
+describe('ShipmentPage inline name editing', () => {
+  it('saves a changed name on blur only with only name in payload and invalidates caches', async () => {
     const { queryClient } = renderPage();
     await screen.findByText('Отгрузка №1');
+    queryClient.setQueryData(queryKeys.projects.all(), []);
+    queryClient.setQueryData(queryKeys.clients.projects(1), []);
     queryClient.setQueryData(queryKeys.equipment.history(100), []);
+    queryClient.setQueryData(queryKeys.equipment.timeline(100), []);
     queryClient.setQueryData(queryKeys.equipment.history(101), []);
-    fireEvent.click(screen.getByTestId('edit-shipment-open'));
-    const dialog = await screen.findByRole('dialog');
+    queryClient.setQueryData(queryKeys.equipment.history(999), []);
 
-    expect(within(dialog).queryByLabelText('Статус')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('shipment-name'));
+    const input = screen.getByLabelText('Название отгрузки');
+    fireEvent.change(input, { target: { value: 'Обновлённая отгрузка' } });
+    expect(shipmentsService.update).not.toHaveBeenCalled();
+    fireEvent.blur(input);
 
-    const contactTrigger = within(dialog).getByLabelText('Контактное лицо');
-    openRadixSelect(contactTrigger);
-    fireEvent.click(await screen.findByRole('option', { name: 'Иванова Анна' }));
+    await waitFor(() =>
+      expect(shipmentsService.update).toHaveBeenCalledWith(10, 101, {
+        name: 'Обновлённая отгрузка',
+      }),
+    );
+    expect(shipmentsService.update).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText('Обновлённая отгрузка')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Название отгрузки')).not.toBeInTheDocument();
 
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
-
-    await waitFor(() => expect(shipmentsService.update).toHaveBeenCalledTimes(1));
-    expect(shipmentsService.update).toHaveBeenCalledWith(10, 101, {
-      contact_client_id: 2,
-    });
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(await screen.findByText('Иванова Анна')).toBeInTheDocument();
-    expect(screen.getByText('Активен')).toBeInTheDocument();
     await waitFor(() => {
+      expect(queryClient.getQueryState(queryKeys.projects.all())?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(queryKeys.clients.projects(1))?.isInvalidated).toBe(true);
       expect(queryClient.getQueryState(queryKeys.equipment.history(100))?.isInvalidated).toBe(
+        true,
+      );
+      expect(queryClient.getQueryState(queryKeys.equipment.timeline(100))?.isInvalidated).toBe(
         true,
       );
       expect(queryClient.getQueryState(queryKeys.equipment.history(101))?.isInvalidated).toBe(
         true,
       );
     });
+    expect(queryClient.getQueryState(queryKeys.equipment.history(999))?.isInvalidated).toBe(
+      false,
+    );
   });
 
-  it('offers only active clients in the contact select', async () => {
+  it('skips unchanged and empty names and restores the previous one', async () => {
     renderPage();
     await screen.findByText('Отгрузка №1');
-    fireEvent.click(screen.getByTestId('edit-shipment-open'));
-    const dialog = await screen.findByRole('dialog');
-    openRadixSelect(within(dialog).getByLabelText('Контактное лицо'));
 
-    expect(await screen.findByRole('option', { name: 'Иванова Анна' })).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('shipment-name'));
+    fireEvent.blur(screen.getByLabelText('Название отгрузки'));
+    expect(shipmentsService.update).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('shipment-name'));
+    const input = screen.getByLabelText('Название отгрузки');
+    fireEvent.change(input, { target: { value: '   ' } });
+    fireEvent.blur(input);
+
+    expect(shipmentsService.update).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith('Введите название отгрузки');
+    expect(screen.getByText('Отгрузка №1')).toBeInTheDocument();
+  });
+
+  it('locks the field while saving and reverts with a toast when PATCH is rejected', async () => {
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    const pending = deferred<ShipmentWithBookings>();
+    vi.mocked(shipmentsService.update).mockReturnValueOnce(pending.promise);
+
+    fireEvent.click(screen.getByTestId('shipment-name'));
+    const input = screen.getByLabelText('Название отгрузки');
+    fireEvent.change(input, { target: { value: 'Несохранённое имя' } });
+    fireEvent.blur(input);
+
+    await waitFor(() =>
+      expect(shipmentsService.update).toHaveBeenCalledWith(10, 101, {
+        name: 'Несохранённое имя',
+      }),
+    );
+    expect(screen.getByTestId('shipment-name-saving')).toBeInTheDocument();
+    expect(input).toBeDisabled();
+
+    await act(async () => {
+      pending.reject(new Error('Сервер отклонил обновление'));
+    });
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith('Сервер отклонил обновление'),
+    );
+    expect(await screen.findByText('Отгрузка №1')).toBeInTheDocument();
+    expect(screen.queryByText('Несохранённое имя')).not.toBeInTheDocument();
+  });
+
+  it('preserves the typed name draft when the shipment refetches', async () => {
+    const { queryClient } = renderPage();
+    await screen.findByText('Отгрузка №1');
+    fireEvent.click(screen.getByTestId('shipment-name'));
+    const input = screen.getByLabelText('Название отгрузки');
+    fireEvent.change(input, { target: { value: 'Черновик правки' } });
+
+    currentShipment = { ...currentShipment, name: 'Изменено на сервере' };
+    await queryClient.refetchQueries({ queryKey: queryKeys.shipment.detail(10, 101) });
+
+    await waitFor(() => expect(shipmentsService.getById).toHaveBeenCalledTimes(2));
+    expect(input).toHaveValue('Черновик правки');
+  });
+
+  it('disables shipment deletion while a field is being saved', async () => {
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    const pending = deferred<ShipmentWithBookings>();
+    vi.mocked(shipmentsService.update).mockReturnValueOnce(pending.promise);
+
+    fireEvent.click(screen.getByTestId('shipment-name'));
+    const input = screen.getByLabelText('Название отгрузки');
+    fireEvent.change(input, { target: { value: 'Камера 1' } });
+    fireEvent.blur(input);
+    await waitFor(() => expect(shipmentsService.update).toHaveBeenCalledTimes(1));
+
+    expect(screen.getByTestId('delete-shipment-open')).toBeDisabled();
+    await act(async () => {
+      pending.resolve({ ...shipmentFixture, name: 'Камера 1' });
+    });
+    await waitFor(() => expect(screen.getByTestId('delete-shipment-open')).toBeEnabled());
+  });
+
+  it('serializes field PATCHes so a second field waits for the first', async () => {
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    const first = deferred<ShipmentWithBookings>();
+    vi.mocked(shipmentsService.update)
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValue({ ...currentShipment, notes: 'Заметка' });
+
+    fireEvent.click(screen.getByTestId('shipment-name'));
+    const nameInput = screen.getByLabelText('Название отгрузки');
+    fireEvent.change(nameInput, { target: { value: 'Камера 1' } });
+    fireEvent.blur(nameInput);
+    await waitFor(() => expect(shipmentsService.update).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(screen.getByTestId('shipment-notes'));
+    const notesInput = screen.getByLabelText('Заметки');
+    fireEvent.change(notesInput, { target: { value: 'Заметка' } });
+    fireEvent.blur(notesInput);
+    expect(shipmentsService.update).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      first.resolve({ ...currentShipment, name: 'Камера 1' });
+    });
+    await waitFor(() => expect(shipmentsService.update).toHaveBeenCalledTimes(2));
+    expect(shipmentsService.update).toHaveBeenNthCalledWith(2, 10, 101, {
+      notes: 'Заметка',
+    });
+  });
+});
+
+describe('ShipmentPage inline description and notes editing', () => {
+  it('saves changed description and notes separately on blur', async () => {
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+
+    fireEvent.click(screen.getByTestId('shipment-description'));
+    const description = screen.getByLabelText('Описание');
+    fireEvent.change(description, { target: { value: 'Новое описание' } });
+    expect(shipmentsService.update).not.toHaveBeenCalled();
+    fireEvent.blur(description);
+
+    await waitFor(() =>
+      expect(shipmentsService.update).toHaveBeenCalledWith(10, 101, {
+        description: 'Новое описание',
+      }),
+    );
+    expect(await screen.findByText('Новое описание')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('shipment-notes'));
+    const notes = screen.getByLabelText('Заметки');
+    fireEvent.change(notes, { target: { value: 'Новые заметки' } });
+    fireEvent.blur(notes);
+
+    await waitFor(() =>
+      expect(shipmentsService.update).toHaveBeenLastCalledWith(10, 101, {
+        notes: 'Новые заметки',
+      }),
+    );
+    expect(await screen.findByText('Новые заметки')).toBeInTheDocument();
+  });
+
+  it('restores description and notes on error with a toast', async () => {
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+
+    vi.mocked(shipmentsService.update).mockRejectedValueOnce(new Error('Описание не сохранено'));
+    fireEvent.click(screen.getByTestId('shipment-description'));
+    const description = screen.getByLabelText('Описание');
+    fireEvent.change(description, { target: { value: 'Не сохранится' } });
+    fireEvent.blur(description);
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith('Описание не сохранено'),
+    );
+    expect(await screen.findByText('Описание отгрузки')).toBeInTheDocument();
+
+    vi.mocked(shipmentsService.update).mockRejectedValueOnce(new Error('Заметки не сохранены'));
+    fireEvent.click(screen.getByTestId('shipment-notes'));
+    const notes = screen.getByLabelText('Заметки');
+    fireEvent.change(notes, { target: { value: 'Не сохранятся' } });
+    fireEvent.blur(notes);
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith('Заметки не сохранены'),
+    );
+    expect(await screen.findByText('Заметки отгрузки')).toBeInTheDocument();
+  });
+
+  it('allows adding empty description and notes through placeholders', async () => {
+    currentShipment = { ...currentShipment, description: '', notes: null };
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+
+    expect(screen.getByTestId('shipment-description')).toHaveTextContent('Добавить описание');
+    expect(screen.getByTestId('shipment-notes')).toHaveTextContent('Добавить заметки');
+
+    fireEvent.click(screen.getByTestId('shipment-description'));
+    const description = screen.getByLabelText('Описание');
+    fireEvent.change(description, { target: { value: 'Появилось описание' } });
+    fireEvent.blur(description);
+    await waitFor(() =>
+      expect(shipmentsService.update).toHaveBeenCalledWith(10, 101, {
+        description: 'Появилось описание',
+      }),
+    );
+    expect(await screen.findByText('Появилось описание')).toBeInTheDocument();
+  });
+});
+
+describe('ShipmentPage inline contact editing', () => {
+  it('offers only active clients in the contact combobox', async () => {
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    fireEvent.click(screen.getByLabelText('Контактное лицо'));
+
+    expect(await screen.findByRole('option', { name: /Иванова Анна/ })).toBeInTheDocument();
     expect(
-      screen.queryByRole('option', { name: 'Архивный Клиент' }),
+      screen.queryByRole('option', { name: /Архивный Клиент/ }),
     ).not.toBeInTheDocument();
+  });
+
+  it('updates contact immediately and skips PATCH for the same contact', async () => {
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+
+    fireEvent.click(screen.getByLabelText('Контактное лицо'));
+    fireEvent.click(await screen.findByRole('option', { name: /Черных Максим/ }));
+    expect(shipmentsService.update).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByLabelText('Контактное лицо'));
+    fireEvent.click(await screen.findByRole('option', { name: /Иванова Анна/ }));
+
+    await waitFor(() =>
+      expect(shipmentsService.update).toHaveBeenCalledWith(10, 101, {
+        contact_client_id: 2,
+      }),
+    );
+    expect(shipmentsService.update).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(screen.getByLabelText('Контактное лицо')).toHaveTextContent('Иванова Анна'),
+    );
+    expect(screen.queryByRole('option')).not.toBeInTheDocument();
   });
 
   it('keeps an archived current contact as fallback and omits it when unchanged', async () => {
@@ -349,73 +501,53 @@ describe('ShipmentPage', () => {
     };
     renderPage();
     await screen.findByText('Отгрузка №1');
-    fireEvent.click(screen.getByTestId('edit-shipment-open'));
-    const dialog = await screen.findByRole('dialog');
-    const contactTrigger = within(dialog).getByLabelText('Контактное лицо');
-    expect(contactTrigger).toHaveTextContent('Архивный Клиент');
-    openRadixSelect(contactTrigger);
+    const trigger = screen.getByLabelText('Контактное лицо');
+    expect(trigger).toHaveTextContent('Архивный Клиент');
 
+    fireEvent.click(trigger);
     expect(
-      await screen.findByRole('option', { name: 'Архивный Клиент' }),
+      await screen.findByRole('option', { name: /Архивный Клиент/ }),
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('option', { name: 'Архивный Клиент' }));
-    fireEvent.change(within(dialog).getByLabelText('Название отгрузки'), {
-      target: { value: 'Новое имя отгрузки' },
-    });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
-
-    await waitFor(() => expect(shipmentsService.update).toHaveBeenCalledTimes(1));
-    expect(shipmentsService.update).toHaveBeenCalledWith(10, 101, {
-      name: 'Новое имя отгрузки',
-    });
-  });
-
-  it('validates that the contact is selected', async () => {
-    currentShipment = {
-      ...currentShipment,
-      contact_client_id: 0,
-      contact_client_name: '',
-    };
-    renderPage();
-    await screen.findByText('Отгрузка №1');
-    fireEvent.click(screen.getByTestId('edit-shipment-open'));
-    const dialog = await screen.findByRole('dialog');
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
-
-    await waitFor(() =>
-      expect(toast.error).toHaveBeenCalledWith('Выберите контактное лицо'),
-    );
+    fireEvent.click(screen.getByRole('option', { name: /Архивный Клиент/ }));
     expect(shipmentsService.update).not.toHaveBeenCalled();
   });
 
-  it('shows a loading state while the client list is loading', async () => {
-    vi.spyOn(clientsService, 'getAll').mockImplementation(
-      () => new Promise(() => {}),
-    );
+  it('keeps the previous contact and reports an error when contact PATCH fails', async () => {
     renderPage();
     await screen.findByText('Отгрузка №1');
-    fireEvent.click(screen.getByTestId('edit-shipment-open'));
-    const dialog = await screen.findByRole('dialog');
-
-    expect(await within(dialog).findByTestId('clients-loading')).toBeInTheDocument();
-    expect(within(dialog).getByLabelText('Контактное лицо')).toHaveTextContent(
-      'Черных Максим',
+    vi.mocked(shipmentsService.update).mockRejectedValueOnce(
+      new Error('Контакт не сохранён'),
     );
+
+    fireEvent.click(screen.getByLabelText('Контактное лицо'));
+    fireEvent.click(await screen.findByRole('option', { name: /Иванова Анна/ }));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith('Контакт не сохранён'),
+    );
+    expect(screen.getByLabelText('Контактное лицо')).toHaveTextContent('Черных Максим');
+  });
+
+  it('shows loading and error states when the client list is unavailable', async () => {
+    vi.mocked(clientsService.getAll).mockReturnValue(new Promise(() => {}));
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    fireEvent.click(screen.getByLabelText('Контактное лицо'));
+    expect(await screen.findByTestId('clients-loading')).toBeInTheDocument();
+    expect(screen.getByLabelText('Контактное лицо')).toHaveTextContent('Черных Максим');
   });
 
   it('shows an error state when the client list fails to load', async () => {
-    vi.spyOn(clientsService, 'getAll').mockRejectedValue(new Error('clients down'));
+    vi.mocked(clientsService.getAll).mockRejectedValue(new Error('clients down'));
     renderPage();
     await screen.findByText('Отгрузка №1');
-    fireEvent.click(screen.getByTestId('edit-shipment-open'));
-    const dialog = await screen.findByRole('dialog');
-
-    expect(await within(dialog).findByTestId('clients-error')).toBeInTheDocument();
-    expect(within(dialog).getByLabelText('Контактное лицо')).toHaveTextContent(
-      'Черных Максим',
-    );
+    fireEvent.click(screen.getByLabelText('Контактное лицо'));
+    expect(await screen.findByTestId('clients-error')).toBeInTheDocument();
+    expect(screen.getByLabelText('Контактное лицо')).toHaveTextContent('Черных Максим');
   });
+});
 
+describe('ShipmentPage shipment status lifecycle actions', () => {
   it('hides the acceptance button for CANCELLED shipments', async () => {
     currentShipment = { ...currentShipment, status: ShipmentStatus.CANCELLED };
     renderPage();
@@ -454,6 +586,20 @@ describe('ShipmentPage', () => {
     expect(await screen.findByText('Отменен')).toBeInTheDocument();
     expect(screen.queryByTestId('acceptance-open')).not.toBeInTheDocument();
     expect(screen.queryByTestId('cancel-shipment-open')).not.toBeInTheDocument();
+    expect(screen.getByTestId('shipment-period')).toBeDisabled();
+  });
+
+  it('does not cancel a shipment when the confirmation is dismissed', async () => {
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    fireEvent.click(screen.getByTestId('cancel-shipment-open'));
+    const dialog = await screen.findByTestId('cancel-shipment-dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Назад' }));
+    await waitFor(() =>
+      expect(screen.queryByTestId('cancel-shipment-dialog')).not.toBeInTheDocument(),
+    );
+    expect(shipmentsService.update).not.toHaveBeenCalled();
+    expect(screen.getByTestId('acceptance-open')).toBeInTheDocument();
   });
 
   it.each([
@@ -477,12 +623,12 @@ describe('ShipmentPage', () => {
     },
   );
 
-  it('does not offer a manual status choice in the edit dialog', async () => {
+  it('does not render a manual status select anywhere on the page', async () => {
     renderPage();
     await screen.findByText('Отгрузка №1');
-    fireEvent.click(screen.getByTestId('edit-shipment-open'));
-    const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).queryByLabelText('Статус')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Статус отгрузки')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('edit-shipment-open')).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
   it.each([ShipmentStatus.COMPLETED, ShipmentStatus.CANCELLED])(
@@ -491,11 +637,22 @@ describe('ShipmentPage', () => {
       currentShipment = { ...currentShipment, status };
       renderPage();
       await screen.findByText('Отгрузка №1');
-      fireEvent.click(screen.getByTestId('edit-shipment-open'));
-      const dialog = await screen.findByRole('dialog');
-      expect(within(dialog).getByPlaceholderText('Выберите период')).toBeDisabled();
+      expect(screen.getByTestId('shipment-period')).toBeDisabled();
     },
   );
+
+  it.each([
+    ShipmentStatus.BOOKED,
+    ShipmentStatus.ACTIVE,
+    ShipmentStatus.OVERDUE,
+  ])('keeps period and position editing available for %s shipments', async (status) => {
+    currentShipment = { ...currentShipment, status };
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    expect(screen.getByTestId('shipment-period')).toBeEnabled();
+    expect(screen.getByTestId('delete-position-1')).toBeInTheDocument();
+    expect(screen.getByTestId('delete-position-2')).toBeInTheDocument();
+  });
 
   it('derives position status from the shipment status, not the project status', async () => {
     vi.spyOn(projectsService, 'getById').mockResolvedValue({
@@ -510,66 +667,106 @@ describe('ShipmentPage', () => {
     expect(screen.getAllByText('В аренде').length).toBeGreaterThan(0);
     expect(screen.queryByText('Отменено')).not.toBeInTheDocument();
   });
+});
 
-  it('invalidates project list, client projects and position history caches', async () => {
-    const { queryClient } = renderPage();
-    await screen.findByText('Отгрузка №1');
-    queryClient.setQueryData(queryKeys.projects.all(), []);
-    queryClient.setQueryData(queryKeys.clients.projects(1), []);
-    queryClient.setQueryData(queryKeys.equipment.history(100), []);
-    queryClient.setQueryData(queryKeys.equipment.timeline(100), []);
-    queryClient.setQueryData(queryKeys.equipment.history(101), []);
-    queryClient.setQueryData(queryKeys.equipment.history(999), []);
-
-    fireEvent.click(screen.getByTestId('edit-shipment-open'));
-    const dialog = await screen.findByRole('dialog');
-    fireEvent.change(within(dialog).getByLabelText('Название отгрузки'), {
-      target: { value: 'Обновлённая отгрузка' },
-    });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-
-    await waitFor(() => {
-      expect(queryClient.getQueryState(queryKeys.projects.all())?.isInvalidated).toBe(true);
-      expect(queryClient.getQueryState(queryKeys.clients.projects(1))?.isInvalidated).toBe(true);
-      expect(queryClient.getQueryState(queryKeys.equipment.history(100))?.isInvalidated).toBe(
-        true,
-      );
-      expect(queryClient.getQueryState(queryKeys.equipment.timeline(100))?.isInvalidated).toBe(
-        true,
-      );
-      expect(queryClient.getQueryState(queryKeys.equipment.history(101))?.isInvalidated).toBe(
-        true,
-      );
-    });
-    expect(queryClient.getQueryState(queryKeys.equipment.history(999))?.isInvalidated).toBe(
-      false,
-    );
-  });
-
-  it('sends the shipment period as a pair only when it changes', async () => {
+describe('ShipmentPage inline period editing', () => {
+  it('saves a changed period immediately as a pair', async () => {
     renderPage();
     await screen.findByText('Отгрузка №1');
-    fireEvent.click(screen.getByTestId('edit-shipment-open'));
-    const dialog = await screen.findByRole('dialog');
-    const periodInput = within(dialog).getByPlaceholderText('Выберите период');
+    fireEvent.click(screen.getByTestId('shipment-period'));
+
+    const periodInput = await screen.findByPlaceholderText('Выберите период');
     fireEvent.change(periodInput, {
       target: { value: '20.05.2026 10:00 - 22.05.2026 12:00' },
     });
+    expect(shipmentsService.update).not.toHaveBeenCalled();
     fireEvent.blur(periodInput);
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
 
     await waitFor(() => expect(shipmentsService.update).toHaveBeenCalledTimes(1));
     expect(shipmentsService.update).toHaveBeenCalledWith(10, 101, {
       start_date: new Date(2026, 4, 20, 10, 0).toISOString(),
       end_date: new Date(2026, 4, 22, 12, 0).toISOString(),
     });
-    expect(await screen.findByText(/20\.05\.2026.*22\.05\.2026/)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByTestId('shipment-period')).toHaveTextContent(
+        /20\.05\.2026.*22\.05\.2026/,
+      ),
+    );
+  });
+
+  it('skips the PATCH for an unchanged period', async () => {
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    fireEvent.click(screen.getByTestId('shipment-period'));
+    const periodInput = await screen.findByPlaceholderText('Выберите период');
+    fireEvent.blur(periodInput);
+    expect(shipmentsService.update).not.toHaveBeenCalled();
+    expect(screen.getByTestId('shipment-period')).toHaveTextContent(
+      /10\.05\.2026.*17\.05\.2026/,
+    );
+  });
+
+  it('rejects a cleared period before calling the API', async () => {
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    fireEvent.click(screen.getByTestId('shipment-period'));
+    const periodInput = await screen.findByPlaceholderText('Выберите период');
+    fireEvent.change(periodInput, { target: { value: '' } });
+    fireEvent.blur(periodInput);
+
+    expect(shipmentsService.update).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith('Укажите обе даты периода отгрузки');
+    expect(screen.getByTestId('shipment-period')).toHaveTextContent(
+      /10\.05\.2026.*17\.05\.2026/,
+    );
+  });
+
+  it('rejects a period whose end is not after its start', async () => {
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    fireEvent.click(screen.getByTestId('shipment-period'));
+    const periodInput = await screen.findByPlaceholderText('Выберите период');
+    fireEvent.change(periodInput, {
+      target: { value: '20.05.2026 10:00 - 20.05.2026 10:00' },
+    });
+    fireEvent.blur(periodInput);
+
+    expect(shipmentsService.update).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(
+      'Дата окончания должна быть позже даты начала',
+    );
+    expect(screen.getByTestId('shipment-period')).toHaveTextContent(
+      /10\.05\.2026.*17\.05\.2026/,
+    );
+  });
+
+  it('restores the previous period and shows a toast when the PATCH fails', async () => {
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    vi.mocked(shipmentsService.update).mockRejectedValueOnce(
+      new Error('Нет доступа'),
+    );
+
+    fireEvent.click(screen.getByTestId('shipment-period'));
+    const periodInput = await screen.findByPlaceholderText('Выберите период');
+    fireEvent.change(periodInput, {
+      target: { value: '20.05.2026 10:00 - 22.05.2026 12:00' },
+    });
+    fireEvent.blur(periodInput);
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Нет доступа'));
+    expect(screen.getByTestId('shipment-period')).toHaveTextContent(
+      /10\.05\.2026.*17\.05\.2026/,
+    );
   });
 
   it('shows date conflicts returned by the PATCH response with time and localized reason', async () => {
+    const newStart = new Date(2026, 4, 20, 10, 0).toISOString();
+    const newEnd = new Date(2026, 4, 22, 12, 0).toISOString();
     vi.mocked(shipmentsService.update).mockResolvedValueOnce({
       ...currentShipment,
+      start_date: newStart,
+      end_date: newEnd,
       date_conflicts: [
         {
           booking_id: 1,
@@ -581,17 +778,15 @@ describe('ShipmentPage', () => {
           reason: 'equipment_unavailable',
         },
       ],
-    });
+    } as never);
     renderPage();
     await screen.findByText('Отгрузка №1');
-    fireEvent.click(screen.getByTestId('edit-shipment-open'));
-    const dialog = await screen.findByRole('dialog');
-    const periodInput = within(dialog).getByPlaceholderText('Выберите период');
+    fireEvent.click(screen.getByTestId('shipment-period'));
+    const periodInput = await screen.findByPlaceholderText('Выберите период');
     fireEvent.change(periodInput, {
       target: { value: '20.05.2026 10:00 - 22.05.2026 12:00' },
     });
     fireEvent.blur(periodInput);
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
 
     const conflictsDialog = await screen.findByTestId('date-conflicts-dialog');
     expect(within(conflictsDialog).getByText('Камера Sony')).toBeInTheDocument();
@@ -611,93 +806,13 @@ describe('ShipmentPage', () => {
       ),
     ).toBeInTheDocument();
     expect(within(conflictsDialog).queryByText('equipment_unavailable')).not.toBeInTheDocument();
-  });
-
-  it('omits the period when only other fields change', async () => {
-    renderPage();
-    await screen.findByText('Отгрузка №1');
-    fireEvent.click(screen.getByTestId('edit-shipment-open'));
-    const dialog = await screen.findByRole('dialog');
-    fireEvent.change(within(dialog).getByLabelText('Заметки'), {
-      target: { value: 'Только заметки' },
-    });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
-
-    await waitFor(() => expect(shipmentsService.update).toHaveBeenCalledTimes(1));
-    expect(shipmentsService.update).toHaveBeenCalledWith(10, 101, {
-      notes: 'Только заметки',
-    });
-  });
-
-  it('rejects a cleared period before calling the API', async () => {
-    renderPage();
-    await screen.findByText('Отгрузка №1');
-    fireEvent.click(screen.getByTestId('edit-shipment-open'));
-    const dialog = await screen.findByRole('dialog');
-    const periodInput = within(dialog).getByPlaceholderText('Выберите период');
-    fireEvent.change(periodInput, { target: { value: '' } });
-    fireEvent.blur(periodInput);
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
-
-    expect(shipmentsService.update).not.toHaveBeenCalled();
-    expect(toast.error).toHaveBeenCalledWith('Укажите обе даты периода отгрузки');
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
-  });
-
-  it('rejects a period whose end is not after its start', async () => {
-    renderPage();
-    await screen.findByText('Отгрузка №1');
-    fireEvent.click(screen.getByTestId('edit-shipment-open'));
-    const dialog = await screen.findByRole('dialog');
-    const periodInput = within(dialog).getByPlaceholderText('Выберите период');
-    fireEvent.change(periodInput, {
-      target: { value: '20.05.2026 10:00 - 20.05.2026 10:00' },
-    });
-    fireEvent.blur(periodInput);
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
-
-    expect(shipmentsService.update).not.toHaveBeenCalled();
-    expect(toast.error).toHaveBeenCalledWith(
-      'Дата окончания должна быть позже даты начала',
+    expect(toast.warning).toHaveBeenCalledWith(
+      'Период обновлён, но часть позиций сохранена с прежними датами',
     );
   });
+});
 
-  it('keeps user-entered period text when another field re-renders the dialog', async () => {
-    renderPage();
-    await screen.findByText('Отгрузка №1');
-    fireEvent.click(screen.getByTestId('edit-shipment-open'));
-    const dialog = await screen.findByRole('dialog');
-    const periodInput = within(dialog).getByPlaceholderText('Выберите период');
-    fireEvent.change(periodInput, { target: { value: '21.05.2026 10:00' } });
-    fireEvent.change(within(dialog).getByLabelText('Название отгрузки'), {
-      target: { value: 'Новое имя' },
-    });
-    expect(periodInput).toHaveValue('21.05.2026 10:00');
-  });
-
-  it('preserves unsaved edit form values when the shipment refetches', async () => {
-    const { queryClient } = renderPage();
-    await screen.findByText('Отгрузка №1');
-    fireEvent.click(screen.getByTestId('edit-shipment-open'));
-    const dialog = await screen.findByRole('dialog');
-    fireEvent.change(within(dialog).getByLabelText('Название отгрузки'), {
-      target: { value: 'Черновик правки' },
-    });
-    expect(within(dialog).getByLabelText('Название отгрузки')).toHaveValue(
-      'Черновик правки',
-    );
-
-    currentShipment = { ...currentShipment, name: 'Изменено на сервере' };
-    await queryClient.refetchQueries({ queryKey: queryKeys.shipment.detail(10, 101) });
-
-    await waitFor(() =>
-      expect(shipmentsService.getById).toHaveBeenCalledTimes(2),
-    );
-    expect(within(dialog).getByLabelText('Название отгрузки')).toHaveValue(
-      'Черновик правки',
-    );
-  });
-
+describe('ShipmentPage deletion', () => {
   it('deletes a shipment after confirmation, invalidates caches and navigates to the project', async () => {
     const deleteSpy = vi
       .spyOn(shipmentsService, 'delete')
@@ -713,9 +828,7 @@ describe('ShipmentPage', () => {
     expect(deleteSpy).not.toHaveBeenCalled();
     fireEvent.click(within(dialog).getByTestId('confirm-delete-shipment'));
 
-    await waitFor(() =>
-      expect(deleteSpy).toHaveBeenCalledWith(10, 101),
-    );
+    await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith(10, 101));
     expect(await screen.findByText('project page')).toBeInTheDocument();
     const removedKeys = removeSpy.mock.calls.map(
       (call) => (call[0] as { queryKey: unknown[] }).queryKey,

@@ -143,22 +143,6 @@ class ProjectResponse(ProjectBase):
     created_at: datetime
     updated_at: datetime
     client_name: str
-    summary_start_date: Optional[datetime] = Field(
-        None,
-        title='Summary Start Date',
-        description=(
-            'Earliest booking start across BOOKED/ACTIVE/OVERDUE/COMPLETED '
-            'shipments; computed on read'
-        ),
-    )
-    summary_end_date: Optional[datetime] = Field(
-        None,
-        title='Summary End Date',
-        description=(
-            'Latest booking end across BOOKED/ACTIVE/OVERDUE/COMPLETED '
-            'shipments; computed on read'
-        ),
-    )
 
     model_config = ConfigDict(
         from_attributes=True,

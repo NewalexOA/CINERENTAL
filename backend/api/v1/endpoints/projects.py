@@ -47,21 +47,16 @@ projects_router: APIRouter = APIRouter()
 def _project_response_from_row(row: Any) -> ProjectResponse:
     """Build a project response from a paginated query row.
 
-    Uses explicitly labelled columns for the joined client name and computed
-    summary period, so no lazy ORM relationship load happens in the
-    transformer.
+    Uses an explicitly labelled column for the joined client name, so no lazy
+    ORM relationship load happens in the transformer.
     """
     if hasattr(row, '_mapping'):
         mapping = row._mapping
         project = row[0]
         client_name = mapping['client_name'] or ''
-        summary_start = mapping['summary_start_date']
-        summary_end = mapping['summary_end_date']
     else:
         project = row
         client_name = getattr(project, 'client_name', '') or ''
-        summary_start = getattr(project, 'summary_start_date', None)
-        summary_end = getattr(project, 'summary_end_date', None)
     return ProjectResponse(
         id=project.id,
         name=project.name,
@@ -69,8 +64,6 @@ def _project_response_from_row(row: Any) -> ProjectResponse:
         client_id=project.client_id,
         start_date=project.start_date,
         end_date=project.end_date,
-        summary_start_date=summary_start,
-        summary_end_date=summary_end,
         status=project.status,
         payment_status=project.payment_status,
         notes=project.notes,
@@ -341,21 +334,9 @@ async def create_project(
         client = await service.client_repository.get(
             created_project.client_id, include_deleted=True
         )
-        created_bookings = getattr(created_project, 'bookings', None) or []
-        summary_dates = [
-            (booking.start_date, booking.end_date)
-            for booking in created_bookings
-            if getattr(booking, 'removed_from_shipment_at', None) is None
-            and booking.start_date is not None
-            and booking.end_date is not None
-        ]
-        summary_start = min((start for start, _ in summary_dates), default=None)
-        summary_end = max((end for _, end in summary_dates), default=None)
         response_data = {
             **created_project.__dict__,
             'client_name': client.name if client is not None else '',
-            'summary_start_date': summary_start,
-            'summary_end_date': summary_end,
         }
 
         return ProjectResponse.model_validate(response_data)
@@ -422,9 +403,6 @@ async def update_project(
         updated_project = await service.update_project(
             project_id=project_id, **update_data
         )
-        summary_start, summary_end = await service.get_project_summary(project_id)
-        setattr(updated_project, 'summary_start_date', summary_start)
-        setattr(updated_project, 'summary_end_date', summary_end)
         return ProjectResponse.model_validate(updated_project)
     except NotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
@@ -665,9 +643,6 @@ async def update_project_payment_status(
             payment_status=payment_update.payment_status,
             captcha_code=payment_update.captcha_code,
         )
-        summary_start, summary_end = await service.get_project_summary(project_id)
-        setattr(updated_project, 'summary_start_date', summary_start)
-        setattr(updated_project, 'summary_end_date', summary_end)
         log.info('Payment status updated successfully')
         return ProjectResponse.model_validate(updated_project)
     except CaptchaError as e:
