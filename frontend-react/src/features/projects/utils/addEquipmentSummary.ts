@@ -1,6 +1,6 @@
 import { format } from 'date-fns';
 import { DATE_FORMAT } from '../../../lib/date-formats';
-import { CartEntry, isSerialized, resolveEntryDates } from './equipmentCart';
+import { CartEntry, isSerialized } from './equipmentCart';
 import { moscowCalendarDay } from './positionStatus';
 
 /**
@@ -68,8 +68,8 @@ export interface CartBreakdown {
  */
 export function cartBreakdown(
   entries: CartEntry[],
-  projectStart: string,
-  projectEnd: string
+  projectStart: string | null | undefined,
+  projectEnd: string | null | undefined
 ): CartBreakdown {
   const summary: CartBreakdown = {
     positions: entries.length,
@@ -93,8 +93,16 @@ export function cartBreakdown(
       summary.nonSerializedUnits += entry.quantity;
     }
 
-    const { start, end } = resolveEntryDates(entry, projectStart, projectEnd);
-    if (Date.parse(start) === Date.parse(projectStart) && Date.parse(end) === Date.parse(projectEnd)) {
+    if (entry.use_project_dates) {
+      summary.projectDatePositions += 1;
+      continue;
+    }
+
+    const matchesProjectPeriod =
+      Boolean(projectStart && projectEnd && entry.custom_start && entry.custom_end) &&
+      Date.parse(entry.custom_start!) === Date.parse(projectStart!) &&
+      Date.parse(entry.custom_end!) === Date.parse(projectEnd!);
+    if (matchesProjectPeriod) {
       summary.projectDatePositions += 1;
     } else {
       summary.customDatePositions += 1;
