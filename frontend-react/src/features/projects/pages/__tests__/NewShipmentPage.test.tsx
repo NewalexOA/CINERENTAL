@@ -167,7 +167,8 @@ describe('NewShipmentPage — unified create editor', () => {
     renderPage();
     expect(await screen.findByLabelText('Название отгрузки')).toBeInTheDocument();
     expect(screen.getByTestId('shipment-header-project')).toHaveTextContent('Проект: Проект RENTAL');
-    expect(screen.getByTestId('shipment-status')).toHaveTextContent('Черновик');
+    // The prefilled plan period (May 2026) is already in the past at test time.
+    expect(screen.getByTestId('shipment-status')).toHaveTextContent('Просрочено');
     expect(screen.getByTestId('shipment-positions-count')).toHaveTextContent('0');
     expect(screen.getByLabelText('Название отгрузки')).toBeInTheDocument();
     expect(screen.getByLabelText('Клиент')).toBeInTheDocument();
@@ -175,6 +176,30 @@ describe('NewShipmentPage — unified create editor', () => {
     expect(screen.getByLabelText('Заметки')).toBeInTheDocument();
     expect(screen.queryByLabelText('Описание')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Применить даты ко всем/ })).not.toBeInTheDocument();
+  });
+
+  it('previews BOOKED for a future plan period', async () => {
+    const start = new Date(Date.now() + 2 * 24 * 3600 * 1000).toISOString();
+    const end = new Date(Date.now() + 4 * 24 * 3600 * 1000).toISOString();
+    vi.spyOn(projectsService, 'getById').mockResolvedValue({
+      ...projectFixture,
+      start_date: start,
+      end_date: end,
+    } as never);
+    renderPage();
+    expect(await screen.findByTestId('shipment-status')).toHaveTextContent('Бронь');
+  });
+
+  it('previews ACTIVE for the current plan period', async () => {
+    const start = new Date(Date.now() - 3600 * 1000).toISOString();
+    const end = new Date(Date.now() + 3 * 3600 * 1000).toISOString();
+    vi.spyOn(projectsService, 'getById').mockResolvedValue({
+      ...projectFixture,
+      start_date: start,
+      end_date: end,
+    } as never);
+    renderPage();
+    expect(await screen.findByTestId('shipment-status')).toHaveTextContent('Активен');
   });
 
   it('falls back to the highest existing shipment number when next_shipment_number is absent', async () => {

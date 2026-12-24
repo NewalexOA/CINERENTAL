@@ -201,7 +201,7 @@ async def test_main_acceptance_scenario_two_shipments_dobor_acceptance_contact(
     )
     project_id = project['id']
 
-    # 2. Both shipments are created as DRAFT with the default contact Ivan.
+    # 2. Both shipments are created as BOOKED (future period) with contact Ivan.
     cam1 = await _create_shipment(
         async_client,
         project_id,
@@ -221,17 +221,10 @@ async def test_main_acceptance_scenario_two_shipments_dobor_acceptance_contact(
         start=_dt(1),
         end=_dt(5),
     )
-    assert cam1['status'] == 'DRAFT'
-    assert cam2['status'] == 'DRAFT'
+    assert cam1['status'] == 'BOOKED'
+    assert cam2['status'] == 'BOOKED'
     assert cam1['contact_client_id'] == ivan.id
     assert cam2['contact_client_id'] == ivan.id
-    for shipment in (cam1, cam2):
-        activated = await async_client.patch(
-            f"/api/v1/projects/{project_id}/shipments/{shipment['id']}",
-            json={'status': 'ACTIVE'},
-        )
-        assert activated.status_code == 200, activated.text
-        assert activated.json()['status'] == 'ACTIVE'
 
     # 3. Change one position period in Cam2; the other position is untouched.
     cam2_camera_booking = next(
@@ -327,14 +320,10 @@ async def test_main_acceptance_scenario_two_shipments_dobor_acceptance_contact(
     cam1_detail = await _shipment_detail(async_client, project_id, cam1['id'])
     assert all(item['contact_client_id'] == ivan.id for item in cam1_detail['bookings'])
 
-    # 8. Activate Cam3, accept the camera while the tripod is still open,
-    # change contact to Elena and add lens. The lens stays open, so the final
-    # acceptance of the camera and tripod does not auto-complete the shipment.
-    activate_cam3 = await async_client.patch(
-        f"/api/v1/projects/{project_id}/shipments/{cam3['id']}",
-        json={'status': 'ACTIVE'},
-    )
-    assert activate_cam3.status_code == 200, activate_cam3.text
+    # 8. Accept the camera while the tripod is still open, change contact to
+    # Elena and add lens. The lens stays open, so the final acceptance of the
+    # camera and tripod does not auto-complete the shipment. Its future period
+    # keeps the date-based status BOOKED.
     camera3_booking_id = next(
         item['id']
         for item in cam3_detail['bookings']
@@ -354,7 +343,7 @@ async def test_main_acceptance_scenario_two_shipments_dobor_acceptance_contact(
         },
     )
     assert accept_camera.status_code == 200, accept_camera.text
-    assert accept_camera.json()['status'] == 'ACTIVE'
+    assert accept_camera.json()['status'] == 'BOOKED'
 
     elena_change = await async_client.patch(
         f"/api/v1/projects/{project_id}/shipments/{cam3['id']}",
@@ -388,10 +377,10 @@ async def test_main_acceptance_scenario_two_shipments_dobor_acceptance_contact(
         },
     )
     assert accept_tripod.status_code == 200, accept_tripod.text
-    assert accept_tripod.json()['status'] == 'ACTIVE'
+    assert accept_tripod.json()['status'] == 'BOOKED'
 
     cam3_final = await _shipment_detail(async_client, project_id, cam3['id'])
-    assert cam3_final['status'] == 'ACTIVE'
+    assert cam3_final['status'] == 'BOOKED'
     assert {item['equipment_id'] for item in cam3_final['bookings']} == {
         camera3.id,
         tripod3.id,
@@ -453,11 +442,6 @@ async def test_extension_after_partial_acceptance_keeps_foreign_dates(
         end=_dt(5),
     )
     shipment_id = shipment['id']
-    activated = await async_client.patch(
-        f"/api/v1/projects/{project['id']}/shipments/{shipment_id}",
-        json={'status': 'ACTIVE'},
-    )
-    assert activated.status_code == 200, activated.text
 
     tripod_booking = next(
         item for item in shipment['bookings'] if item['equipment_id'] == tripod.id
@@ -606,11 +590,16 @@ async def test_history_after_shipment_and_project_deletion(
         start=_dt(1),
         end=_dt(3),
     )
-    completed = await async_client.patch(
-        f"/api/v1/projects/{project_id}/shipments/{first['id']}",
-        json={'status': 'COMPLETED'},
+    completed = await async_client.post(
+        f"/api/v1/projects/{project_id}/shipments/{first['id']}/acceptance",
+        json={
+            'acceptance_date': _dt(3).isoformat(),
+            'accepted_booking_ids': [first['bookings'][0]['id']],
+            'reverted_booking_ids': [],
+        },
     )
     assert completed.status_code == 200, completed.text
+    assert completed.json()['status'] == 'COMPLETED'
 
     duplicate = await _create_shipment(
         async_client,
@@ -765,12 +754,6 @@ async def test_search_filter_print_and_legacy_routes(
         start=_dt(4),
         end=_dt(6),
     )
-    activate = await async_client.patch(
-        f"/api/v1/projects/{project_id}/shipments/{first['id']}",
-        json={'status': 'ACTIVE'},
-    )
-    assert activate.status_code == 200, activate.text
-
     # Search by shipment name returns the project once.
     search = await async_client.get(
         '/api/v1/projects/', params={'query': 'Отгрузка поиск'}
@@ -788,11 +771,16 @@ async def test_search_filter_print_and_legacy_routes(
         assert sum(item['id'] == project_id for item in filtered.json()) == 1
 
     # Completing shipment 2 does not change the project status.
-    complete_second = await async_client.patch(
-        f"/api/v1/projects/{project_id}/shipments/{second['id']}",
-        json={'status': 'COMPLETED'},
+    complete_second = await async_client.post(
+        f"/api/v1/projects/{project_id}/shipments/{second['id']}/acceptance",
+        json={
+            'acceptance_date': _dt(3).isoformat(),
+            'accepted_booking_ids': [second['bookings'][0]['id']],
+            'reverted_booking_ids': [],
+        },
     )
     assert complete_second.status_code == 200, complete_second.text
+    assert complete_second.json()['status'] == 'COMPLETED'
     assert all(
         item['booking_status'] == 'COMPLETED'
         for item in complete_second.json()['bookings']

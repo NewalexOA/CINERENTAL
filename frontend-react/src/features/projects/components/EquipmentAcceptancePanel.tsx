@@ -1464,7 +1464,9 @@ export function EquipmentAcceptancePanel({
   const defaultDate = useMemo(() => moscowToday(), []);
   const shipmentStatus = shipment.status;
   const canApplyAcceptance =
+    shipmentStatus === ShipmentStatus.BOOKED ||
     shipmentStatus === ShipmentStatus.ACTIVE ||
+    shipmentStatus === ShipmentStatus.OVERDUE ||
     shipmentStatus === ShipmentStatus.COMPLETED;
   const isRevertSession = shipmentStatus === ShipmentStatus.COMPLETED;
 
@@ -1853,14 +1855,14 @@ export function EquipmentAcceptancePanel({
   }, [acceptedIds, revertedIds, sessionDate, shipment.id]);
 
   // The shipment may become inapplicable while the page is open (status flips
-  // to DRAFT/CANCELLED): clear the session, explain why and leave the page.
+  // to CANCELLED): clear the session, explain why and leave the page.
   useEffect(() => {
     const wasApplicable = wasApplicableRef.current;
     wasApplicableRef.current = canApplyAcceptance;
     if (!wasApplicable || canApplyAcceptance) return;
 
     setIsDateChipOpen(false);
-    // A shipment that flipped to DRAFT/CANCELLED must not keep a draft that
+    // A shipment that flipped to CANCELLED must not keep a draft that
     // would resurrect marks the shipment can no longer apply.
     clearDraft(shipment.id);
     setDraftSavedAt(null);

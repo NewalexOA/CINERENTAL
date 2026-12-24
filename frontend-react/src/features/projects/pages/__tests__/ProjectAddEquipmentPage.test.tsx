@@ -106,7 +106,7 @@ function makeProject(overrides: Partial<Project> = {}): Project {
         contact_client_name: 'Черных Максим',
         start_date: start,
         end_date: end,
-        status: ShipmentStatus.DRAFT,
+        status: ShipmentStatus.BOOKED,
       },
       {
         id: 102,
@@ -116,7 +116,7 @@ function makeProject(overrides: Partial<Project> = {}): Project {
         contact_client_name: 'Черных Максим',
         start_date: secondStart,
         end_date: secondEnd,
-        status: ShipmentStatus.DRAFT,
+        status: ShipmentStatus.BOOKED,
       },
     ],
     ...overrides,
@@ -212,7 +212,7 @@ describe('ProjectAddEquipmentPage — unified add editor', () => {
 
     await screen.findByTestId('shipment-editor-header');
     expect(screen.getByTestId('shipment-header-project')).toHaveTextContent('Проект: Шахты');
-    expect(screen.getByTestId('shipment-status')).toHaveTextContent('Черновик');
+    expect(screen.getByTestId('shipment-status')).toHaveTextContent('Бронь');
     expect(screen.getByTestId('shipment-positions-count')).toHaveTextContent('3');
     expect(screen.getByLabelText('Название отгрузки')).toHaveValue('Отгрузка №1');
     await waitFor(() =>
@@ -244,7 +244,7 @@ describe('ProjectAddEquipmentPage — unified add editor', () => {
 
     await screen.findByTestId('add-equipment-cart');
     expect(screen.getByTestId('shipment-status')).toHaveTextContent('Активен');
-    expect(screen.getByTestId('shipment-status')).not.toHaveTextContent('Черновик');
+    expect(screen.getByTestId('shipment-status')).not.toHaveTextContent('Бронь');
   });
 
   it('returns to the shipment from «Назад к отгрузке»', async () => {
@@ -375,7 +375,7 @@ describe('ProjectAddEquipmentPage — unified add editor', () => {
           contact_client_name: 'Черных Максим',
           start_date: '2026-06-01T09:00:00Z',
           end_date: '2026-06-05T12:00:00Z',
-          status: ShipmentStatus.DRAFT,
+          status: ShipmentStatus.BOOKED,
         },
       ],
     });

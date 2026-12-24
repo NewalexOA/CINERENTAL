@@ -147,16 +147,16 @@ class ProjectResponse(ProjectBase):
         None,
         title='Summary Start Date',
         description=(
-            'Earliest booking start across DRAFT/ACTIVE/COMPLETED shipments; '
-            'computed on read'
+            'Earliest booking start across BOOKED/ACTIVE/OVERDUE/COMPLETED '
+            'shipments; computed on read'
         ),
     )
     summary_end_date: Optional[datetime] = Field(
         None,
         title='Summary End Date',
         description=(
-            'Latest booking end across DRAFT/ACTIVE/COMPLETED shipments; '
-            'computed on read'
+            'Latest booking end across BOOKED/ACTIVE/OVERDUE/COMPLETED '
+            'shipments; computed on read'
         ),
     )
 

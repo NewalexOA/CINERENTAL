@@ -48,6 +48,7 @@ from backend.services.project.operations.acceptance_operations import (
 from backend.services.project.operations.booking_operations import BookingOperations
 from backend.services.project.operations.crud_operations import UNSET
 from backend.services.project.operations.query_operations import QueryOperations
+from backend.services.shipment_status import compute_shipment_status, status_for_period
 
 CONFLICT_REASON_EQUIPMENT_UNAVAILABLE = 'equipment_unavailable'
 
@@ -371,7 +372,7 @@ class ShipmentService:
                 contact_client_id=resolved_contact_id,
                 start_date=shipment_start,
                 end_date=shipment_end,
-                status=ShipmentStatus.DRAFT,
+                status=status_for_period(shipment_start, shipment_end),
                 description=description,
                 notes=notes,
             )
@@ -500,14 +501,15 @@ class ShipmentService:
         start_date: Any = UNSET,
         end_date: Any = UNSET,
     ) -> Tuple[Shipment, List[Dict[str, Any]]]:
-        """Update shipment fields, period, contact, and status in one transaction.
+        """Update shipment fields, period and contact in one transaction.
 
         The project row is locked first, then the shipment row and its
         positions (AD-7). Contact change updates the shipment and every live
         position of this shipment via a set-based UPDATE (including returned
-        and completed positions with ``deleted_at`` set). A status change to
-        COMPLETED/CANCELLED applies the booking cascade only to positions of
-        this shipment; repeating the same status is a no-op.
+        and completed positions with ``deleted_at`` set). Status is derived
+        automatically from the period and returned positions; the only manual
+        status transition is CANCELLED, which applies the booking cascade.
+        Repeating the same status is a no-op.
 
         ``start_date``/``end_date`` are accepted only as a non-null pair. The
         new period is applied to unreturned, non-removed, non-deleted
@@ -599,6 +601,13 @@ class ShipmentService:
                 previous_start = shipment.start_date
                 previous_end = shipment.end_date
                 new_start, new_end = requested_period
+                period_changed = not (
+                    same_minute_utc(new_start, previous_start)
+                    and same_minute_utc(new_end, previous_end)
+                )
+                if period_changed:
+                    # AD-15: dates of COMPLETED/CANCELLED shipments are frozen.
+                    BookingService.ensure_shipment_writable(shipment)
                 candidates = [
                     booking
                     for booking in positions
@@ -694,6 +703,7 @@ class ShipmentService:
                     shipment_id, contact_client_id
                 )
 
+            manual_cancelled = False
             if status is not UNSET:
                 if status is None:
                     raise ValidationError(
@@ -715,11 +725,39 @@ class ShipmentService:
                                 'shipment_id': shipment_id,
                             },
                         )
-                if new_status != shipment.status:
-                    shipment.status = new_status
-                    if new_status in (
-                        ShipmentStatus.COMPLETED,
-                        ShipmentStatus.CANCELLED,
+                if new_status != ShipmentStatus.CANCELLED:
+                    raise ValidationError(
+                        'Shipment status is managed automatically; '
+                        'only CANCELLED can be set manually',
+                        details={
+                            'project_id': project_id,
+                            'shipment_id': shipment_id,
+                            'requested_status': new_status.value,
+                        },
+                    )
+                if shipment.status == ShipmentStatus.COMPLETED:
+                    raise ValidationError(
+                        'Shipment in status COMPLETED cannot be cancelled',
+                        details={
+                            'project_id': project_id,
+                            'shipment_id': shipment_id,
+                            'current_status': shipment.status.value,
+                            'requested_status': new_status.value,
+                        },
+                    )
+                if shipment.status != ShipmentStatus.CANCELLED:
+                    shipment.status = ShipmentStatus.CANCELLED
+                    await self.booking_repository.apply_completion_cascade(shipment_id)
+                    manual_cancelled = True
+
+            if not manual_cancelled and shipment.status != ShipmentStatus.CANCELLED:
+                computed_status = compute_shipment_status(shipment, positions)
+                if computed_status != shipment.status:
+                    old_status = shipment.status
+                    shipment.status = computed_status
+                    if (
+                        computed_status == ShipmentStatus.COMPLETED
+                        and old_status != ShipmentStatus.COMPLETED
                     ):
                         await self.booking_repository.apply_completion_cascade(
                             shipment_id

@@ -32,6 +32,7 @@ from backend.repositories.locking import (
     lock_project_row,
     lock_shipment_row,
 )
+from backend.services.shipment_status import compute_shipment_status
 
 
 class AcceptanceOperations:
@@ -126,7 +127,9 @@ class AcceptanceOperations:
                 )
 
             if shipment.status not in (
+                ShipmentStatus.BOOKED,
                 ShipmentStatus.ACTIVE,
+                ShipmentStatus.OVERDUE,
                 ShipmentStatus.COMPLETED,
             ):
                 raise ValidationError(
@@ -267,12 +270,13 @@ class AcceptanceOperations:
         """Recalculate a locked shipment status from all live positions.
 
         The decision uses a fresh query of all live positions of the shipment
-        (AD-17); the accepted/reverted request lists are not consulted. An
-        ``ACTIVE`` shipment becomes ``COMPLETED`` with the flush-only
-        completion cascade (AD-21) when at least one live position is returned
-        and every live position is closed. A ``COMPLETED`` shipment becomes
-        ``ACTIVE`` without the cascade when at least one live position is open;
-        all other positions keep their status and ``deleted_at``.
+        (AD-17); the accepted/reverted request lists are not consulted. The
+        status is derived by the shared shipment status rules: BOOKED before
+        the start, ACTIVE inside the period, OVERDUE after the end, and
+        COMPLETED when all live positions are closed with at least one
+        returned. An empty shipment stays BOOKED. A COMPLETED shipment
+        reopens to its date-based status when a revert leaves an open live
+        position; CANCELLED is never changed here.
 
         Args:
             shipment: Locked shipment whose delta was already applied
@@ -280,7 +284,7 @@ class AcceptanceOperations:
         Returns:
             True when the shipment status was changed
         """
-        if shipment.status not in (ShipmentStatus.ACTIVE, ShipmentStatus.COMPLETED):
+        if shipment.status == ShipmentStatus.CANCELLED:
             return False
         result = await self.db_session.execute(
             select(Booking)
@@ -292,24 +296,13 @@ class AcceptanceOperations:
             .execution_options(populate_existing=True)
         )
         live_bookings = list(result.scalars().all())
+        new_status = compute_shipment_status(shipment, live_bookings)
+        if new_status == shipment.status:
+            return False
 
-        if shipment.status == ShipmentStatus.ACTIVE:
-            if not live_bookings:
-                return False
-            if not any(
-                booking.actual_return_date is not None for booking in live_bookings
-            ):
-                return False
-            all_closed = all(
-                booking.actual_return_date is not None
-                or booking.booking_status
-                in (BookingStatus.COMPLETED, BookingStatus.CANCELLED)
-                for booking in live_bookings
-            )
-            if not all_closed:
-                return False
-
-            shipment.status = ShipmentStatus.COMPLETED
+        old_status = shipment.status
+        shipment.status = new_status
+        if new_status == ShipmentStatus.COMPLETED:
             await self.booking_repository.apply_completion_cascade(shipment.id)
             await self.db_session.flush()
             logger.info(
@@ -317,25 +310,22 @@ class AcceptanceOperations:
                 shipment.project_id,
                 shipment.id,
             )
-            return True
-
-        has_open_live_position = any(
-            booking.actual_return_date is None
-            and booking.booking_status
-            not in (BookingStatus.COMPLETED, BookingStatus.CANCELLED)
-            for booking in live_bookings
-        )
-        if not has_open_live_position:
-            return False
-
-        shipment.status = ShipmentStatus.ACTIVE
-        await self.db_session.flush()
-        logger.info(
-            'Shipment reopened after acceptance revert '
-            '(project ID: {}, shipment ID: {})',
-            shipment.project_id,
-            shipment.id,
-        )
+        elif old_status == ShipmentStatus.COMPLETED:
+            await self.db_session.flush()
+            logger.info(
+                'Shipment reopened after acceptance revert '
+                '(project ID: {}, shipment ID: {})',
+                shipment.project_id,
+                shipment.id,
+            )
+        else:
+            await self.db_session.flush()
+            logger.info(
+                'Shipment status changed to {} (project ID: {}, shipment ID: {})',
+                new_status.value,
+                shipment.project_id,
+                shipment.id,
+            )
         return True
 
     async def _resolve_requested_bookings(

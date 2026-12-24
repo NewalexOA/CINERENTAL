@@ -90,7 +90,10 @@ import {
   positionsGenitive,
   positionsWord
 } from '../utils/addEquipmentSummary';
-import { getShipmentStatusPresentation } from '../utils/statusPresentation';
+import {
+  getShipmentStatusPresentation,
+  isShipmentMutableStatus
+} from '../utils/statusPresentation';
 
 export interface CreateShipmentEditorProps {
   mode: 'create';
@@ -127,6 +130,19 @@ function defaultShipmentName(project: Project): string {
   );
   const nextNumber = project.next_shipment_number ?? highestExistingNumber + 1;
   return `Отгрузка №${nextNumber}`;
+}
+
+function previewCreateStatus(period: ShipmentPeriod): ShipmentStatus {
+  if (!period.start || !period.end) return ShipmentStatus.BOOKED;
+  const start = parseISO(period.start);
+  const end = parseISO(period.end);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+    return ShipmentStatus.BOOKED;
+  }
+  const now = new Date();
+  if (now < start) return ShipmentStatus.BOOKED;
+  if (now >= end) return ShipmentStatus.OVERDUE;
+  return ShipmentStatus.ACTIVE;
 }
 
 function isValidPeriodRange(
@@ -671,7 +687,7 @@ export function ShipmentEquipmentEditor(props: ShipmentEquipmentEditorProps) {
     isCreate ? undefined : addShipment?.contact_client_name
   );
   const [savedStatus, setSavedStatus] = useState<ShipmentStatus>(() =>
-    isCreate ? ShipmentStatus.DRAFT : (addShipment?.status ?? ShipmentStatus.DRAFT)
+    isCreate ? ShipmentStatus.BOOKED : (addShipment?.status ?? ShipmentStatus.BOOKED)
   );
   const [savedBookings, setSavedBookings] = useState<ShipmentBooking[]>(() =>
     isCreate ? [] : (addShipment?.bookings ?? [])
@@ -716,10 +732,8 @@ export function ShipmentEquipmentEditor(props: ShipmentEquipmentEditorProps) {
       ? project.client_name
       : undefined);
 
-  const datesEditable =
-    isCreate || savedStatus === ShipmentStatus.DRAFT || savedStatus === ShipmentStatus.ACTIVE;
-  const addStatusAllowed =
-    savedStatus === ShipmentStatus.DRAFT || savedStatus === ShipmentStatus.ACTIVE;
+  const datesEditable = isCreate || isShipmentMutableStatus(savedStatus);
+  const addStatusAllowed = isShipmentMutableStatus(savedStatus);
   const isFieldSaving = (field: HeaderField) => savingFields.has(field);
   const headerSaving = savingFields.size > 0;
   const canAddPositions = isCreate || addStatusAllowed;
@@ -1458,7 +1472,7 @@ export function ShipmentEquipmentEditor(props: ShipmentEquipmentEditorProps) {
     !shipmentStart ||
     !shipmentEnd;
   const statusLabel = getShipmentStatusPresentation(
-    isCreate ? ShipmentStatus.DRAFT : savedStatus
+    isCreate ? previewCreateStatus(period) : savedStatus
   ).label;
 
   return (

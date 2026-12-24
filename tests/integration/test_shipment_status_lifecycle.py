@@ -1,0 +1,876 @@
+"""Integration tests for the derived shipment status lifecycle."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+
+from backend.models import (
+    Booking,
+    BookingStatus,
+    Category,
+    Client,
+    Equipment,
+    EquipmentStatus,
+    PaymentStatus,
+    Project,
+    ProjectStatus,
+    Shipment,
+    ShipmentStatus,
+)
+from backend.services.shipment_status import sync_shipment_statuses
+
+MANUAL_REJECTED_STATUSES = (
+    'BOOKED',
+    'ACTIVE',
+    'OVERDUE',
+    'COMPLETED',
+    'DRAFT',
+)
+
+
+def _period(kind: str) -> tuple[datetime, datetime]:
+    """Return an aware UTC period for the given lifecycle phase."""
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    if kind == 'future':
+        start = now + timedelta(days=1)
+        end = now + timedelta(days=3)
+    elif kind == 'active':
+        start = now - timedelta(hours=2)
+        end = now + timedelta(hours=6)
+    elif kind == 'overdue':
+        start = now - timedelta(days=3)
+        end = now - timedelta(days=1)
+    else:  # pragma: no cover - defensive
+        raise ValueError(kind)
+    # normalize_project_period treats an end at 00:00 as end-of-day.
+    if end.hour == 0 and end.minute == 0 and end.second == 0:
+        end += timedelta(minutes=5)
+    return start, end
+
+
+async def _make_equipment(
+    db_session: AsyncSession, category: Category, name: str
+) -> Equipment:
+    equipment = Equipment(
+        name=name,
+        category_id=category.id,
+        barcode=f'SL{uuid4().hex[:10]}',
+        serial_number=f'SL-{uuid4().hex[:10]}',
+        replacement_cost=1000,
+        status=EquipmentStatus.AVAILABLE,
+    )
+    db_session.add(equipment)
+    await db_session.commit()
+    await db_session.refresh(equipment)
+    return equipment
+
+
+async def _create_project(
+    async_client: AsyncClient,
+    client_id: int,
+    *,
+    start: datetime | None = None,
+    end: datetime | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        'name': f'Lifecycle project {uuid4().hex[:8]}',
+        'client_id': client_id,
+    }
+    if start is not None and end is not None:
+        payload['start_date'] = start.isoformat()
+        payload['end_date'] = end.isoformat()
+    response = await async_client.post('/api/v1/projects/', json=payload)
+    assert response.status_code == 201, response.text
+    return dict(response.json())
+
+
+async def _create_shipment(
+    async_client: AsyncClient,
+    project_id: int,
+    equipment_id: int,
+    start: datetime,
+    end: datetime,
+) -> dict[str, Any]:
+    response = await async_client.post(
+        f'/api/v1/projects/{project_id}/shipments',
+        json={
+            'name': f'Отгрузка {uuid4().hex[:6]}',
+            'start_date': start.isoformat(),
+            'end_date': end.isoformat(),
+            'bookings': [
+                {
+                    'equipment_id': equipment_id,
+                    'start_date': start.isoformat(),
+                    'end_date': end.isoformat(),
+                    'quantity': 1,
+                }
+            ],
+        },
+    )
+    assert response.status_code == 201, response.text
+    return dict(response.json())
+
+
+async def _acceptance(
+    async_client: AsyncClient,
+    project_id: int,
+    shipment_id: int,
+    *,
+    accepted: list[int],
+    reverted: list[int] | None = None,
+    acceptance_date: datetime | None = None,
+) -> Any:
+    when = acceptance_date or datetime.now(timezone.utc).replace(microsecond=0)
+    return await async_client.post(
+        f'/api/v1/projects/{project_id}/shipments/{shipment_id}/acceptance',
+        json={
+            'acceptance_date': when.isoformat(),
+            'accepted_booking_ids': accepted,
+            'reverted_booking_ids': reverted or [],
+        },
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('kind', 'expected'),
+    [
+        ('future', 'BOOKED'),
+        ('active', 'ACTIVE'),
+        ('overdue', 'OVERDUE'),
+    ],
+)
+async def test_create_shipment_sets_derived_status(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+    kind: str,
+    expected: str,
+) -> None:
+    """Creation immediately derives BOOKED/ACTIVE/OVERDUE from the period."""
+    project = await _create_project(async_client, test_client.id)
+    equipment = await _make_equipment(db_session, test_category, f'Create {kind}')
+    start, end = _period(kind)
+
+    created = await _create_shipment(
+        async_client, project['id'], equipment.id, start, end
+    )
+    assert created['status'] == expected
+
+    detail = await async_client.get(
+        f"/api/v1/projects/{project['id']}/shipments/{created['id']}"
+    )
+    assert detail.status_code == 200, detail.text
+    assert detail.json()['status'] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('kind', 'expected'),
+    [
+        ('future', 'BOOKED'),
+        ('active', 'ACTIVE'),
+        ('overdue', 'OVERDUE'),
+    ],
+)
+async def test_create_project_with_bookings_sets_shipment_status(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+    kind: str,
+    expected: str,
+) -> None:
+    """The first shipment of a new project gets its derived status."""
+    equipment = await _make_equipment(db_session, test_category, f'Project {kind}')
+    start, end = _period(kind)
+
+    response = await async_client.post(
+        '/api/v1/projects/',
+        json={
+            'name': f'Lifecycle project {uuid4().hex[:8]}',
+            'client_id': test_client.id,
+            'start_date': start.isoformat(),
+            'end_date': end.isoformat(),
+            'bookings': [
+                {
+                    'equipment_id': equipment.id,
+                    'start_date': start.isoformat(),
+                    'end_date': end.isoformat(),
+                    'quantity': 1,
+                }
+            ],
+        },
+    )
+    assert response.status_code == 201, response.text
+    project_id = response.json()['id']
+    detail = await async_client.get(f'/api/v1/projects/{project_id}')
+    assert detail.status_code == 200, detail.text
+    shipments = detail.json()['shipments']
+    assert len(shipments) == 1
+    assert shipments[0]['status'] == expected
+
+
+@pytest.mark.asyncio
+async def test_patch_dates_recomputes_status_across_period_phases(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+) -> None:
+    """Updating the shipment period via PATCH recomputes status immediately."""
+    project = await _create_project(async_client, test_client.id)
+    equipment = await _make_equipment(db_session, test_category, 'Patch dates')
+    future_start, future_end = _period('future')
+    created = await _create_shipment(
+        async_client, project['id'], equipment.id, future_start, future_end
+    )
+    assert created['status'] == 'BOOKED'
+    url = f"/api/v1/projects/{project['id']}/shipments/{created['id']}"
+
+    active_start, active_end = _period('active')
+    to_active = await async_client.patch(
+        url,
+        json={
+            'start_date': active_start.isoformat(),
+            'end_date': active_end.isoformat(),
+        },
+    )
+    assert to_active.status_code == 200, to_active.text
+    assert to_active.json()['status'] == 'ACTIVE'
+
+    overdue_start, overdue_end = _period('overdue')
+    to_overdue = await async_client.patch(
+        url,
+        json={
+            'start_date': overdue_start.isoformat(),
+            'end_date': overdue_end.isoformat(),
+        },
+    )
+    assert to_overdue.status_code == 200, to_overdue.text
+    assert to_overdue.json()['status'] == 'OVERDUE'
+
+    to_booked = await async_client.patch(
+        url,
+        json={
+            'start_date': future_start.isoformat(),
+            'end_date': future_end.isoformat(),
+        },
+    )
+    assert to_booked.status_code == 200, to_booked.text
+    assert to_booked.json()['status'] == 'BOOKED'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('manual_status', MANUAL_REJECTED_STATUSES)
+async def test_patch_rejects_manual_non_cancelled_statuses(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+    manual_status: str,
+) -> None:
+    """Any manual status other than CANCELLED is rejected."""
+    project = await _create_project(async_client, test_client.id)
+    equipment = await _make_equipment(
+        db_session, test_category, f'Manual {manual_status}'
+    )
+    start, end = _period('active')
+    created = await _create_shipment(
+        async_client, project['id'], equipment.id, start, end
+    )
+    assert created['status'] == 'ACTIVE'
+
+    response = await async_client.patch(
+        f"/api/v1/projects/{project['id']}/shipments/{created['id']}",
+        json={'status': manual_status},
+    )
+    assert response.status_code == 400, response.text
+    detail = await async_client.get(
+        f"/api/v1/projects/{project['id']}/shipments/{created['id']}"
+    )
+    assert detail.json()['status'] == 'ACTIVE'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('kind', 'expected'),
+    [
+        ('future', 'BOOKED'),
+        ('active', 'ACTIVE'),
+        ('overdue', 'OVERDUE'),
+    ],
+)
+async def test_manual_cancel_allowed_from_open_statuses(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+    kind: str,
+    expected: str,
+) -> None:
+    """BOOKED/ACTIVE/OVERDUE can be cancelled manually, idempotently, with cascade."""
+    project = await _create_project(async_client, test_client.id)
+    equipment = await _make_equipment(db_session, test_category, f'Cancel {kind}')
+    start, end = _period(kind)
+    created = await _create_shipment(
+        async_client, project['id'], equipment.id, start, end
+    )
+    assert created['status'] == expected
+    shipment_id = created['id']
+    booking_id = created['bookings'][0]['id']
+    url = f"/api/v1/projects/{project['id']}/shipments/{shipment_id}"
+
+    cancelled = await async_client.patch(url, json={'status': 'CANCELLED'})
+    assert cancelled.status_code == 200, cancelled.text
+    assert cancelled.json()['status'] == 'CANCELLED'
+    booking = await db_session.get(Booking, booking_id, populate_existing=True)
+    assert booking is not None
+    assert booking.booking_status == BookingStatus.COMPLETED
+    deleted_at = booking.deleted_at
+    assert deleted_at is not None
+
+    repeated = await async_client.patch(url, json={'status': 'CANCELLED'})
+    assert repeated.status_code == 200, repeated.text
+    assert repeated.json()['status'] == 'CANCELLED'
+    booking = await db_session.get(Booking, booking_id, populate_existing=True)
+    assert booking is not None
+    assert booking.deleted_at == deleted_at
+
+
+@pytest.mark.asyncio
+async def test_manual_cancel_rejected_for_completed_shipment(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+) -> None:
+    """A COMPLETED shipment cannot be cancelled manually."""
+    project = await _create_project(async_client, test_client.id)
+    equipment = await _make_equipment(db_session, test_category, 'Cancel completed')
+    start, end = _period('active')
+    created = await _create_shipment(
+        async_client, project['id'], equipment.id, start, end
+    )
+    shipment_id = created['id']
+    booking_id = created['bookings'][0]['id']
+    url = f"/api/v1/projects/{project['id']}/shipments/{shipment_id}"
+    accepted = await _acceptance(
+        async_client, project['id'], shipment_id, accepted=[booking_id]
+    )
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()['status'] == 'COMPLETED'
+
+    response = await async_client.patch(url, json={'status': 'CANCELLED'})
+    assert response.status_code == 400, response.text
+    detail = await async_client.get(url)
+    assert detail.json()['status'] == 'COMPLETED'
+    booking = await db_session.get(Booking, booking_id, populate_existing=True)
+    assert booking is not None
+    assert booking.booking_status == BookingStatus.COMPLETED
+
+
+@pytest.mark.asyncio
+async def test_closed_shipments_reject_date_edits_but_allow_fields(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+) -> None:
+    """COMPLETED/CANCELLED shipments reject period changes, but not text fields."""
+    project = await _create_project(async_client, test_client.id)
+
+    completed_equipment = await _make_equipment(
+        db_session, test_category, 'Completed dates'
+    )
+    start, end = _period('active')
+    completed = await _create_shipment(
+        async_client, project['id'], completed_equipment.id, start, end
+    )
+    accepted = await _acceptance(
+        async_client,
+        project['id'],
+        completed['id'],
+        accepted=[completed['bookings'][0]['id']],
+    )
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()['status'] == 'COMPLETED'
+    completed_url = f"/api/v1/projects/{project['id']}/shipments/{completed['id']}"
+    new_start, new_end = _period('future')
+    rejected = await async_client.patch(
+        completed_url,
+        json={
+            'start_date': new_start.isoformat(),
+            'end_date': new_end.isoformat(),
+        },
+    )
+    assert rejected.status_code == 400, rejected.text
+    assert 'shipment_status_forbidden' in rejected.text
+    fields = await async_client.patch(
+        completed_url, json={'name': 'Переименована', 'notes': 'Заметка'}
+    )
+    assert fields.status_code == 200, fields.text
+    assert fields.json()['name'] == 'Переименована'
+    assert fields.json()['status'] == 'COMPLETED'
+
+    cancelled_equipment = await _make_equipment(
+        db_session, test_category, 'Cancelled dates'
+    )
+    cancelled = await _create_shipment(
+        async_client, project['id'], cancelled_equipment.id, new_start, new_end
+    )
+    cancelled_url = f"/api/v1/projects/{project['id']}/shipments/{cancelled['id']}"
+    cancel_response = await async_client.patch(
+        cancelled_url, json={'status': 'CANCELLED'}
+    )
+    assert cancel_response.status_code == 200, cancel_response.text
+    rejected_cancelled = await async_client.patch(
+        cancelled_url,
+        json={
+            'start_date': start.isoformat(),
+            'end_date': end.isoformat(),
+        },
+    )
+    assert rejected_cancelled.status_code == 400, rejected_cancelled.text
+    assert 'shipment_status_forbidden' in rejected_cancelled.text
+    cancelled_fields = await async_client.patch(
+        cancelled_url, json={'notes': 'Отменённая заметка'}
+    )
+    assert cancelled_fields.status_code == 200, cancelled_fields.text
+    assert cancelled_fields.json()['status'] == 'CANCELLED'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('kind', 'expected'),
+    [
+        ('future', 'BOOKED'),
+        ('active', 'ACTIVE'),
+        ('overdue', 'OVERDUE'),
+    ],
+)
+async def test_acceptance_allowed_for_open_statuses(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+    kind: str,
+    expected: str,
+) -> None:
+    """Acceptance works for BOOKED/ACTIVE/OVERDUE and completes on last return."""
+    project = await _create_project(async_client, test_client.id)
+    equipment = await _make_equipment(db_session, test_category, f'Accept {kind}')
+    start, end = _period(kind)
+    created = await _create_shipment(
+        async_client, project['id'], equipment.id, start, end
+    )
+    assert created['status'] == expected
+    booking_id = created['bookings'][0]['id']
+
+    response = await _acceptance(
+        async_client, project['id'], created['id'], accepted=[booking_id]
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()['status'] == 'COMPLETED'
+    booking = response.json()['bookings'][0]
+    assert booking['booking_status'] == 'COMPLETED'
+    assert booking['actual_return_date'] is not None
+
+
+@pytest.mark.asyncio
+async def test_acceptance_rejected_for_cancelled_shipment(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+) -> None:
+    """CANCELLED shipments reject acceptance requests."""
+    project = await _create_project(async_client, test_client.id)
+    equipment = await _make_equipment(db_session, test_category, 'Accept cancelled')
+    start, end = _period('active')
+    created = await _create_shipment(
+        async_client, project['id'], equipment.id, start, end
+    )
+    booking_id = created['bookings'][0]['id']
+    cancelled = await async_client.patch(
+        f"/api/v1/projects/{project['id']}/shipments/{created['id']}",
+        json={'status': 'CANCELLED'},
+    )
+    assert cancelled.status_code == 200, cancelled.text
+
+    response = await _acceptance(
+        async_client, project['id'], created['id'], accepted=[booking_id]
+    )
+    assert response.status_code == 400, response.text
+    detail = response.json().get('detail', '')
+    assert 'Приёмка недоступна' in detail
+    booking = await db_session.get(Booking, booking_id, populate_existing=True)
+    assert booking is not None
+    assert booking.actual_return_date is None
+    assert booking.booking_status == BookingStatus.COMPLETED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('kind', 'expected'),
+    [
+        ('future', 'BOOKED'),
+        ('active', 'ACTIVE'),
+        ('overdue', 'OVERDUE'),
+    ],
+)
+async def test_reopen_after_revert_uses_date_based_status(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+    kind: str,
+    expected: str,
+) -> None:
+    """Reverting a returned position from COMPLETED returns to BOOKED/ACTIVE/OVERDUE."""
+    project = await _create_project(async_client, test_client.id)
+    equipment = await _make_equipment(db_session, test_category, f'Reopen {kind}')
+    start, end = _period(kind)
+    created = await _create_shipment(
+        async_client, project['id'], equipment.id, start, end
+    )
+    shipment_id = created['id']
+    booking_id = created['bookings'][0]['id']
+    accepted = await _acceptance(
+        async_client, project['id'], shipment_id, accepted=[booking_id]
+    )
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()['status'] == 'COMPLETED'
+
+    reverted = await _acceptance(
+        async_client, project['id'], shipment_id, accepted=[], reverted=[booking_id]
+    )
+    assert reverted.status_code == 200, reverted.text
+    assert reverted.json()['status'] == expected
+    booking = reverted.json()['bookings'][0]
+    assert booking['booking_status'] == 'ACTIVE'
+    assert booking['actual_return_date'] is None
+
+
+# ---------------------------------------------------------------------------
+# Background synchronization
+# ---------------------------------------------------------------------------
+
+
+async def _make_shipment_row(
+    db_session: AsyncSession,
+    project: Project,
+    client: Client,
+    *,
+    start: datetime,
+    end: datetime,
+    status: ShipmentStatus,
+    number: int = 1,
+    deleted_at: datetime | None = None,
+) -> Shipment:
+    shipment = Shipment(
+        project_id=project.id,
+        number=number,
+        name=f'Sync shipment {number} {uuid4().hex[:4]}',
+        contact_client_id=client.id,
+        start_date=start,
+        end_date=end,
+        status=status,
+        deleted_at=deleted_at,
+    )
+    db_session.add(shipment)
+    await db_session.commit()
+    await db_session.refresh(shipment)
+    return shipment
+
+
+async def _make_booking_row(
+    db_session: AsyncSession,
+    project: Project,
+    shipment: Shipment,
+    equipment: Equipment,
+    client: Client,
+    *,
+    status: BookingStatus = BookingStatus.ACTIVE,
+    actual_return_date: datetime | None = None,
+    deleted_at: datetime | None = None,
+    removed_from_shipment_at: datetime | None = None,
+) -> Booking:
+    booking = Booking(
+        client_id=client.id,
+        contact_client_id=client.id,
+        equipment_id=equipment.id,
+        project_id=project.id,
+        shipment_id=shipment.id,
+        start_date=shipment.start_date,
+        end_date=shipment.end_date,
+        booking_status=status,
+        payment_status=PaymentStatus.PENDING,
+        total_amount=Decimal('0.00'),
+        deposit_amount=Decimal('0.00'),
+        paid_amount=Decimal('0.00'),
+        actual_return_date=actual_return_date,
+        deleted_at=deleted_at,
+        removed_from_shipment_at=removed_from_shipment_at,
+    )
+    db_session.add(booking)
+    await db_session.commit()
+    await db_session.refresh(booking)
+    return booking
+
+
+async def _make_db_project(db_session: AsyncSession, client: Client) -> Project:
+    project = Project(
+        name=f'Sync project {uuid4().hex[:8]}',
+        client_id=client.id,
+        status=ProjectStatus.ACTIVE,
+    )
+    db_session.add(project)
+    await db_session.commit()
+    await db_session.refresh(project)
+    return project
+
+
+async def _load_shipment(engine: AsyncEngine, shipment_id: int) -> Shipment:
+    sessions = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
+    async with sessions() as session:
+        shipment = await session.get(Shipment, shipment_id)
+        assert shipment is not None
+        return shipment
+
+
+async def _load_booking(engine: AsyncEngine, booking_id: int) -> Booking:
+    sessions = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
+    async with sessions() as session:
+        booking = await session.get(Booking, booking_id)
+        assert booking is not None
+        return booking
+
+
+@pytest.mark.asyncio
+async def test_sync_applies_period_transitions_and_completion_cascade(
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+    engine: AsyncEngine,
+) -> None:
+    """Sync moves BOOKED->ACTIVE, ACTIVE->OVERDUE and ACTIVE->COMPLETED with cascade."""
+    fixed_now = datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc)
+    project = await _make_db_project(db_session, test_client)
+    session_factory = async_sessionmaker(
+        engine, expire_on_commit=False, autoflush=False
+    )
+
+    equipment_start = await _make_equipment(db_session, test_category, 'Sync start')
+    starting = await _make_shipment_row(
+        db_session,
+        project,
+        test_client,
+        start=fixed_now - timedelta(hours=1),
+        end=fixed_now + timedelta(hours=5),
+        status=ShipmentStatus.BOOKED,
+        number=1,
+    )
+    await _make_booking_row(db_session, project, starting, equipment_start, test_client)
+
+    equipment_end = await _make_equipment(db_session, test_category, 'Sync overdue')
+    ending = await _make_shipment_row(
+        db_session,
+        project,
+        test_client,
+        start=fixed_now - timedelta(hours=10),
+        end=fixed_now - timedelta(hours=1),
+        status=ShipmentStatus.ACTIVE,
+        number=2,
+    )
+    await _make_booking_row(db_session, project, ending, equipment_end, test_client)
+
+    equipment_returned = await _make_equipment(
+        db_session, test_category, 'Sync returned'
+    )
+    equipment_cancelled = await _make_equipment(
+        db_session, test_category, 'Sync cancelled position'
+    )
+    completing = await _make_shipment_row(
+        db_session,
+        project,
+        test_client,
+        start=fixed_now + timedelta(days=1),
+        end=fixed_now + timedelta(days=2),
+        status=ShipmentStatus.ACTIVE,
+        number=3,
+    )
+    returned_booking = await _make_booking_row(
+        db_session,
+        project,
+        completing,
+        equipment_returned,
+        test_client,
+        status=BookingStatus.ACTIVE,
+        actual_return_date=fixed_now - timedelta(hours=2),
+    )
+    cancelled_booking = await _make_booking_row(
+        db_session,
+        project,
+        completing,
+        equipment_cancelled,
+        test_client,
+        status=BookingStatus.CANCELLED,
+    )
+
+    changed = await sync_shipment_statuses(session_factory, now=fixed_now)
+    assert changed == 3
+
+    assert (await _load_shipment(engine, starting.id)).status == ShipmentStatus.ACTIVE
+    assert (await _load_shipment(engine, ending.id)).status == ShipmentStatus.OVERDUE
+    assert (
+        await _load_shipment(engine, completing.id)
+    ).status == ShipmentStatus.COMPLETED
+
+    returned_after = await _load_booking(engine, returned_booking.id)
+    assert returned_after.booking_status == BookingStatus.COMPLETED
+    assert returned_after.actual_return_date == fixed_now - timedelta(hours=2)
+    assert returned_after.deleted_at is not None
+    cancelled_after = await _load_booking(engine, cancelled_booking.id)
+    assert cancelled_after.booking_status == BookingStatus.CANCELLED
+    assert cancelled_after.deleted_at is not None
+    cancelled_deleted_at = cancelled_after.deleted_at
+
+    # Repeated sync is idempotent: nothing changes, cascade is not re-applied.
+    assert await sync_shipment_statuses(session_factory, now=fixed_now) == 0
+    assert (
+        await _load_booking(engine, cancelled_booking.id)
+    ).deleted_at == cancelled_deleted_at
+    assert (
+        await _load_shipment(engine, completing.id)
+    ).status == ShipmentStatus.COMPLETED
+
+
+@pytest.mark.asyncio
+async def test_sync_skips_final_cancelled_and_deleted_shipments(
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+    engine: AsyncEngine,
+) -> None:
+    """COMPLETED, CANCELLED and soft-deleted shipments are not recalculated."""
+    fixed_now = datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc)
+    project = await _make_db_project(db_session, test_client)
+    session_factory = async_sessionmaker(
+        engine, expire_on_commit=False, autoflush=False
+    )
+    past_start = fixed_now - timedelta(days=3)
+    past_end = fixed_now - timedelta(days=1)
+
+    equipment = await _make_equipment(db_session, test_category, 'Sync skip 1')
+    completed = await _make_shipment_row(
+        db_session,
+        project,
+        test_client,
+        start=past_start,
+        end=past_end,
+        status=ShipmentStatus.COMPLETED,
+        number=1,
+    )
+    completed_booking = await _make_booking_row(
+        db_session,
+        project,
+        completed,
+        equipment,
+        test_client,
+    )
+
+    cancelled_equipment = await _make_equipment(
+        db_session, test_category, 'Sync skip 2'
+    )
+    cancelled = await _make_shipment_row(
+        db_session,
+        project,
+        test_client,
+        start=past_start,
+        end=past_end,
+        status=ShipmentStatus.CANCELLED,
+        number=2,
+    )
+    cancelled_booking = await _make_booking_row(
+        db_session,
+        project,
+        cancelled,
+        cancelled_equipment,
+        test_client,
+        status=BookingStatus.ACTIVE,
+        deleted_at=fixed_now - timedelta(days=2),
+    )
+
+    deleted_equipment = await _make_equipment(db_session, test_category, 'Sync skip 3')
+    deleted = await _make_shipment_row(
+        db_session,
+        project,
+        test_client,
+        start=past_start,
+        end=past_end,
+        status=ShipmentStatus.ACTIVE,
+        number=3,
+        deleted_at=fixed_now - timedelta(days=2),
+    )
+    await _make_booking_row(
+        db_session, project, deleted, deleted_equipment, test_client
+    )
+
+    assert await sync_shipment_statuses(session_factory, now=fixed_now) == 0
+
+    assert (
+        await _load_shipment(engine, completed.id)
+    ).status == ShipmentStatus.COMPLETED
+    assert (
+        await _load_shipment(engine, cancelled.id)
+    ).status == ShipmentStatus.CANCELLED
+    assert (await _load_shipment(engine, deleted.id)).status == ShipmentStatus.ACTIVE
+    assert (await _load_booking(engine, completed_booking.id)).deleted_at is None
+    cancelled_row = await _load_booking(engine, cancelled_booking.id)
+    assert cancelled_row.booking_status == BookingStatus.ACTIVE
+    assert cancelled_row.deleted_at == fixed_now - timedelta(days=2)
+
+
+@pytest.mark.asyncio
+async def test_sync_without_live_positions_sets_booked(
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+    engine: AsyncEngine,
+) -> None:
+    """An unfinished shipment whose live set is empty becomes BOOKED."""
+    fixed_now = datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc)
+    project = await _make_db_project(db_session, test_client)
+    session_factory = async_sessionmaker(
+        engine, expire_on_commit=False, autoflush=False
+    )
+    equipment = await _make_equipment(db_session, test_category, 'Sync empty')
+    shipment = await _make_shipment_row(
+        db_session,
+        project,
+        test_client,
+        start=fixed_now - timedelta(hours=10),
+        end=fixed_now - timedelta(hours=1),
+        status=ShipmentStatus.ACTIVE,
+        number=1,
+    )
+    await _make_booking_row(
+        db_session,
+        project,
+        shipment,
+        equipment,
+        test_client,
+        removed_from_shipment_at=fixed_now - timedelta(hours=3),
+    )
+
+    assert await sync_shipment_statuses(session_factory, now=fixed_now) == 1
+    assert (await _load_shipment(engine, shipment.id)).status == ShipmentStatus.BOOKED

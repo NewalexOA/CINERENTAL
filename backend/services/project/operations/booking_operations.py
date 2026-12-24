@@ -21,7 +21,7 @@ from backend.exceptions import (
     ValidationError,
 )
 from backend.exceptions.messages import ProjectErrorMessages
-from backend.models import Project, Shipment, ShipmentStatus
+from backend.models import Project, Shipment
 from backend.repositories import (
     BookingRepository,
     ProjectRepository,
@@ -30,6 +30,7 @@ from backend.repositories import (
 from backend.repositories.locking import lock_equipment_rows
 from backend.services.booking import BookingService
 from backend.services.project.operations.crud_operations import CrudOperations
+from backend.services.shipment_status import status_for_period
 
 
 class BookingOperations:
@@ -149,8 +150,9 @@ class BookingOperations:
         """Create a project, its first shipment and all positions atomically.
 
         Without positions only the project is created (no shipments).  With
-        positions one «Отгрузка №1» in ``DRAFT`` status is created together
-        with all bookings; the shipment period is the project planned period
+        positions one «Отгрузка №1» is created together with all bookings;
+        its status is derived from the period and current time (BOOKED,
+        ACTIVE or OVERDUE). The shipment period is the project planned period
         when set, otherwise ``MIN(booking.start_date)``/``MAX(booking.end_date)``.
         Individual position dates are preserved.  Any error rolls the whole
         scenario back.
@@ -218,7 +220,7 @@ class BookingOperations:
                     contact_client_id=project.client_id,
                     start_date=shipment_start,
                     end_date=shipment_end,
-                    status=ShipmentStatus.DRAFT,
+                    status=status_for_period(shipment_start, shipment_end),
                 )
                 await self.shipment_repository.create(shipment)
 

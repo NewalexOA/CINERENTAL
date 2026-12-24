@@ -209,7 +209,7 @@ async def test_revert_on_auto_completed_shipment_reopens_it(
 
     assert response.status_code == 200, response.text
     data = response.json()
-    assert data['status'] == 'ACTIVE'
+    assert data['status'] == 'BOOKED'
     response_bookings = {item['id']: item for item in data['bookings']}
     assert response_bookings[returned.id]['booking_status'] == 'ACTIVE'
     assert cascade_calls == []
@@ -219,7 +219,7 @@ async def test_revert_on_auto_completed_shipment_reopens_it(
     await db_session.refresh(latest)
     await db_session.refresh(returned_equipment)
     await db_session.refresh(open_equipment)
-    assert shipment.status == ShipmentStatus.ACTIVE
+    assert shipment.status == ShipmentStatus.BOOKED
     assert returned.booking_status == BookingStatus.ACTIVE
     assert returned.actual_return_date is None
     assert returned.deleted_at is None
@@ -239,7 +239,7 @@ async def test_revert_on_manually_completed_shipment_reopens_it(
     test_client: Client,
     test_category: Category,
 ) -> None:
-    """A manually completed shipment reopens without restoring cascaded rows."""
+    """A shipment completed without acceptance reopens to its date-based status."""
     project = await _make_project(db_session, test_client)
     shipment = await _make_shipment(db_session, project, status=ShipmentStatus.ACTIVE)
     returned_equipment = await _make_equipment(
@@ -266,11 +266,11 @@ async def test_revert_on_manually_completed_shipment_reopens_it(
         status=BookingStatus.ACTIVE,
     )
 
-    patch_response = await async_client.patch(
-        f'/api/v1/projects/{project.id}/shipments/{shipment.id}',
-        json={'status': 'COMPLETED'},
-    )
-    assert patch_response.status_code == 200, patch_response.text
+    # Completion applied outside the lifecycle rules (e.g. legacy manual
+    # COMPLETED): status plus the AD-21 cascade, no actual_return_date.
+    shipment.status = ShipmentStatus.COMPLETED
+    await BookingRepository(db_session).apply_completion_cascade(shipment.id)
+    await db_session.commit()
     await db_session.refresh(shipment)
     await db_session.refresh(returned)
     await db_session.refresh(open_booking)
@@ -297,14 +297,14 @@ async def test_revert_on_manually_completed_shipment_reopens_it(
         )
 
     assert response.status_code == 200, response.text
-    assert response.json()['status'] == 'ACTIVE'
+    assert response.json()['status'] == 'BOOKED'
     assert cascade_calls == []
     await db_session.refresh(shipment)
     await db_session.refresh(returned)
     await db_session.refresh(open_booking)
     await db_session.refresh(returned_equipment)
     await db_session.refresh(open_equipment)
-    assert shipment.status == ShipmentStatus.ACTIVE
+    assert shipment.status == ShipmentStatus.BOOKED
     assert returned.booking_status == BookingStatus.ACTIVE
     assert returned.actual_return_date is None
     assert returned.deleted_at is None
@@ -382,7 +382,7 @@ async def test_mixed_accept_and_revert_on_completed_shipment_recalculates_once(
 
     assert response.status_code == 200, response.text
     data = response.json()
-    assert data['status'] == 'ACTIVE'
+    assert data['status'] == 'BOOKED'
     response_bookings = {item['id']: item for item in data['bookings']}
     assert response_bookings[cascaded.id]['booking_status'] == 'COMPLETED'
     assert response_bookings[cascaded.id]['actual_return_date'] is not None
@@ -395,7 +395,7 @@ async def test_mixed_accept_and_revert_on_completed_shipment_recalculates_once(
     await db_session.refresh(returned)
     await db_session.refresh(cascaded_equipment)
     await db_session.refresh(returned_equipment)
-    assert shipment.status == ShipmentStatus.ACTIVE
+    assert shipment.status == ShipmentStatus.BOOKED
     assert cascaded.booking_status == BookingStatus.COMPLETED
     assert cascaded.actual_return_date == ACCEPTANCE_DATE
     assert cascaded.deleted_at == CASCADE_TIMESTAMP
@@ -685,11 +685,11 @@ async def test_cancelled_position_keeps_status_and_timestamp_on_reopen(
     )
 
     assert response.status_code == 200, response.text
-    assert response.json()['status'] == 'ACTIVE'
+    assert response.json()['status'] == 'BOOKED'
     await db_session.refresh(shipment)
     await db_session.refresh(returned)
     await db_session.refresh(cancelled)
-    assert shipment.status == ShipmentStatus.ACTIVE
+    assert shipment.status == ShipmentStatus.BOOKED
     assert returned.booking_status == BookingStatus.ACTIVE
     assert returned.actual_return_date is None
     assert returned.deleted_at is None
@@ -704,7 +704,7 @@ async def test_cancelled_position_keeps_status_and_timestamp_on_reopen(
     assert rejected.status_code == 400, rejected.text
     await db_session.refresh(shipment)
     await db_session.refresh(cancelled)
-    assert shipment.status == ShipmentStatus.ACTIVE
+    assert shipment.status == ShipmentStatus.BOOKED
     assert cancelled.booking_status == BookingStatus.CANCELLED
     assert cancelled.deleted_at == CANCELLED_TIMESTAMP
 
@@ -751,10 +751,10 @@ async def test_removed_position_is_untouched_on_reopen(
     )
 
     assert response.status_code == 200, response.text
-    assert response.json()['status'] == 'ACTIVE'
+    assert response.json()['status'] == 'BOOKED'
     await db_session.refresh(shipment)
     await db_session.refresh(removed)
-    assert shipment.status == ShipmentStatus.ACTIVE
+    assert shipment.status == ShipmentStatus.BOOKED
     assert removed.removed_from_shipment_at == CANCELLED_TIMESTAMP
     assert removed.deleted_at == CANCELLED_TIMESTAMP
 
@@ -764,7 +764,7 @@ async def test_removed_position_is_untouched_on_reopen(
     assert rejected.status_code == 400, rejected.text
     await db_session.refresh(shipment)
     await db_session.refresh(removed)
-    assert shipment.status == ShipmentStatus.ACTIVE
+    assert shipment.status == ShipmentStatus.BOOKED
     assert removed.removed_from_shipment_at == CANCELLED_TIMESTAMP
     assert removed.deleted_at == CANCELLED_TIMESTAMP
 
@@ -798,11 +798,11 @@ async def test_revert_of_only_returned_position_reopens_shipment(
     )
 
     assert response.status_code == 200, response.text
-    assert response.json()['status'] == 'ACTIVE'
+    assert response.json()['status'] == 'BOOKED'
     await db_session.refresh(shipment)
     await db_session.refresh(returned)
     await db_session.refresh(returned_equipment)
-    assert shipment.status == ShipmentStatus.ACTIVE
+    assert shipment.status == ShipmentStatus.BOOKED
     assert returned.booking_status == BookingStatus.ACTIVE
     assert returned.actual_return_date is None
     assert returned.deleted_at is None

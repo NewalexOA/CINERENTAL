@@ -21,7 +21,7 @@ from backend.models.client import Client, ClientStatus
 from backend.models.core import Base
 from backend.models.equipment import Equipment, EquipmentStatus
 from backend.models.project import Project, ProjectStatus
-from backend.models.shipment import Shipment, ShipmentStatus
+from backend.models.shipment import Shipment
 from backend.repositories.booking import BookingRepository
 from backend.repositories.category import CategoryRepository
 from backend.repositories.client import ClientRepository
@@ -29,6 +29,7 @@ from backend.repositories.equipment import EquipmentRepository
 from backend.repositories.project import ProjectRepository
 from backend.schemas import PaymentStatus
 from backend.services.barcode import BarcodeService
+from backend.services.shipment_status import status_for_period
 
 
 async def load_extended_data_from_json(session: AsyncSession) -> None:
@@ -370,7 +371,7 @@ async def _ensure_first_shipment(
         contact_client_id=project.client_id,
         start_date=start,
         end_date=end,
-        status=ShipmentStatus.DRAFT,
+        status=status_for_period(start, end),
     )
     session.add(shipment)
     await session.flush()

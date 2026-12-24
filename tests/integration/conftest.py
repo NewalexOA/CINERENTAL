@@ -206,7 +206,7 @@ async def test_booking(
         contact_client_id=test_client.id,
         start_date=start_date,
         end_date=end_date,
-        status=ShipmentStatus.DRAFT,
+        status=ShipmentStatus.BOOKED,
     )
     db_session.add(shipment)
     await db_session.commit()

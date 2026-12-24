@@ -97,7 +97,7 @@ async def _make_shipment(
     *,
     number: int = 1,
     name: str | None = None,
-    status: ShipmentStatus = ShipmentStatus.DRAFT,
+    status: ShipmentStatus = ShipmentStatus.BOOKED,
     contact_client_id: int | None = None,
     start: datetime | None = None,
     end: datetime | None = None,
@@ -1018,7 +1018,7 @@ async def test_delete_position_in_draft_shipment_and_preserves_removed_marker(
     """DRAFT positions delete cleanly without release; removed marker kept."""
     project = await _make_project(db_session, test_client)
     shipment = await _make_shipment(
-        db_session, project, test_client, number=1, status=ShipmentStatus.DRAFT
+        db_session, project, test_client, number=1, status=ShipmentStatus.BOOKED
     )
     equipment = await _make_equipment(
         db_session, test_category, status=EquipmentStatus.AVAILABLE

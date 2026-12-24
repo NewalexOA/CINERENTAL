@@ -29,7 +29,7 @@ class ProjectErrorMessages:
     )
     INVALID_SHIPMENT_STATUS_FOR_ACCEPTANCE = (
         'Приёмка недоступна для отгрузки с ID {} в статусе {}: '
-        'допустимы только ACTIVE и COMPLETED'
+        'допустимы только BOOKED, ACTIVE, OVERDUE и COMPLETED'
     )
     SHIPMENT_STATUS_FORBIDDEN = (
         'Операция запрещена для отгрузки с ID {} в статусе {} '

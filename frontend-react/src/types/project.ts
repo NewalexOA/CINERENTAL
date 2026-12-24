@@ -15,8 +15,9 @@ export enum ProjectPaymentStatus {
 }
 
 export enum ShipmentStatus {
-  DRAFT = 'DRAFT',
+  BOOKED = 'BOOKED',
   ACTIVE = 'ACTIVE',
+  OVERDUE = 'OVERDUE',
   COMPLETED = 'COMPLETED',
   CANCELLED = 'CANCELLED'
 }

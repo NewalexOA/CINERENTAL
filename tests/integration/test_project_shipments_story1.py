@@ -100,7 +100,7 @@ async def test_create_project_with_bookings_creates_first_shipment(
     shipment = data['shipments'][0]
     assert shipment['number'] == 1
     assert shipment['name'] == 'Отгрузка №1'
-    assert shipment['status'] == 'DRAFT'
+    assert shipment['status'] == 'BOOKED'
     assert shipment['contact_client_id'] == test_client.id
     assert shipment['contact_client_name'] == test_client.name
     assert _parse(shipment['start_date']) == _parse(data['start_date'])

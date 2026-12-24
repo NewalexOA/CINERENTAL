@@ -720,7 +720,7 @@ class TestProjectAcceptanceAPI:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        'shipment_status', [ShipmentStatus.DRAFT, ShipmentStatus.CANCELLED]
+        'shipment_status', [ShipmentStatus.CANCELLED]
     )
     async def test_invalid_shipment_status_rejected(
         self,

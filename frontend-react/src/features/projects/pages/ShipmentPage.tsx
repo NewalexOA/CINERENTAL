@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
+  Ban,
   Check,
   Edit,
   Plus,
@@ -59,7 +60,10 @@ import { formatPeriod } from '../utils/addEquipmentSummary';
 import { DATE_TIME_FORMAT } from '../../../lib/date-formats';
 import { queryKeys } from '@/lib/queryKeys';
 import { getPositionStatus } from '../utils/positionStatus';
-import { getShipmentStatusPresentation } from '../utils/statusPresentation';
+import {
+  getShipmentStatusPresentation,
+  isShipmentMutableStatus,
+} from '../utils/statusPresentation';
 
 function sameShipmentPeriod(
   startA: string | null,
@@ -120,6 +124,7 @@ export default function ShipmentPage() {
   const [dateConflicts, setDateConflicts] = useState<ShipmentDateConflict[]>([]);
   const [isConflictsOpen, setIsConflictsOpen] = useState(false);
   const [isDeleteShipmentOpen, setIsDeleteShipmentOpen] = useState(false);
+  const [isCancelShipmentOpen, setIsCancelShipmentOpen] = useState(false);
   const [positionToDelete, setPositionToDelete] = useState<ShipmentBooking | null>(
     null,
   );
@@ -128,7 +133,6 @@ export default function ShipmentPage() {
     description: '',
     notes: '',
     contact_client_id: '',
-    status: ShipmentStatus.DRAFT,
     start_date: null as string | null,
     end_date: null as string | null,
   });
@@ -182,15 +186,6 @@ export default function ShipmentPage() {
     return options;
   }, [clients, shipment]);
 
-  const statusOptions = useMemo(
-    () =>
-      Object.values(ShipmentStatus).map((value) => ({
-        value,
-        label: getShipmentStatusPresentation(value).label,
-      })),
-    [],
-  );
-
   useEffect(() => {
     if (!shipment) return;
     // Never overwrite unsaved edits while the dialog is open.
@@ -202,7 +197,6 @@ export default function ShipmentPage() {
       contact_client_id: shipment.contact_client_id
         ? String(shipment.contact_client_id)
         : '',
-      status: shipment.status,
       start_date: shipment.start_date,
       end_date: shipment.end_date,
     });
@@ -324,6 +318,36 @@ export default function ShipmentPage() {
     await Promise.all(invalidations);
   };
 
+  const cancelShipmentMutation = useMutation({
+    mutationFn: () =>
+      shipmentsService.update(projectId, numericShipmentId, {
+        status: ShipmentStatus.CANCELLED,
+      }),
+    onSuccess: async (updated) => {
+      queryClient.setQueryData(
+        queryKeys.shipment.detail(projectId, numericShipmentId),
+        updated,
+      );
+      setIsCancelShipmentOpen(false);
+      toast.success('Отгрузка отменена', { duration: 2000 });
+      const equipmentIds = new Set<number>(
+        (updated.bookings ?? []).map((booking) => booking.equipment_id),
+      );
+      for (const booking of shipment?.bookings ?? []) {
+        equipmentIds.add(booking.equipment_id);
+      }
+      await invalidateShipmentRelatedCaches(equipmentIds);
+    },
+    onError: (err) => {
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Ошибка отмены отгрузки';
+      toast.error(message);
+      console.error(err);
+    },
+  });
+
   const deleteShipmentMutation = useMutation({
     mutationFn: () => shipmentsService.delete(projectId, numericShipmentId),
     onSuccess: async () => {
@@ -411,9 +435,6 @@ export default function ShipmentPage() {
     if (Number(editForm.contact_client_id) !== shipment.contact_client_id) {
       payload.contact_client_id = Number(editForm.contact_client_id);
     }
-    if (editForm.status !== shipment.status) {
-      payload.status = editForm.status;
-    }
     const periodChanged = !sameShipmentPeriod(
       editForm.start_date,
       editForm.end_date,
@@ -421,6 +442,10 @@ export default function ShipmentPage() {
       shipment.end_date,
     );
     if (periodChanged) {
+      if (!isShipmentMutableStatus(shipment.status)) {
+        toast.error('Даты завершённой или отменённой отгрузки изменить нельзя');
+        return;
+      }
       if (!editForm.start_date || !editForm.end_date) {
         toast.error('Укажите обе даты периода отгрузки');
         return;
@@ -459,9 +484,7 @@ export default function ShipmentPage() {
   const presentation = getShipmentStatusPresentation(shipment.status);
   const projectName = shipment.project_name ?? project?.name;
   const printUrl = `/api/v1/projects/${projectId}/shipments/${numericShipmentId}/print`;
-  const canModifyPositions =
-    shipment.status === ShipmentStatus.DRAFT ||
-    shipment.status === ShipmentStatus.ACTIVE;
+  const canModifyPositions = isShipmentMutableStatus(shipment.status);
 
   return (
     <div className="h-full flex flex-col space-y-4 overflow-hidden">
@@ -493,7 +516,6 @@ export default function ShipmentPage() {
                     contact_client_id: shipment.contact_client_id
                       ? String(shipment.contact_client_id)
                       : '',
-                    status: shipment.status,
                     start_date: shipment.start_date,
                     end_date: shipment.end_date,
                   });
@@ -515,7 +537,7 @@ export default function ShipmentPage() {
                 <Printer className="h-3 w-3 @5xl:mr-1" />
                 <span className="hidden @5xl:inline">Печать</span>
               </Button>
-              {(shipment.status === ShipmentStatus.ACTIVE ||
+              {(isShipmentMutableStatus(shipment.status) ||
                 shipment.status === ShipmentStatus.COMPLETED) && (
                 <Button
                   variant="outline"
@@ -527,6 +549,19 @@ export default function ShipmentPage() {
                   }
                 >
                   <Check className="mr-1 h-3 w-3" /> Принять
+                </Button>
+              )}
+              {canModifyPositions && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7 px-2 text-xs @5xl:px-3"
+                  aria-label="Отменить отгрузку"
+                  data-testid="cancel-shipment-open"
+                  onClick={() => setIsCancelShipmentOpen(true)}
+                >
+                  <Ban className="h-3 w-3 @5xl:mr-1" />
+                  <span className="hidden @5xl:inline">Отменить</span>
                 </Button>
               )}
               <Button
@@ -743,30 +778,6 @@ export default function ShipmentPage() {
               )}
             </div>
             <div className="space-y-2">
-              <Label htmlFor="edit-shipment-status">Статус</Label>
-              <Select
-                value={editForm.status}
-                onValueChange={(value) => {
-                  setEditForm({
-                    ...editForm,
-                    status: value as ShipmentStatus,
-                  });
-                  setEditFormDirty(true);
-                }}
-              >
-                <SelectTrigger id="edit-shipment-status">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {statusOptions.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-2">
               <Label htmlFor="edit-shipment-period">Период отгрузки</Label>
               <DateTimeRangePicker
                 id="edit-shipment-period"
@@ -779,7 +790,7 @@ export default function ShipmentPage() {
                   });
                   setEditFormDirty(true);
                 }}
-                disabled={isSubmitting}
+                disabled={isSubmitting || !canModifyPositions}
               />
             </div>
             <div className="space-y-2">
@@ -872,6 +883,44 @@ export default function ShipmentPage() {
           </div>
           <DialogFooter>
             <Button onClick={() => setIsConflictsOpen(false)}>Понятно</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={isCancelShipmentOpen}
+        onOpenChange={(open) => {
+          if (cancelShipmentMutation.isPending) return;
+          setIsCancelShipmentOpen(open);
+        }}
+      >
+        <DialogContent className="sm:max-w-[460px]" data-testid="cancel-shipment-dialog">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Ban className="h-4 w-4" /> Отменить отгрузку?
+            </DialogTitle>
+            <DialogDescription className="text-xs text-muted-foreground">
+              Отгрузка «{shipment.name}» получит статус «Отменен». Позиции
+              останутся в истории, дальнейшее автоматическое изменение статуса
+              по датам и возвратам для неё отключается.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setIsCancelShipmentOpen(false)}
+              disabled={cancelShipmentMutation.isPending}
+            >
+              Назад
+            </Button>
+            <Button
+              variant="destructive"
+              data-testid="confirm-cancel-shipment"
+              onClick={() => cancelShipmentMutation.mutate()}
+              disabled={cancelShipmentMutation.isPending}
+            >
+              {cancelShipmentMutation.isPending ? 'Отмена...' : 'Отменить отгрузку'}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
