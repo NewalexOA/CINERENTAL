@@ -101,7 +101,7 @@ typing-inspection==0.4.4
     #   fastapi
     #   pydantic
     #   pydantic-settings
-tzlocal==5.4.4
+tzlocal==5.4.5
     # via apscheduler
 uvicorn==0.53.0
     # via act-rental (pyproject.toml)
