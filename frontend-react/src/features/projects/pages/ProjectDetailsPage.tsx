@@ -438,6 +438,14 @@ export default function ProjectDetailsPage() {
             />
           )}
         </div>
+      </div>
+
+      {/* Description */}
+      <div
+        className="bg-card border rounded-md p-3 shadow-sm shrink-0"
+        data-testid="project-description-card"
+      >
+        <h3 className="font-semibold mb-2 text-sm">Описание проекта</h3>
         <InlineEditableText
           value={project.description ?? ''}
           onSave={handleSaveDescription}
@@ -446,15 +454,19 @@ export default function ProjectDetailsPage() {
           emptyText="Добавить описание"
           multiline
           disabled={isSaving('description')}
-          displayClassName="block w-full max-w-3xl whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground"
-          inputClassName="min-h-[60px] max-w-3xl text-xs"
+          className="w-full"
+          displayClassName="block w-full whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground"
+          inputClassName="min-h-[60px] w-full text-xs"
           testId="project-description"
           savingTestId="project-description-saving"
         />
       </div>
 
       {/* Notes */}
-      <div className="bg-card border rounded-md p-3 shadow-sm shrink-0">
+      <div
+        className="bg-card border rounded-md p-3 shadow-sm shrink-0"
+        data-testid="project-notes-card"
+      >
         <h3 className="font-semibold mb-2 text-sm">Заметки</h3>
         <div className="flex flex-col gap-2">
           <Textarea

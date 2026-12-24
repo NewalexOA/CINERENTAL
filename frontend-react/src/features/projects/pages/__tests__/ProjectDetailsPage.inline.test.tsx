@@ -261,6 +261,29 @@ describe('ProjectDetailsPage inline description editing', () => {
     await waitFor(() => expect(updateSpy).toHaveBeenCalledWith(10, { description: '' }));
     expect(await screen.findByText('Добавить описание')).toBeInTheDocument();
   });
+
+  it('renders the description in a full-width card matching the notes card', async () => {
+    renderPage(makeProject({ description: 'Текущее описание' }));
+    await screen.findByText('Текущее описание');
+
+    const descriptionCard = screen.getByTestId('project-description-card');
+    const notesCard = screen.getByTestId('project-notes-card');
+    expect(descriptionCard.className).toBe(notesCard.className);
+    expect(descriptionCard.className).toContain('bg-card');
+    expect(descriptionCard.className).toContain('border');
+    expect(descriptionCard.className).toContain('p-3');
+
+    const display = screen.getByTestId('project-description');
+    expect(descriptionCard).toContainElement(display);
+    expect(display).toHaveClass('w-full');
+    expect(display).not.toHaveClass('max-w-3xl');
+
+    fireEvent.click(display);
+    const textarea = screen.getByLabelText('Описание');
+    expect(descriptionCard).toContainElement(textarea);
+    expect(textarea).toHaveClass('w-full');
+    expect(textarea).not.toHaveClass('max-w-3xl');
+  });
 });
 
 describe('ProjectDetailsPage inline client selection', () => {
