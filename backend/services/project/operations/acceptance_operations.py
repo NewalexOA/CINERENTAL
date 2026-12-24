@@ -65,11 +65,14 @@ class AcceptanceOperations:
         Bookings already in the target state are left untouched (no-op).
 
         Every position of the shipment is locked after the shipment row. After
-        the whole delta is applied, an ``ACTIVE`` shipment is moved to
-        ``COMPLETED`` when a fresh read of all live positions shows at least
-        one returned position and every live position closed; the completion
-        cascade from AD-21 is applied in the same transaction. A request that
-        changed no position never triggers the transition.
+        the whole delta is applied, the shipment status is recalculated once
+        from a fresh read of all live positions: an ``ACTIVE`` shipment is
+        moved to ``COMPLETED`` when at least one live position is returned and
+        every live position is closed, applying the completion cascade from
+        AD-21 in the same transaction; a ``COMPLETED`` shipment is moved back
+        to ``ACTIVE`` when at least one live position is open, changing only
+        the shipment status. A request that changed no position never triggers
+        the recalculation.
 
         Args:
             project_id: Project ID
@@ -240,8 +243,8 @@ class AcceptanceOperations:
 
             # AD-17: one status recalculation after the whole delta, from a
             # fresh read of all live positions; a no-op request skips it.
-            if changed and shipment.status == ShipmentStatus.ACTIVE:
-                await self._auto_complete_shipment(shipment)
+            if changed:
+                await self._recalculate_shipment_status(shipment)
 
             log.info(
                 'Shipment acceptance applied (project ID: {}, shipment ID: {})',
@@ -260,19 +263,25 @@ class AcceptanceOperations:
             log.error('Failed to apply shipment acceptance: {}', str(e))
             raise
 
-    async def _auto_complete_shipment(self, shipment: Shipment) -> bool:
-        """Complete a locked ACTIVE shipment when all live positions close.
+    async def _recalculate_shipment_status(self, shipment: Shipment) -> bool:
+        """Recalculate a locked shipment status from all live positions.
 
         The decision uses a fresh query of all live positions of the shipment
-        (AD-17); the accepted/reverted request lists are not consulted. The
-        completion cascade is flush-only and applied at most once (AD-21).
+        (AD-17); the accepted/reverted request lists are not consulted. An
+        ``ACTIVE`` shipment becomes ``COMPLETED`` with the flush-only
+        completion cascade (AD-21) when at least one live position is returned
+        and every live position is closed. A ``COMPLETED`` shipment becomes
+        ``ACTIVE`` without the cascade when at least one live position is open;
+        all other positions keep their status and ``deleted_at``.
 
         Args:
             shipment: Locked shipment whose delta was already applied
 
         Returns:
-            True when the shipment was moved to COMPLETED
+            True when the shipment status was changed
         """
+        if shipment.status not in (ShipmentStatus.ACTIVE, ShipmentStatus.COMPLETED):
+            return False
         result = await self.db_session.execute(
             select(Booking)
             .where(
@@ -283,24 +292,47 @@ class AcceptanceOperations:
             .execution_options(populate_existing=True)
         )
         live_bookings = list(result.scalars().all())
-        if not live_bookings:
-            return False
-        if not any(booking.actual_return_date is not None for booking in live_bookings):
-            return False
-        all_closed = all(
-            booking.actual_return_date is not None
-            or booking.booking_status
-            in (BookingStatus.COMPLETED, BookingStatus.CANCELLED)
+
+        if shipment.status == ShipmentStatus.ACTIVE:
+            if not live_bookings:
+                return False
+            if not any(
+                booking.actual_return_date is not None for booking in live_bookings
+            ):
+                return False
+            all_closed = all(
+                booking.actual_return_date is not None
+                or booking.booking_status
+                in (BookingStatus.COMPLETED, BookingStatus.CANCELLED)
+                for booking in live_bookings
+            )
+            if not all_closed:
+                return False
+
+            shipment.status = ShipmentStatus.COMPLETED
+            await self.booking_repository.apply_completion_cascade(shipment.id)
+            await self.db_session.flush()
+            logger.info(
+                'Shipment auto-completed (project ID: {}, shipment ID: {})',
+                shipment.project_id,
+                shipment.id,
+            )
+            return True
+
+        has_open_live_position = any(
+            booking.actual_return_date is None
+            and booking.booking_status
+            not in (BookingStatus.COMPLETED, BookingStatus.CANCELLED)
             for booking in live_bookings
         )
-        if not all_closed:
+        if not has_open_live_position:
             return False
 
-        shipment.status = ShipmentStatus.COMPLETED
-        await self.booking_repository.apply_completion_cascade(shipment.id)
+        shipment.status = ShipmentStatus.ACTIVE
         await self.db_session.flush()
         logger.info(
-            'Shipment auto-completed (project ID: {}, shipment ID: {})',
+            'Shipment reopened after acceptance revert '
+            '(project ID: {}, shipment ID: {})',
             shipment.project_id,
             shipment.id,
         )
