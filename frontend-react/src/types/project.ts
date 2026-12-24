@@ -69,7 +69,6 @@ export interface ProjectCreate {
   description?: string;
   status?: ProjectStatus;
   notes?: string;
-  bookings?: ProjectBookingCreate[];
 }
 
 export type ProjectUpdate = Partial<ProjectCreate> & {
