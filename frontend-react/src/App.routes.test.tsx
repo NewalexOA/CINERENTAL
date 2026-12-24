@@ -57,3 +57,15 @@ describe('App shipment routes', () => {
     expect(screen.getByTestId('layout-outlet')).toBeInTheDocument();
   });
 });
+
+describe('App scanner route', () => {
+  it.each(['/scanner', '/scanner/'])(
+    'does not match %s with any route and does not redirect',
+    (path) => {
+      const { container } = renderAt(path);
+
+      expect(container).toBeEmptyDOMElement();
+      expect(window.location.pathname).toBe(path);
+    },
+  );
+});

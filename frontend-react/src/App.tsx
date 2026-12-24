@@ -14,7 +14,6 @@ import NewShipmentPage from './features/projects/pages/NewShipmentPage';
 import ShipmentPage from './features/projects/pages/ShipmentPage';
 import ProjectAcceptancePage from './features/projects/pages/ProjectAcceptancePage';
 import ProjectAddEquipmentPage from './features/projects/pages/ProjectAddEquipmentPage';
-import ScannerPage from './features/scanner/pages/ScannerPage';
 import BookingsPage from './features/bookings/pages/BookingsPage';
 import DesignSystemPage from './design-system/showcase/DesignSystemPage';
 
@@ -51,8 +50,6 @@ function App() {
             />
             <Route path="/projects/:id/acceptance" element={<ProjectAcceptancePage />} />
             <Route path="/projects/:id/add-equipment" element={<ProjectAddEquipmentPage />} />
-
-            <Route path="/scanner" element={<ScannerPage />} />
 
             <Route path="/design-system" element={<DesignSystemPage />} />
           </Route>

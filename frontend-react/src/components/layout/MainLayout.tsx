@@ -4,7 +4,6 @@ import {
   Tags,
   Users,
   FolderKanban,
-  ScanBarcode,
   Menu,
   Palette
 } from 'lucide-react';
@@ -21,7 +20,6 @@ const navItems = [
   { href: '/categories', label: 'Категории', icon: Tags },
   { href: '/clients', label: 'Клиенты', icon: Users },
   { href: '/projects', label: 'Проекты', icon: FolderKanban },
-  { href: '/scanner', label: 'Сканер', icon: ScanBarcode },
 ];
 
 export function MainLayout() {
