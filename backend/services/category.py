@@ -4,7 +4,7 @@ This module implements business logic for managing equipment categories,
 including hierarchy management and validation of category relationships.
 """
 
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,6 +19,8 @@ from backend.models import Category
 from backend.repositories import CategoryRepository, EquipmentRepository
 from backend.schemas import CategoryResponse, CategoryWithEquipmentCount
 from backend.schemas.project import PrintableCategoryInfo
+
+PARENT_ID_UNSET = object()
 
 
 class CategoryService:
@@ -90,7 +92,7 @@ class CategoryService:
         category_id: int,
         name: Optional[str] = None,
         description: Optional[str] = None,
-        parent_id: Optional[int] = None,
+        parent_id: Any = PARENT_ID_UNSET,
         show_in_print_overview: Optional[bool] = None,
     ) -> Category:
         """Update category.
@@ -99,7 +101,8 @@ class CategoryService:
             category_id: Category ID
             name: New name (optional)
             description: New description (optional)
-            parent_id: New parent ID (optional)
+            parent_id: New parent ID, None to move to root, or
+                PARENT_ID_UNSET to leave the parent unchanged
             show_in_print_overview: New value for show_in_print_overview (optional)
 
         Returns:
@@ -107,6 +110,7 @@ class CategoryService:
 
         Raises:
             NotFoundError: If category not found
+            ValidationError: If parent creates a cycle or is the category itself
         """
         category = await self.repository.get(category_id)
         if not category:
@@ -125,26 +129,46 @@ class CategoryService:
                 )
 
         # Validate parent category if changing
-        if parent_id is not None and parent_id != category.parent_id:
-            parent = await self.repository.get(parent_id)
-            if not parent and parent_id is not None:
-                raise NotFoundError(
-                    f'Parent category with ID {parent_id} not found',
-                    details={'parent_id': parent_id},
-                )
-            # Prevent circular references
-            if parent_id == category_id:
-                raise ValidationError(
-                    'Category cannot be its own parent',
-                    details={'category_id': category_id, 'parent_id': parent_id},
-                )
+        if parent_id is not PARENT_ID_UNSET and parent_id != category.parent_id:
+            if parent_id is not None:
+                parent = await self.repository.get(parent_id)
+                if not parent:
+                    raise NotFoundError(
+                        f'Parent category with ID {parent_id} not found',
+                        details={'parent_id': parent_id},
+                    )
+                # Prevent circular references
+                if parent_id == category_id:
+                    raise ValidationError(
+                        'Category cannot be its own parent',
+                        details={'category_id': category_id, 'parent_id': parent_id},
+                    )
+                # Walk the ancestor chain up to the root, guarding against cycles
+                visited: Set[int] = {parent.id}
+                current = parent
+                while current.parent_id is not None:
+                    ancestor_id = current.parent_id
+                    if ancestor_id == category_id or ancestor_id in visited:
+                        raise ValidationError(
+                            'Circular reference detected in category hierarchy',
+                            details={
+                                'category_id': category_id,
+                                'parent_id': parent_id,
+                            },
+                        )
+                    ancestor = await self.repository.get(ancestor_id)
+                    if ancestor is None:
+                        # Missing or soft-deleted ancestor acts as the root
+                        break
+                    visited.add(ancestor_id)
+                    current = ancestor
 
         # Apply updates
         if name:
             category.name = name
         if description:
             category.description = description
-        if parent_id is not None:  # Allow setting to None
+        if parent_id is not PARENT_ID_UNSET:
             category.parent_id = parent_id
         if show_in_print_overview is not None:  # Update if provided
             category.show_in_print_overview = show_in_print_overview
@@ -352,13 +376,17 @@ class CategoryService:
         return await self.repository.get_children(category.id)
 
     async def get_all_subcategory_ids(self, category_id: int) -> List[int]:
-        """Get all subcategory IDs recursively for a given category.
+        """Get all subcategory IDs for a given category.
+
+        Traverses the subtree iteratively (DFS) with a visited set, so cyclic
+        parent references terminate and each ID is returned once.
 
         Args:
             category_id: ID of the parent category
 
         Returns:
-            List of all subcategory IDs including the parent category ID
+            List of all subcategory IDs including the parent category ID,
+            each ID returned once
 
         Raises:
             ValueError: If category not found
@@ -367,16 +395,21 @@ class CategoryService:
         if not category:
             raise ValueError(f'Category with ID {category_id} not found')
 
-        # Include the current category itself
-        category_ids = [category_id]
+        visited: Set[int] = set()
+        category_ids: List[int] = []
+        stack: List[int] = [category_id]
 
-        # Get direct subcategories
-        subcategories = await self.repository.get_children(category_id)
+        while stack:
+            current_id = stack.pop()
+            if current_id in visited:
+                continue
+            visited.add(current_id)
+            category_ids.append(current_id)
 
-        # Recursively get all subcategories
-        for subcategory in subcategories:
-            subcategory_ids = await self.get_all_subcategory_ids(subcategory.id)
-            category_ids.extend(subcategory_ids)
+            subcategories = await self.repository.get_children(current_id)
+            for subcategory in reversed(subcategories):
+                if subcategory.id not in visited:
+                    stack.append(subcategory.id)
 
         return category_ids
 

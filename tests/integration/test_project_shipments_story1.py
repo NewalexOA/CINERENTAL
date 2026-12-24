@@ -434,7 +434,7 @@ async def test_booking_update_contract(
     test_project: Project,
     test_shipment: Shipment,
 ) -> None:
-    """PUT/PATCH accept only dates/quantity; membership fields are assertions."""
+    """PUT accepts membership assertions; PATCH is restricted to patchable fields."""
     client_id = test_client.id
     equipment_id = test_equipment.id
     project_id = test_project.id
@@ -467,7 +467,17 @@ async def test_booking_update_contract(
         )
         assert response.status_code == 400, (payload, response.text)
 
-    ok = await async_client.patch(
+    mismatched = await async_client.put(
+        f'/api/v1/bookings/{booking_id}',
+        json={
+            'quantity': 2,
+            'project_id': project_id + 999,
+            'shipment_id': shipment_id,
+        },
+    )
+    assert mismatched.status_code == 400, mismatched.text
+
+    ok = await async_client.put(
         f'/api/v1/bookings/{booking_id}',
         json={
             'quantity': 2,

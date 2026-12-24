@@ -70,13 +70,19 @@ class BaseRepository(Generic[ModelType]):
         Args:
             instance: Model instance to create
             commit: Commit the transaction. When False the change is only
-                flushed, so a caller can commit several writes atomically.
+                flushed, no internal session.rollback() is performed on
+                exception, and the caller owns the transaction. When True a
+                single commit is performed on success and a single rollback
+                on exception.
 
         Returns:
             Created record
 
         Raises:
-            SQLAlchemyError: If database operation fails
+            SQLAlchemyError: If database operation fails. With commit=False
+                the exception propagates without an internal rollback and the
+                caller owns the transaction; with commit=True the session is
+                rolled back once before the exception is re-raised.
         """
         try:
             self.session.add(instance)
@@ -96,13 +102,19 @@ class BaseRepository(Generic[ModelType]):
         Args:
             instance: Model instance to update
             commit: Commit the transaction. When False the change is only
-                flushed, so a caller can commit several updates atomically.
+                flushed, no internal session.rollback() is performed on
+                exception, and the caller owns the transaction. When True a
+                single commit is performed on success and a single rollback
+                on exception.
 
         Returns:
             Updated record
 
         Raises:
-            SQLAlchemyError: If database operation fails
+            SQLAlchemyError: If database operation fails. With commit=False
+                the exception propagates without an internal rollback and the
+                caller owns the transaction; with commit=True the session is
+                rolled back once before the exception is re-raised.
         """
         try:
             self.session.add(instance)
@@ -116,18 +128,31 @@ class BaseRepository(Generic[ModelType]):
                 await self.session.rollback()
             raise e
 
-    async def delete(self, id: Union[int, UUID]) -> bool:
+    async def delete(self, id: Union[int, UUID], commit: bool = True) -> bool:
         """Delete record.
 
         Args:
             id: Record ID
+            commit: Commit the transaction. When True a single commit is
+                executed after the DELETE. When False the DELETE is executed
+                in session.execute and then followed by session.flush()
+                without commit or rollback, so a caller can commit several
+                operations atomically.
 
         Returns:
             True if record was deleted, False otherwise
+
+        Raises:
+            SQLAlchemyError: If database operation fails. No internal
+                rollback is performed in either mode; with commit=False the
+                exception propagates and the caller owns the transaction.
         """
         query = delete(self.model).where(self.model.id == id)
         result = await self.session.execute(query)
-        await self.session.commit()
+        if commit:
+            await self.session.commit()
+        else:
+            await self.session.flush()
         # Use getattr for compatibility with different SQLAlchemy type stubs
         rowcount = getattr(result, 'rowcount', 0)
         return bool(rowcount and rowcount > 0)
@@ -145,17 +170,25 @@ class BaseRepository(Generic[ModelType]):
         result = await self.session.execute(query)
         return result.scalar_one_or_none() is not None
 
-    async def soft_delete(self, id: Union[int, UUID]) -> Optional[ModelType]:
+    async def soft_delete(
+        self, id: Union[int, UUID], commit: bool = True
+    ) -> Optional[ModelType]:
         """Soft delete record.
 
         Args:
             id: Record ID
+            commit: Commit the transaction. When False the change is only
+                flushed, so a caller can commit several deletes atomically.
+                On exception with commit=False no internal rollback is
+                performed and the caller owns the transaction.
 
         Returns:
             Deleted record if found, None otherwise
 
         Raises:
-            SQLAlchemyError: If database operation fails
+            SQLAlchemyError: If database operation fails. With commit=False
+                the exception propagates without an internal rollback and the
+                caller owns the transaction.
         """
         try:
             instance = await self.get(id)
@@ -163,10 +196,12 @@ class BaseRepository(Generic[ModelType]):
                 instance.deleted_at = datetime.now(timezone.utc)
                 await self.session.flush()
                 await self.session.refresh(instance)
-                await self.session.commit()
+                if commit:
+                    await self.session.commit()
             return instance
         except Exception as e:
-            await self.session.rollback()
+            if commit:
+                await self.session.rollback()
             raise e
 
     async def search(

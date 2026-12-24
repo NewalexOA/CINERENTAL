@@ -405,14 +405,16 @@ class ProjectRepository(BaseRepository[Project]):
         row = result.one()
         return row[0], row[1]
 
-    async def delete(self, project_id: Union[int, UUID]) -> bool:
-        """Soft delete a live project using the server clock. Flush-only.
+    async def delete(self, project_id: Union[int, UUID], commit: bool = False) -> bool:
+        """Soft delete a live project using the server clock.
 
         Already deleted projects are left untouched, so an earlier
-        ``deleted_at`` is never overwritten.
+        ``deleted_at`` is never overwritten. Default is flush-only so the
+        caller owns the transaction; pass ``commit=True`` to commit here.
 
         Args:
             project_id: Project ID
+            commit: Commit the transaction when True; default is flush-only.
 
         Returns:
             True if a live project was marked deleted, False otherwise
@@ -428,4 +430,6 @@ class ProjectRepository(BaseRepository[Project]):
         )
         result = await self.session.execute(stmt)
         await self.session.flush()
+        if commit:
+            await self.session.commit()
         return bool(getattr(result, 'rowcount', 0))

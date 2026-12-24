@@ -1,5 +1,5 @@
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from "@tanstack/react-query";
-import { useState } from "react";
+import { useState, useCallback } from "react";
 import { toast } from "sonner";
 import { RefreshCw } from "lucide-react";
 import { categoriesService } from "../../../services/categories";
@@ -87,19 +87,21 @@ export default function CategoriesPage() {
   });
 
   // Handlers
-  const handleSelect = (id: number) => {
+  // Stable references keep the memoized CategoryTreeView from re-rendering
+  // (and the whole node subtree with it) on unrelated page state changes.
+  const handleSelect = useCallback((id: number) => {
     setMutationError(null);
     setSelectedCategoryId(id);
     setIsCreating(false);
     setNewCategoryParentId(null);
-  };
+  }, []);
 
-  const handleAddChild = (parentId: number | null) => {
+  const handleAddChild = useCallback((parentId: number | null) => {
     setMutationError(null);
     setSelectedCategoryId(null);
     setIsCreating(true);
     setNewCategoryParentId(parentId);
-  };
+  }, []);
 
   const handleSave = (data: CategoryCreate & { id?: number }) => {
     if (data.id) {

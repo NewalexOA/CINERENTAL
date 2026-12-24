@@ -246,20 +246,8 @@ async def update_document(
             file_path=document.file_path,
             # notes is not used in DocumentUpdate, so we pass None
             notes=None,
+            status=document.status,
         )
-
-        # If a new status is specified, change it
-        if document.status:
-            try:
-                updated_document = await service.change_status(
-                    document_id=document_id,
-                    status=document.status,
-                )
-            except StatusTransitionError as e:
-                raise HTTPException(
-                    status_code=http_status.HTTP_400_BAD_REQUEST,
-                    detail=str(e),
-                ) from e
 
         return _document_to_response(updated_document)
     except ValueError as e:

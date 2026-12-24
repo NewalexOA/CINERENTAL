@@ -1,0 +1,21 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stryker-mutator/stryker/master/packages/api/schema/stryker-json-schema.json",
+  "packageManager": "npm",
+  "testRunner": "vitest",
+  "mutate": [
+    "src/features/categories/**/*.ts",
+    "src/features/categories/**/*.tsx",
+    "src/utils/category-utils.ts",
+    "!src/features/categories/**/__tests__/**"
+  ],
+  "coverageAnalysis": "perTest",
+  "thresholds": {
+    "high": 90,
+    "low": 75
+  },
+  "concurrency": 4,
+  "tempDirName": "stryker-tmp",
+  "reporters": ["clear-text", "json"],
+  "logConsole": true,
+  "testConsole": false
+}

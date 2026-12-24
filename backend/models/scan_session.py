@@ -3,7 +3,7 @@
 This module provides model for storing temporary scan sessions.
 """
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from sqlalchemy import JSON, DateTime, ForeignKey, String
@@ -50,5 +50,5 @@ class ScanSession(TimestampMixin, Base):
             name=name,
             user_id=user_id,
             items=items or [],
-            expires_at=datetime.now() + timedelta(days=days),
+            expires_at=datetime.now(timezone.utc) + timedelta(days=days),
         )

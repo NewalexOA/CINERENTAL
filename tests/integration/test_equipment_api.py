@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import TypedDict, cast
 
+import pytest
 from fastapi import status as http_status
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,6 +12,12 @@ from backend.models import Category, Client, Equipment, Project, Shipment
 from backend.models.equipment import EquipmentStatus
 from backend.services.booking import BookingService
 from tests.conftest import async_test
+
+PAGINATED_EQUIPMENT_ENDPOINTS = (
+    '/api/v1/equipment/paginated',
+    '/api/v1/equipment/paginated-with-rental-status',
+)
+QUERY_TOO_LONG_DETAIL = 'Search query is too long. Maximum length is 255 characters.'
 
 
 class EquipmentResponse(TypedDict):
@@ -370,6 +377,209 @@ async def test_search_equipment_invalid_query(async_client: AsyncClient) -> None
     response = await async_client.get('/api/v1/equipment/?query=' + 'a' * 300)
     assert response.status_code == 400
     assert 'too long' in response.json()['detail'].lower()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('endpoint', PAGINATED_EQUIPMENT_ENDPOINTS)
+async def test_paginated_equipment_query_too_long(
+    async_client: AsyncClient,
+    test_equipment: Equipment,
+    endpoint: str,
+) -> None:
+    """Test that a 256-character query returns 400 on paginated endpoints."""
+    response = await async_client.get(endpoint, params={'query': 'a' * 256})
+    assert response.status_code == http_status.HTTP_400_BAD_REQUEST
+    assert response.json()['detail'] == QUERY_TOO_LONG_DETAIL
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('endpoint', PAGINATED_EQUIPMENT_ENDPOINTS)
+async def test_paginated_equipment_query_max_length(
+    async_client: AsyncClient,
+    test_equipment: Equipment,
+    endpoint: str,
+) -> None:
+    """Test that a 255-character query is accepted on paginated endpoints."""
+    response = await async_client.get(endpoint, params={'query': 'a' * 255})
+    assert response.status_code == http_status.HTTP_200_OK
+    result = response.json()
+    for field in ('items', 'total', 'page', 'size', 'pages'):
+        assert field in result
+    assert result['total'] == 0
+    assert result['items'] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('endpoint', PAGINATED_EQUIPMENT_ENDPOINTS)
+async def test_paginated_equipment_query_length_in_characters(
+    async_client: AsyncClient,
+    test_equipment: Equipment,
+    endpoint: str,
+) -> None:
+    """Test that query length is counted in characters, not bytes."""
+    response = await async_client.get(endpoint, params={'query': 'я' * 255})
+    assert response.status_code == http_status.HTTP_200_OK
+    result = response.json()
+    for field in ('items', 'total', 'page', 'size', 'pages'):
+        assert field in result
+    assert result['total'] == 0
+    assert result['items'] == []
+
+    response = await async_client.get(endpoint, params={'query': 'я' * 256})
+    assert response.status_code == http_status.HTTP_400_BAD_REQUEST
+    assert response.json()['detail'] == QUERY_TOO_LONG_DETAIL
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('endpoint', PAGINATED_EQUIPMENT_ENDPOINTS)
+async def test_paginated_equipment_search_by_name(
+    async_client: AsyncClient,
+    test_equipment: Equipment,
+    endpoint: str,
+) -> None:
+    """Test that searching by name finds the equipment on paginated endpoints."""
+    response = await async_client.get(endpoint, params={'query': test_equipment.name})
+    assert response.status_code == http_status.HTTP_200_OK
+    result = response.json()
+    assert test_equipment.id in [item['id'] for item in result['items']]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('endpoint', PAGINATED_EQUIPMENT_ENDPOINTS)
+async def test_paginated_equipment_without_or_empty_query(
+    async_client: AsyncClient,
+    test_equipment: Equipment,
+    endpoint: str,
+) -> None:
+    """Test paginated endpoints without query and with empty query."""
+    for params in ({}, {'query': ''}):
+        response = await async_client.get(endpoint, params=params)
+        assert response.status_code == http_status.HTTP_200_OK
+        result = response.json()
+        for field in ('items', 'total', 'page', 'size', 'pages'):
+            assert field in result
+        assert test_equipment.id in [item['id'] for item in result['items']]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('endpoint', PAGINATED_EQUIPMENT_ENDPOINTS)
+async def test_paginated_equipment_filters_and_pagination(
+    async_client: AsyncClient,
+    test_equipment: Equipment,
+    test_category: Category,
+    db_session: AsyncSession,
+    endpoint: str,
+) -> None:
+    """Test category/status filters and page/size pagination on both endpoints."""
+    other_category = Category(
+        name='Other Category', description='Other Test Description'
+    )
+    db_session.add(other_category)
+    await db_session.commit()
+    await db_session.refresh(other_category)
+
+    other_equipment = Equipment(
+        name='Other Equipment',
+        description='Other Equipment Description',
+        category_id=other_category.id,
+        barcode='22345678901',
+        serial_number='SN002',
+        replacement_cost=500,
+        status=EquipmentStatus.AVAILABLE,
+    )
+    maintenance_equipment = Equipment(
+        name='Maintenance Equipment',
+        description='Maintenance Equipment Description',
+        category_id=test_category.id,
+        barcode='32345678901',
+        serial_number='SN003',
+        replacement_cost=700,
+        status=EquipmentStatus.MAINTENANCE,
+    )
+    db_session.add_all([other_equipment, maintenance_equipment])
+    await db_session.commit()
+
+    response = await async_client.get(
+        endpoint,
+        params={
+            'category_id': test_category.id,
+            'status': EquipmentStatus.AVAILABLE.value,
+            'page': 1,
+            'size': 5,
+        },
+    )
+    assert response.status_code == http_status.HTTP_200_OK
+    result = response.json()
+    assert result['page'] == 1
+    assert result['size'] == 5
+    assert result['total'] == 1
+    assert [item['id'] for item in result['items']] == [test_equipment.id]
+    for item in result['items']:
+        assert item['category_id'] == test_category.id
+        assert item['status'] == EquipmentStatus.AVAILABLE.value
+
+    for page in (1, 2):
+        response = await async_client.get(
+            endpoint,
+            params={
+                'status': EquipmentStatus.AVAILABLE.value,
+                'page': page,
+                'size': 1,
+            },
+        )
+        assert response.status_code == http_status.HTTP_200_OK
+        result = response.json()
+        assert result['total'] == 2
+        assert result['pages'] == 2
+        assert len(result['items']) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('endpoint', PAGINATED_EQUIPMENT_ENDPOINTS)
+async def test_paginated_equipment_include_deleted_filter(
+    async_client: AsyncClient,
+    test_equipment: Equipment,
+    db_session: AsyncSession,
+    endpoint: str,
+) -> None:
+    """Test that include_deleted controls visibility of deleted equipment."""
+    test_equipment.deleted_at = datetime.now(timezone.utc)
+    await db_session.commit()
+
+    response = await async_client.get(endpoint)
+    assert response.status_code == http_status.HTTP_200_OK
+    result = response.json()
+    assert test_equipment.id not in [item['id'] for item in result['items']]
+    assert result['total'] == len(result['items'])
+
+    response = await async_client.get(endpoint, params={'include_deleted': 'false'})
+    assert response.status_code == http_status.HTTP_200_OK
+    result = response.json()
+    assert test_equipment.id not in [item['id'] for item in result['items']]
+    assert result['total'] == len(result['items'])
+
+    response = await async_client.get(endpoint, params={'include_deleted': 'true'})
+    assert response.status_code == http_status.HTTP_200_OK
+    result = response.json()
+    assert test_equipment.id in [item['id'] for item in result['items']]
+    assert result['total'] == len(result['items'])
+
+
+@pytest.mark.asyncio
+async def test_paginated_equipment_invalid_availability_dates(
+    async_client: AsyncClient,
+    test_equipment: Equipment,
+) -> None:
+    """Test that invalid availability dates still return 500 on /paginated."""
+    response = await async_client.get(
+        '/api/v1/equipment/paginated',
+        params={
+            'available_from': '2025-01-02T00:00:00Z',
+            'available_to': '2025-01-01T00:00:00Z',
+        },
+    )
+    assert response.status_code == http_status.HTTP_500_INTERNAL_SERVER_ERROR
+    assert response.json()['detail'].startswith('An unexpected error occurred:')
 
 
 @async_test

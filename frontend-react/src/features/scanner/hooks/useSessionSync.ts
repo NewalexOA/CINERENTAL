@@ -7,6 +7,7 @@ import {
   SyncStatus,
   SCANNER_CONSTANTS,
 } from '../types/scanner.types';
+import { matchesSessionPayload } from '../utils/sessionPayload';
 
 /**
  * Hook return interface for session synchronization
@@ -30,8 +31,9 @@ interface UseSessionSync {
 interface UseSessionSyncOptions {
   /** Session to sync with server */
   session: ScanSession | null;
-  /** Callback when sync completes successfully */
-  onSyncSuccess?: (serverSession: ServerScanSession) => void;
+  /** Callback when sync completes successfully, with the synced session,
+   * the local session ID it was sent for, and the exact payload transmitted */
+  onSyncSuccess?: (serverSession: ServerScanSession, localId: string, sentPayload: ScanSessionPayload) => void;
   /** Callback when sync fails */
   onSyncError?: (error: Error) => void;
   /** Enable auto-sync on session changes */
@@ -66,6 +68,28 @@ function sessionToPayload(session: ScanSession): ScanSessionPayload {
       quantity: item.quantity,
     })),
   };
+}
+
+function shouldSkipSync(
+  session: ScanSession,
+  isSyncing: boolean
+): boolean {
+  return isSyncing || (!session.dirty && session.syncedWithServer);
+}
+
+/**
+ * Whether another sync is needed after a successful one because the session
+ * changed while the request was in flight (different session activated, or
+ * the local session no longer matches the payload that was sent).
+ */
+function needsResyncAfterSuccess(
+  latest: ScanSession | null,
+  localId: string,
+  sentPayload: ScanSessionPayload
+): boolean {
+  return Boolean(
+    latest?.dirty && (latest.id !== localId || !matchesSessionPayload(latest, sentPayload))
+  );
 }
 
 /**
@@ -115,8 +139,8 @@ function calculateSyncStatus(
  * const { isSyncing, syncNow, syncStatus } = useSessionSync({
  *   session: activeSession,
  *   enableAutoSync: true,
- *   onSyncSuccess: (serverSession) => {
- *     markSynced(serverSession.id);
+ *   onSyncSuccess: (serverSession, localId, sentPayload) => {
+ *     markSynced(localId, serverSession.id, sentPayload);
  *   },
  * });
  * ```
@@ -130,7 +154,10 @@ export function useSessionSync({
 }: UseSessionSyncOptions): UseSessionSync {
   const [isSyncing, setIsSyncing] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
-  const [syncError, setSyncError] = useState<Error | null>(null);
+  const [syncFailure, setSyncFailure] = useState<{ localId: string; error: Error } | null>(null);
+  // Bumped after a successful sync when the session changed mid-flight, so
+  // the debounce effect re-arms without relying on updatedAt changing.
+  const [rescheduleVersion, setRescheduleVersion] = useState(0);
 
   const isSyncingRef = useRef(false);
   // Store latest session in ref so performSync always uses current data
@@ -142,6 +169,9 @@ export function useSessionSync({
 
   const onSyncErrorRef = useRef(onSyncError);
   onSyncErrorRef.current = onSyncError;
+
+  const syncError =
+    syncFailure && syncFailure.localId === session?.id ? syncFailure.error : null;
 
   const syncStatus = calculateSyncStatus(session, isSyncing, syncError);
 
@@ -155,19 +185,15 @@ export function useSessionSync({
       return;
     }
 
-    // Prevent concurrent syncs
-    if (isSyncingRef.current) {
-      return;
-    }
-
-    // Only sync if session has changes or never synced
-    if (!currentSession.dirty && currentSession.syncedWithServer) {
+    if (shouldSkipSync(currentSession, isSyncingRef.current)) {
       return;
     }
 
     isSyncingRef.current = true;
     setIsSyncing(true);
-    setSyncError(null);
+    setSyncFailure(null);
+
+    const localId = currentSession.id;
 
     try {
       const payload = sessionToPayload(currentSession);
@@ -185,13 +211,26 @@ export function useSessionSync({
       }
 
       // Update local session with server details
-      onSyncSuccessRef.current?.(serverSession);
+      onSyncSuccessRef.current?.(serverSession, localId, payload);
+
+      const latest = sessionRef.current;
+      if (needsResyncAfterSuccess(latest, localId, payload)) {
+        setRescheduleVersion((v) => v + 1);
+      }
 
       setLastSyncedAt(new Date());
-      setSyncError(null);
+      setSyncFailure(null);
     } catch (error) {
       const syncErr = error instanceof Error ? error : new Error('Sync failed');
-      setSyncError(syncErr);
+      setSyncFailure({ localId, error: syncErr });
+
+      // The failing session may no longer be active; reschedule the session
+      // that is dirty now so its changes still reach the server.
+      const latest = sessionRef.current;
+      if (latest?.dirty && latest.id !== localId) {
+        setRescheduleVersion((v) => v + 1);
+      }
+
       onSyncErrorRef.current?.(syncErr);
     } finally {
       isSyncingRef.current = false;
@@ -210,12 +249,14 @@ export function useSessionSync({
     }
   }, [performSync]);
 
+  const isDirty = session?.dirty;
+
   /**
    * Debounced sync on every session change (updatedAt)
    * Triggers after SYNC_DEBOUNCE_MS of inactivity
    */
   useEffect(() => {
-    if (!enableAutoSync || !session || !session.dirty) {
+    if (!enableAutoSync || !isDirty) {
       return;
     }
 
@@ -224,10 +265,17 @@ export function useSessionSync({
     }, SCANNER_CONSTANTS.SYNC_DEBOUNCE_MS);
 
     return () => clearTimeout(timeoutId);
-    // Re-arm the debounce only when the session's updatedAt changes; depending
-    // on the whole session object would restart the timer on every render.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enableAutoSync, session?.updatedAt, performSync]);
+    // Re-arm the debounce only on relevant session fields and an explicit
+    // reschedule; depending on the whole session object would restart the
+    // timer on every render.
+  }, [
+    enableAutoSync,
+    session?.updatedAt,
+    performSync,
+    isDirty,
+    session?.id,
+    rescheduleVersion,
+  ]);
 
   /**
    * Sync on beforeunload

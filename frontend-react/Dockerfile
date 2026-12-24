@@ -1,5 +1,7 @@
 # Stage 1: Build
-FROM node:20-alpine AS builder
+# Node 22 LTS: required by @stryker-mutator/core (>=22) and supported by
+# vite/vitest/eslint (^20.19 || ^22.12 || >=24)
+FROM node:22-alpine AS builder
 
 WORKDIR /app
 

@@ -181,31 +181,7 @@ export function CategoryEditPanel({
   return (
     <ScrollArea className="h-full">
       <div className="p-6">
-        {/* Header */}
-        <div className="flex items-center gap-2 mb-6">
-          {isCreating ? (
-            <>
-              <Plus className="h-5 w-5 text-primary" />
-              <h2 className="text-lg font-semibold">
-                {parentId ? "Новая подкатегория" : "Новая категория"}
-              </h2>
-            </>
-          ) : (
-            <>
-              <Pencil className="h-5 w-5 text-primary" />
-              <h2 className="text-lg font-semibold">Редактирование</h2>
-            </>
-          )}
-        </div>
-
-        {/* Server error */}
-        {error && (
-          <div className="flex items-center gap-2 p-3 mb-4 text-sm text-destructive bg-destructive/10 border border-destructive/20 rounded-md">
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>{error}</span>
-          </div>
-        )}
-
+        <PanelHeader isCreating={isCreating} parentId={parentId} error={error} />
         <form onSubmit={handleSubmit(handleFormSubmit)} className="space-y-6" aria-busy={isLoading}>
           {/* Name */}
           <div className="space-y-2">
@@ -295,82 +271,136 @@ export function CategoryEditPanel({
 
           <Separator />
 
-          {/* Actions */}
-          <div className="flex items-center gap-2">
-            <Button type="submit" disabled={isLoading}>
-              {isLoading && (
-                <span className="mr-2 h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
-              )}
-              {isCreating ? "Создать" : "Сохранить"}
-            </Button>
-
-            {isCreating && (
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => {
-                  reset();
-                  onCancel();
-                }}
-              >
-                Отмена
-              </Button>
-            )}
-
-            {category && !isCreating && (
-              <AlertDialog>
-                <AlertDialogTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="destructive"
-                    className="ml-auto"
-                  >
-                    <Trash2 className="h-4 w-4 mr-2" />
-                    Удалить
-                  </Button>
-                </AlertDialogTrigger>
-                <AlertDialogContent>
-                  <AlertDialogHeader>
-                    <AlertDialogTitle>Удалить категорию?</AlertDialogTitle>
-                    <AlertDialogDescription>
-                      Вы уверены, что хотите удалить категорию "{category.name}"?
-                      {category.equipment_count && category.equipment_count > 0 && (
-                        <span className="block mt-2 text-destructive font-medium">
-                          В этой категории {category.equipment_count} единиц
-                          оборудования!
-                        </span>
-                      )}
-                    </AlertDialogDescription>
-                  </AlertDialogHeader>
-                  <AlertDialogFooter>
-                    <AlertDialogCancel>Отмена</AlertDialogCancel>
-                    <AlertDialogAction
-                      onClick={onDelete}
-                      disabled={isLoading}
-                      className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-                    >
-                      Удалить
-                    </AlertDialogAction>
-                  </AlertDialogFooter>
-                </AlertDialogContent>
-              </AlertDialog>
-            )}
-          </div>
-
-          {/* Category info */}
-          {category && !isCreating && (
-            <>
-              <Separator />
-              <div className="text-sm text-muted-foreground space-y-1">
-                <p>ID: {category.id}</p>
-                {category.equipment_count !== undefined && (
-                  <p>Оборудования: {category.equipment_count}</p>
-                )}
-              </div>
-            </>
-          )}
+          <PanelActions
+            category={category}
+            isCreating={isCreating}
+            isLoading={isLoading}
+            onDelete={onDelete}
+            onCancel={() => {
+              reset();
+              onCancel();
+            }}
+          />
         </form>
       </div>
     </ScrollArea>
+  );
+}
+
+function PanelHeader({
+  isCreating,
+  parentId,
+  error,
+}: Pick<CategoryEditPanelProps, "isCreating" | "parentId" | "error">) {
+  return (
+    <>
+      <div className="flex items-center gap-2 mb-6">
+        {isCreating ? (
+          <>
+            <Plus className="h-5 w-5 text-primary" />
+            <h2 className="text-lg font-semibold">
+              {parentId ? "Новая подкатегория" : "Новая категория"}
+            </h2>
+          </>
+        ) : (
+          <>
+            <Pencil className="h-5 w-5 text-primary" />
+            <h2 className="text-lg font-semibold">Редактирование</h2>
+          </>
+        )}
+      </div>
+
+      {/* Server error */}
+      {error && (
+        <div className="flex items-center gap-2 p-3 mb-4 text-sm text-destructive bg-destructive/10 border border-destructive/20 rounded-md">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+    </>
+  );
+}
+
+function PanelActions({
+  category,
+  isCreating,
+  isLoading,
+  onDelete,
+  onCancel,
+}: Pick<CategoryEditPanelProps, "category" | "isCreating" | "isLoading" | "onDelete" | "onCancel">) {
+  const editingCategory = isCreating ? null : category;
+  return (
+    <>
+      <div className="flex items-center gap-2">
+        <Button type="submit" disabled={isLoading}>
+          {isLoading && (
+            <span className="mr-2 h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
+          )}
+          {isCreating ? "Создать" : "Сохранить"}
+        </Button>
+
+        {isCreating && (
+          <Button
+            type="button"
+            variant="outline"
+            onClick={onCancel}
+          >
+            Отмена
+          </Button>
+        )}
+
+        {editingCategory && (
+          <AlertDialog>
+            <AlertDialogTrigger asChild>
+              <Button
+                type="button"
+                variant="destructive"
+                className="ml-auto"
+              >
+                <Trash2 className="h-4 w-4 mr-2" />
+                Удалить
+              </Button>
+            </AlertDialogTrigger>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Удалить категорию?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  Вы уверены, что хотите удалить категорию "{editingCategory.name}"?
+                  {(editingCategory.equipment_count ?? 0) > 0 && (
+                    <span className="block mt-2 text-destructive font-medium">
+                      В этой категории {editingCategory.equipment_count} единиц
+                      оборудования!
+                    </span>
+                  )}
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Отмена</AlertDialogCancel>
+                <AlertDialogAction
+                  onClick={onDelete}
+                  disabled={isLoading}
+                  className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                >
+                  Удалить
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+        )}
+      </div>
+
+      {/* Category info */}
+      {editingCategory && (
+        <>
+          <Separator />
+          <div className="text-sm text-muted-foreground space-y-1">
+            <p>ID: {editingCategory.id}</p>
+            {editingCategory.equipment_count !== undefined && (
+              <p>Оборудования: {editingCategory.equipment_count}</p>
+            )}
+          </div>
+        </>
+      )}
+    </>
   );
 }
