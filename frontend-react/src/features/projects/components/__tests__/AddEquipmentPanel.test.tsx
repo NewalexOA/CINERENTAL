@@ -6,8 +6,10 @@ import { toast } from 'sonner';
 
 import { AddEquipmentPanel } from '../AddEquipmentPanel';
 import { categoriesService } from '../../../../services/categories';
+import { clientsService } from '../../../../services/clients';
 import { equipmentService } from '../../../../services/equipment';
 import { Booking, BookingStatus, PaymentStatus, bookingsService } from '../../../../services/bookings';
+import { shipmentsService } from '../../../../services/shipments';
 import { Equipment, EquipmentStatus } from '../../../../types/equipment';
 import { Project, ProjectStatus, ShipmentStatus, ShipmentSummary } from '../../../../types/project';
 import type { ShipmentBooking, ShipmentWithBookings } from '../../../../types/shipment';
@@ -81,6 +83,10 @@ function renderPanel(
 ) {
   const onDone = vi.fn();
   vi.spyOn(categoriesService, 'getAll').mockResolvedValue([]);
+  vi.spyOn(clientsService, 'getAll').mockResolvedValue([
+    { id: 1, name: 'Черных Максим', status: 'ACTIVE' },
+    { id: 2, name: 'Анна', status: 'ACTIVE' },
+  ] as never);
   vi.spyOn(equipmentService, 'getPaginated').mockResolvedValue({
     items: [makeEquipment(1, 'Камера Sony'), makeEquipment(2, 'Кабель BNC')],
     total: 2,
@@ -101,7 +107,7 @@ function renderPanel(
     </QueryClientProvider>,
   );
 
-  return { ...utils, onDone };
+  return { ...utils, onDone, queryClient };
 }
 
 beforeAll(() => {
@@ -152,7 +158,7 @@ describe('AddEquipmentPanel — partial success', () => {
     const range = dock.getByRole('textbox');
     fireEvent.change(range, { target: { value: '15.02.2026 10:00 - 17.02.2026 12:00' } });
     fireEvent.blur(range);
-    fireEvent.click(dock.getByRole('button', { name: /Добавить в проект/ }));
+    fireEvent.click(dock.getByRole('button', { name: /Добавить в отгрузку/ }));
     await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
     expect(create.mock.calls[0][0].start_date).toBe(new Date(2026, 1, 15, 10).toISOString());
     expect(create.mock.calls[0][0].end_date).toBe(new Date(2026, 1, 17, 12).toISOString());
@@ -175,7 +181,7 @@ describe('AddEquipmentPanel — partial success', () => {
     expect(range).toBeEnabled();
     expect(calendar).toBeEnabled();
 
-    fireEvent.click(dock.getByRole('button', { name: /Добавить в проект/ }));
+    fireEvent.click(dock.getByRole('button', { name: /Добавить в отгрузку/ }));
     await waitFor(() => expect(range).toBeDisabled());
 
     // The trigger looks like a live button unless it carries the state itself.
@@ -297,7 +303,7 @@ describe('AddEquipmentPanel — partial success', () => {
         return {} as never;
       });
 
-    renderPanel();
+    const { onDone } = renderPanel();
 
     fireEvent.click(await screen.findByRole('button', { name: 'Добавить в корзину: Камера Sony' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Добавить в корзину: Кабель BNC' }));
@@ -327,6 +333,7 @@ describe('AddEquipmentPanel — partial success', () => {
       expect(create.mock.calls.filter(([data]) => data.equipment_id === 1)).toHaveLength(1),
     );
     expect(create.mock.calls.filter(([data]) => data.equipment_id === 2)).toHaveLength(2);
+    expect(onDone).not.toHaveBeenCalled();
   });
 });
 
@@ -480,4 +487,537 @@ describe('AddEquipmentPanel — catalogue preview', () => {
       duration: 2000,
     });
   });
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function makeExistingBooking(
+  shipment: ShipmentWithBookings,
+  overrides: Partial<ShipmentBooking> = {}
+): ShipmentBooking {
+  return {
+    id: 701,
+    project_id: shipment.project_id,
+    shipment_id: shipment.id,
+    contact_client_id: shipment.contact_client_id,
+    contact_client_name: shipment.contact_client_name,
+    equipment_id: 2,
+    equipment_name: 'Кабель BNC',
+    start_date: shipment.start_date,
+    end_date: shipment.end_date,
+    booking_status: BookingStatus.ACTIVE,
+    quantity: 1,
+    ...overrides,
+  };
+}
+
+describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
+  it('renders the shared header with project name, editable fields, actual status and position count', async () => {
+    const project = makeProject();
+    const shipment = makeShipment(project);
+    shipment.status = ShipmentStatus.ACTIVE;
+    shipment.bookings = [
+      makeExistingBooking(shipment, { id: 701 }),
+      makeExistingBooking(shipment, { id: 702, equipment_id: 1, equipment_name: 'Камера Sony' }),
+    ];
+    renderPanel(project, shipment);
+
+    await screen.findByTestId('shipment-editor-header');
+    expect(screen.getByTestId('shipment-header-project')).toHaveTextContent('Проект: Шахты');
+    expect(screen.getByTestId('shipment-status')).toHaveTextContent('Активен');
+    expect(screen.getByTestId('shipment-positions-count')).toHaveTextContent('2');
+    expect(screen.getByLabelText('Название отгрузки')).toHaveValue('Отгрузка №1');
+    await waitFor(() =>
+      expect(screen.getByLabelText('Клиент')).toHaveTextContent('Черных Максим'),
+    );
+    expect(screen.getByLabelText('Даты отгрузки')).toBeEnabled();
+    expect(screen.getByLabelText('Заметки')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Описание')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /Применить даты ко всем/ }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId('add-equipment-page-meta')).not.toBeInTheDocument();
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Добавить в корзину: Камера Sony' }),
+    );
+    expect(screen.getByTestId('add-to-project')).toBeEnabled();
+  });
+
+  it('saves a changed name on blur only, locks the field with a saving indicator and reverts on error', async () => {
+    const project = makeProject();
+    const shipment = makeShipment(project);
+    const updated = { ...shipment, name: 'Камера 1' };
+    const request = deferred<ShipmentWithBookings>();
+    const update = vi.spyOn(shipmentsService, 'update').mockReturnValue(request.promise);
+    renderPanel(project, shipment);
+
+    const input = await screen.findByLabelText('Название отгрузки');
+    fireEvent.change(input, { target: { value: 'Камера 1' } });
+    fireEvent.blur(input);
+
+    await waitFor(() =>
+      expect(update).toHaveBeenCalledWith(10, 101, { name: 'Камера 1' }),
+    );
+    expect(screen.getByTestId('shipment-name-saving')).toHaveTextContent('Сохранение');
+    expect(input).toBeDisabled();
+
+    request.resolve(updated);
+    await waitFor(() => expect(input).toBeEnabled());
+    expect(screen.queryByTestId('shipment-name-saving')).not.toBeInTheDocument();
+    expect(input).toHaveValue('Камера 1');
+
+    // An unchanged blur sends nothing; a failed PATCH reverts the field.
+    fireEvent.blur(input);
+    expect(update).toHaveBeenCalledTimes(1);
+
+    update.mockRejectedValueOnce(new Error('Сервер недоступен'));
+    fireEvent.change(input, { target: { value: 'Камера 2' } });
+    fireEvent.blur(input);
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Сервер недоступен'));
+    await waitFor(() => expect(input).toHaveValue('Камера 1'));
+    expect(update).toHaveBeenCalledTimes(2);
+  });
+
+  it('saves changed notes on blur only and reverts notes on error', async () => {
+    const project = makeProject();
+    const shipment = makeShipment(project);
+    const update = vi
+      .spyOn(shipmentsService, 'update')
+      .mockResolvedValue({ ...shipment, notes: 'Забрать утром' });
+    renderPanel(project, shipment);
+
+    const notes = await screen.findByLabelText('Заметки');
+    fireEvent.change(notes, { target: { value: 'Забрать утром' } });
+    fireEvent.blur(notes);
+    await waitFor(() =>
+      expect(update).toHaveBeenCalledWith(10, 101, { notes: 'Забрать утром' }),
+    );
+    expect(update).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(notes).toHaveValue('Забрать утром'));
+    fireEvent.blur(notes);
+    expect(update).toHaveBeenCalledTimes(1);
+
+    update.mockRejectedValueOnce(new Error('Ошибка заметок'));
+    fireEvent.change(notes, { target: { value: 'Не сохранится' } });
+    fireEvent.blur(notes);
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Ошибка заметок'));
+    await waitFor(() => expect(notes).toHaveValue('Забрать утром'));
+  });
+
+  it('saves a different active client immediately and skips PATCH for the same client', async () => {
+    const project = makeProject();
+    const shipment = makeShipment(project);
+    const update = vi.spyOn(shipmentsService, 'update').mockResolvedValue({
+      ...shipment,
+      contact_client_id: 2,
+      contact_client_name: 'Анна',
+    });
+    renderPanel(project, shipment);
+
+    await waitFor(() =>
+      expect(screen.getByLabelText('Клиент')).toHaveTextContent('Черных Максим'),
+    );
+
+    fireEvent.click(screen.getByLabelText('Клиент'));
+    fireEvent.click(await screen.findByRole('option', { name: /Черных Максим/ }));
+    expect(update).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByLabelText('Клиент'));
+    fireEvent.click(await screen.findByRole('option', { name: /Анна/ }));
+    await waitFor(() =>
+      expect(update).toHaveBeenCalledWith(10, 101, { contact_client_id: 2 }),
+    );
+    expect(update).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(screen.getByLabelText('Клиент')).toHaveTextContent('Анна'),
+    );
+
+    fireEvent.click(screen.getByLabelText('Клиент'));
+    fireEvent.click(await screen.findByRole('option', { name: /Анна/ }));
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+
+  it('reverts the selected client and reports an error when the contact PATCH fails', async () => {
+    const project = makeProject();
+    const shipment = makeShipment(project);
+    vi.spyOn(shipmentsService, 'update').mockRejectedValue(new Error('Контакт не сохранён'));
+    renderPanel(project, shipment);
+
+    await waitFor(() =>
+      expect(screen.getByLabelText('Клиент')).toHaveTextContent('Черных Максим'),
+    );
+    fireEvent.click(screen.getByLabelText('Клиент'));
+    fireEvent.click(await screen.findByRole('option', { name: /Анна/ }));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith('Контакт не сохранён'),
+    );
+    await waitFor(() =>
+      expect(screen.getByLabelText('Клиент')).toHaveTextContent('Черных Максим'),
+    );
+  });
+
+  it('saves a changed date pair, updates default cart dates and invalidates AD-16 caches', async () => {
+    const project = makeProject();
+    const shipment = makeShipment(project);
+    const existing = makeExistingBooking(shipment, {
+      booking_status: BookingStatus.COMPLETED,
+    });
+    shipment.bookings = [existing];
+    const newStart = new Date(2026, 5, 3, 10, 0).toISOString();
+    const newEnd = new Date(2026, 5, 4, 12, 0).toISOString();
+    const update = vi.spyOn(shipmentsService, 'update').mockResolvedValue({
+      ...shipment,
+      start_date: newStart,
+      end_date: newEnd,
+      bookings: [{ ...existing, start_date: newStart, end_date: newEnd }],
+      date_conflicts: [],
+    });
+    const { queryClient } = renderPanel(project, shipment);
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    const periodInput = await screen.findByLabelText('Даты отгрузки');
+    fireEvent.change(periodInput, {
+      target: { value: '03.06.2026 10:00 - 04.06.2026 12:00' },
+    });
+    fireEvent.blur(periodInput);
+
+    await waitFor(() =>
+      expect(update).toHaveBeenCalledWith(10, 101, {
+        start_date: newStart,
+        end_date: newEnd,
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByTestId('shipment-period-saving')).not.toBeInTheDocument(),
+    );
+
+    const keys = invalidateSpy.mock.calls.map(([arg]) =>
+      JSON.stringify((arg as { queryKey: unknown }).queryKey),
+    );
+    expect(keys).toContain(JSON.stringify(['shipments', 'detail', 10, 101]));
+    expect(keys).toContain(JSON.stringify(['shipments', 'bookings', 10, 101]));
+    expect(keys).toContain(JSON.stringify(['shipments', 'list', 10]));
+    expect(keys).toContain(JSON.stringify(['projects', 'detail', 10]));
+    expect(keys).toContain(JSON.stringify(['projects']));
+    expect(keys).toContain(JSON.stringify(['bookings']));
+    expect(keys).toContain(JSON.stringify(['equipment', 2, 'history']));
+
+    const create = vi.spyOn(bookingsService, 'create').mockResolvedValue({} as Booking);
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Добавить в корзину: Камера Sony' }),
+    );
+    fireEvent.click(screen.getByTestId('add-to-project'));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    expect(create.mock.calls[0][0]).toMatchObject({
+      start_date: newStart,
+      end_date: newEnd,
+    });
+  });
+
+  it('warns about date conflicts while keeping the new period and updating cart defaults', async () => {
+    const project = makeProject();
+    const shipment = makeShipment(project);
+    const existing = makeExistingBooking(shipment);
+    shipment.bookings = [existing];
+    const newStart = new Date(2026, 5, 3, 10, 0).toISOString();
+    const newEnd = new Date(2026, 5, 4, 12, 0).toISOString();
+    vi.spyOn(shipmentsService, 'update').mockResolvedValue({
+      ...shipment,
+      start_date: newStart,
+      end_date: newEnd,
+      bookings: [existing],
+      date_conflicts: [
+        {
+          booking_id: existing.id,
+          equipment_id: existing.equipment_id,
+          current_start_date: existing.start_date,
+          current_end_date: existing.end_date,
+          requested_start_date: newStart,
+          requested_end_date: newEnd,
+          reason: 'equipment_unavailable',
+        },
+      ],
+    });
+    const create = vi.spyOn(bookingsService, 'create').mockResolvedValue({} as Booking);
+    renderPanel(project, shipment);
+
+    const periodInput = await screen.findByLabelText('Даты отгрузки');
+    fireEvent.change(periodInput, {
+      target: { value: '03.06.2026 10:00 - 04.06.2026 12:00' },
+    });
+    fireEvent.blur(periodInput);
+
+    await waitFor(() =>
+      expect(toast.warning).toHaveBeenCalledWith(
+        'Период обновлён, но часть позиций сохранена с прежними датами',
+      ),
+    );
+    const warning = await screen.findByTestId('shipment-date-conflicts');
+    expect(warning).toHaveTextContent('Кабель BNC');
+    expect(warning).toHaveTextContent('Оборудование недоступно на выбранный период');
+    expect((periodInput as HTMLInputElement).value).toContain('03.06.2026');
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Добавить в корзину: Камера Sony' }),
+    );
+    fireEvent.click(screen.getByTestId('add-to-project'));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    expect(create.mock.calls[0][0]).toMatchObject({
+      start_date: newStart,
+      end_date: newEnd,
+    });
+  });
+
+  it('updates default cart dates after a successful period PATCH while keeping custom dates', async () => {
+    const project = makeProject();
+    const shipment = makeShipment(project);
+    const newStart = new Date(2026, 5, 3, 10, 0).toISOString();
+    const newEnd = new Date(2026, 5, 4, 12, 0).toISOString();
+    const update = vi.spyOn(shipmentsService, 'update').mockResolvedValue({
+      ...shipment,
+      start_date: newStart,
+      end_date: newEnd,
+      bookings: [],
+      date_conflicts: [],
+    });
+    const create = vi.spyOn(bookingsService, 'create').mockResolvedValue({} as Booking);
+    renderPanel(project, shipment);
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Добавить в корзину: Камера Sony' }),
+    );
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Добавить в корзину: Кабель BNC' }),
+    );
+    fireEvent.click(screen.getByLabelText('Даты отгрузки для Камера Sony'));
+    const inputs = screen.getAllByPlaceholderText('Выберите период');
+    const customInput = inputs[inputs.length - 1];
+    fireEvent.change(customInput, {
+      target: { value: '01.06.2026 10:00 - 02.06.2026 12:00' },
+    });
+    fireEvent.blur(customInput);
+
+    const headerInput = screen.getByLabelText('Даты отгрузки');
+    fireEvent.change(headerInput, {
+      target: { value: '03.06.2026 10:00 - 04.06.2026 12:00' },
+    });
+    fireEvent.blur(headerInput);
+    await waitFor(() =>
+      expect(update).toHaveBeenCalledWith(10, 101, {
+        start_date: newStart,
+        end_date: newEnd,
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByTestId('shipment-period-saving')).not.toBeInTheDocument(),
+    );
+
+    fireEvent.click(screen.getByTestId('add-to-project'));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+    const calls = create.mock.calls.map(([data]) => data);
+    expect(calls.find((data) => data.equipment_id === 1)).toMatchObject({
+      start_date: new Date(2026, 5, 1, 10, 0).toISOString(),
+      end_date: new Date(2026, 5, 2, 12, 0).toISOString(),
+    });
+    expect(calls.find((data) => data.equipment_id === 2)).toMatchObject({
+      start_date: newStart,
+      end_date: newEnd,
+    });
+  });
+
+  it('rolls the period field and cart defaults back to the saved period on PATCH error', async () => {
+    const project = makeProject();
+    const shipment = makeShipment(project);
+    vi.spyOn(shipmentsService, 'update').mockRejectedValue(new Error('Нет доступа'));
+    const create = vi.spyOn(bookingsService, 'create').mockResolvedValue({} as Booking);
+    renderPanel(project, shipment);
+
+    const periodInput = await screen.findByLabelText('Даты отгрузки');
+    fireEvent.change(periodInput, {
+      target: { value: '03.06.2026 10:00 - 04.06.2026 12:00' },
+    });
+    fireEvent.blur(periodInput);
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Нет доступа'));
+    const restoredInput = await screen.findByLabelText('Даты отгрузки');
+    expect((restoredInput as HTMLInputElement).value).toContain('12.02.2026');
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Добавить в корзину: Камера Sony' }),
+    );
+    fireEvent.click(screen.getByTestId('add-to-project'));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    expect(create.mock.calls[0][0]).toMatchObject({
+      start_date: shipment.start_date,
+      end_date: shipment.end_date,
+    });
+  });
+
+  it('does not PATCH an unchanged or invalid date pair and restores the saved period', async () => {
+    const project = makeProject();
+    const shipment = makeShipment(project);
+    const update = vi.spyOn(shipmentsService, 'update').mockResolvedValue(shipment);
+    renderPanel(project, shipment);
+
+    const periodInput = await screen.findByLabelText('Даты отгрузки') as HTMLInputElement;
+    const savedDisplay = periodInput.value;
+    expect(savedDisplay).toContain('12.02.2026');
+    fireEvent.blur(periodInput);
+    expect(update).not.toHaveBeenCalled();
+
+    const currentInput = (await screen.findByLabelText('Даты отгрузки')) as HTMLInputElement;
+    fireEvent.change(currentInput, {
+      target: { value: '04.06.2026 12:00 - 04.06.2026 12:00' },
+    });
+    fireEvent.blur(currentInput);
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        'Укажите корректный период отгрузки: от 1 часа до 365 дней',
+      ),
+    );
+    const restored = (await screen.findByLabelText('Даты отгрузки')) as HTMLInputElement;
+    expect(restored.value).toBe(savedDisplay);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('serializes header PATCHes so a second field waits for the first to finish', async () => {
+    const project = makeProject();
+    const shipment = makeShipment(project);
+    const first = deferred<ShipmentWithBookings>();
+    const update = vi
+      .spyOn(shipmentsService, 'update')
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValue({ ...shipment, notes: 'Заметка' });
+    renderPanel(project, shipment);
+
+    const nameInput = await screen.findByLabelText('Название отгрузки');
+    const notesInput = screen.getByLabelText('Заметки');
+
+    fireEvent.change(nameInput, { target: { value: 'Камера 1' } });
+    fireEvent.blur(nameInput);
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(update).toHaveBeenNthCalledWith(1, 10, 101, { name: 'Камера 1' });
+
+    fireEvent.change(notesInput, { target: { value: 'Заметка' } });
+    fireEvent.blur(notesInput);
+    await waitFor(() =>
+      expect(screen.getByTestId('shipment-notes-saving')).toBeInTheDocument(),
+    );
+    expect(update).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      first.resolve({ ...shipment, name: 'Камера 1' });
+    });
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+    expect(update).toHaveBeenNthCalledWith(2, 10, 101, { notes: 'Заметка' });
+  });
+
+  it('saves header fields with an empty cart while the add button stays disabled', async () => {
+    const project = makeProject();
+    const shipment = makeShipment(project);
+    const update = vi
+      .spyOn(shipmentsService, 'update')
+      .mockResolvedValue({ ...shipment, name: 'Пустая корзина' });
+    renderPanel(project, shipment);
+
+    expect(await screen.findByTestId('add-to-project')).toBeDisabled();
+    const nameInput = await screen.findByLabelText('Название отгрузки');
+    fireEvent.change(nameInput, { target: { value: 'Пустая корзина' } });
+    fireEvent.blur(nameInput);
+    await waitFor(() =>
+      expect(update).toHaveBeenCalledWith(10, 101, { name: 'Пустая корзина' }),
+    );
+    expect(screen.getByTestId('add-to-project')).toBeDisabled();
+  });
+
+  it('disables the add button while the period PATCH is in flight', async () => {
+    const project = makeProject();
+    const shipment = makeShipment(project);
+    const request = deferred<ShipmentWithBookings>();
+    const update = vi.spyOn(shipmentsService, 'update').mockReturnValue(request.promise);
+    renderPanel(project, shipment);
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Добавить в корзину: Камера Sony' }),
+    );
+    expect(screen.getByTestId('add-to-project')).toBeEnabled();
+
+    const periodInput = screen.getByLabelText('Даты отгрузки');
+    fireEvent.change(periodInput, {
+      target: { value: '03.06.2026 10:00 - 04.06.2026 12:00' },
+    });
+    fireEvent.blur(periodInput);
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId('add-to-project')).toBeDisabled();
+
+    request.resolve({
+      ...shipment,
+      start_date: new Date(2026, 5, 3, 10, 0).toISOString(),
+      end_date: new Date(2026, 5, 4, 12, 0).toISOString(),
+      bookings: [],
+      date_conflicts: [],
+    });
+    await waitFor(() => expect(screen.getByTestId('add-to-project')).toBeEnabled());
+  });
+
+  it.each([ShipmentStatus.COMPLETED, ShipmentStatus.CANCELLED])(
+    'locks dates and adding in %s while name, contact and notes still save',
+    async (status) => {
+      const project = makeProject();
+      const shipment = makeShipment(project);
+      shipment.status = status;
+      const update = vi
+        .spyOn(shipmentsService, 'update')
+        .mockImplementation(async (_projectId, _shipmentId, payload) => ({
+          ...shipment,
+          ...payload,
+          contact_client_name: payload.contact_client_id
+            ? 'Анна'
+            : shipment.contact_client_name,
+        }));
+      renderPanel(project, shipment);
+
+      const periodInput = await screen.findByLabelText('Даты отгрузки');
+      expect(periodInput).toBeDisabled();
+      expect(screen.getByTestId('shipment-period-locked')).toBeInTheDocument();
+
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Добавить в корзину: Камера Sony' }),
+      );
+      expect(screen.getByTestId('add-to-project')).toBeDisabled();
+
+      const nameInput = screen.getByLabelText('Название отгрузки');
+      fireEvent.change(nameInput, { target: { value: 'Новое имя' } });
+      fireEvent.blur(nameInput);
+      await waitFor(() =>
+        expect(update).toHaveBeenCalledWith(10, 101, { name: 'Новое имя' }),
+      );
+
+      const notesInput = screen.getByLabelText('Заметки');
+      fireEvent.change(notesInput, { target: { value: 'Заметки в статусе' } });
+      fireEvent.blur(notesInput);
+      await waitFor(() =>
+        expect(update).toHaveBeenCalledWith(10, 101, { notes: 'Заметки в статусе' }),
+      );
+
+      await waitFor(() =>
+        expect(screen.getByLabelText('Клиент')).toHaveTextContent('Черных Максим'),
+      );
+      fireEvent.click(screen.getByLabelText('Клиент'));
+      fireEvent.click(await screen.findByRole('option', { name: /Анна/ }));
+      await waitFor(() =>
+        expect(update).toHaveBeenCalledWith(10, 101, { contact_client_id: 2 }),
+      );
+    },
+  );
 });
