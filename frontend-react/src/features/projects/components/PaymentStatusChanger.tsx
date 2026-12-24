@@ -49,8 +49,6 @@ export function PaymentStatusChanger({ projectId, currentStatus, onStatusChanged
   const codeId = `${fieldId}-code`;
   const hintId = `${fieldId}-hint`;
   const errorId = `${fieldId}-error`;
-  const labelId = `${fieldId}-label`;
-  const valueId = `${fieldId}-value`;
 
   const needsCode = selectedStatus !== savedStatus;
   const selectedLabel = projectPaymentStatusPresentation[selectedStatus]?.label ?? selectedStatus;
@@ -156,9 +154,6 @@ export function PaymentStatusChanger({ projectId, currentStatus, onStatusChanged
       onKeyDown={handleKeyDown}
     >
       <span className="flex items-center gap-x-1.5 whitespace-nowrap">
-        <Label htmlFor={selectId} id={labelId} className="text-xs font-normal text-muted-foreground">
-          Оплата:
-        </Label>
         <Select
           value={selectedStatus}
           onValueChange={handleStatusChange}
@@ -167,10 +162,10 @@ export function PaymentStatusChanger({ projectId, currentStatus, onStatusChanged
           <SelectTrigger
             ref={triggerRef}
             id={selectId}
-            aria-labelledby={`${labelId} ${valueId}`}
+            aria-label="Статус оплаты"
             className="h-8 w-[164px] text-xs text-foreground"
           >
-            <SelectValue id={valueId} />
+            <SelectValue />
           </SelectTrigger>
           <SelectContent>
             {Object.entries(projectPaymentStatusPresentation).map(([key, val]) => (

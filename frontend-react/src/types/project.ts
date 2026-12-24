@@ -39,8 +39,6 @@ export interface Project {
   client_id: number;
   start_date: string | null;
   end_date: string | null;
-  summary_start_date?: string | null;
-  summary_end_date?: string | null;
   status: ProjectStatus;
   payment_status?: ProjectPaymentStatus;
   notes?: string;
@@ -71,6 +69,4 @@ export interface ProjectCreate {
   notes?: string;
 }
 
-export type ProjectUpdate = Partial<ProjectCreate> & {
-  id: number;
-};
+export type ProjectUpdate = Partial<ProjectCreate>;

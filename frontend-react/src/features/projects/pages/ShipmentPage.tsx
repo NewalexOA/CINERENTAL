@@ -1,10 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
   Check,
-  Edit,
   Plus,
   Printer,
   Trash2,
@@ -20,8 +19,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '../../../components/ui/dialog';
-import { Input } from '../../../components/ui/input';
-import { Label } from '../../../components/ui/label';
 import {
   Select,
   SelectContent,
@@ -29,9 +26,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '../../../components/ui/select';
-import { Textarea } from '../../../components/ui/textarea';
-import { DateTimeRangePicker } from '../../../components/ui/date-range-picker';
-import { format, isSameMinute, isValid, parseISO } from 'date-fns';
+import { format, isValid, parseISO } from 'date-fns';
 import {
   Table,
   TableBody,
@@ -60,24 +55,28 @@ import { DATE_TIME_FORMAT } from '../../../lib/date-formats';
 import { queryKeys } from '@/lib/queryKeys';
 import { getPositionStatus } from '../utils/positionStatus';
 import { getShipmentStatusPresentation } from '../utils/statusPresentation';
+import { ClientCombobox, ClientOption } from '../components/ClientCombobox';
+import { InlineEditableText } from '../components/InlineEditableText';
+import { InlinePeriodPicker } from '../components/InlinePeriodPicker';
 
-function sameShipmentPeriod(
-  startA: string | null,
-  endA: string | null,
-  startB: string | null,
-  endB: string | null,
-): boolean {
-  if (!startA || !endA || !startB || !endB) {
-    return startA === startB && endA === endB;
-  }
-  try {
-    return (
-      isSameMinute(parseISO(startA), parseISO(startB)) &&
-      isSameMinute(parseISO(endA), parseISO(endB))
-    );
-  } catch {
-    return false;
-  }
+type ShipmentField = 'name' | 'contact' | 'period' | 'description' | 'notes' | 'status';
+
+const SHIPMENT_SAVE_ERROR = 'Ошибка обновления отгрузки';
+
+function shipmentSaveErrorMessage(error: unknown): string {
+  return error instanceof Error && error.message ? error.message : SHIPMENT_SAVE_ERROR;
+}
+
+function validateShipmentPeriod(
+  start: string | null,
+  end: string | null,
+): string | null {
+  if (!start || !end) return 'Укажите обе даты периода отгрузки';
+  const from = parseISO(start);
+  const to = parseISO(end);
+  if (!isValid(from) || !isValid(to)) return 'Некорректный формат даты';
+  if (to <= from) return 'Дата окончания должна быть позже даты начала';
+  return null;
 }
 
 const CONFLICT_REASON_LABELS: Record<string, string> = {
@@ -114,24 +113,15 @@ export default function ShipmentPage() {
     Number.isFinite(numericShipmentId) &&
     numericShipmentId > 0;
 
-  const [isEditOpen, setIsEditOpen] = useState(false);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [editFormDirty, setEditFormDirty] = useState(false);
   const [dateConflicts, setDateConflicts] = useState<ShipmentDateConflict[]>([]);
   const [isConflictsOpen, setIsConflictsOpen] = useState(false);
   const [isDeleteShipmentOpen, setIsDeleteShipmentOpen] = useState(false);
   const [positionToDelete, setPositionToDelete] = useState<ShipmentBooking | null>(
     null,
   );
-  const [editForm, setEditForm] = useState({
-    name: '',
-    description: '',
-    notes: '',
-    contact_client_id: '',
-    status: ShipmentStatus.DRAFT,
-    start_date: null as string | null,
-    end_date: null as string | null,
-  });
+  const [contactOpen, setContactOpen] = useState(false);
+  const [savingFields, setSavingFields] = useState<Set<ShipmentField>>(() => new Set());
+  const patchQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   const {
     data: shipment,
@@ -159,28 +149,8 @@ export default function ShipmentPage() {
       const all = await clientsService.getAll();
       return all.filter((client) => client.status === ClientStatus.ACTIVE);
     },
-    enabled: isEditOpen,
+    enabled: contactOpen,
   });
-
-  const contactOptions = useMemo(() => {
-    const options = (clients ?? []).map((client) => ({
-      id: client.id,
-      name: client.name,
-    }));
-    if (
-      shipment &&
-      shipment.contact_client_id &&
-      !options.some((client) => client.id === shipment.contact_client_id)
-    ) {
-      options.unshift({
-        id: shipment.contact_client_id,
-        name:
-          shipment.contact_client_name ||
-          `Клиент #${shipment.contact_client_id}`,
-      });
-    }
-    return options;
-  }, [clients, shipment]);
 
   const statusOptions = useMemo(
     () =>
@@ -191,97 +161,21 @@ export default function ShipmentPage() {
     [],
   );
 
-  useEffect(() => {
-    if (!shipment) return;
-    // Never overwrite unsaved edits while the dialog is open.
-    if (isEditOpen && editFormDirty) return;
-    setEditForm({
-      name: shipment.name,
-      description: shipment.description ?? '',
-      notes: shipment.notes ?? '',
-      contact_client_id: shipment.contact_client_id
-        ? String(shipment.contact_client_id)
-        : '',
-      status: shipment.status,
-      start_date: shipment.start_date,
-      end_date: shipment.end_date,
+  const isSaving = (field: ShipmentField) => savingFields.has(field);
+
+  const markSaving = (field: ShipmentField, pending: boolean) => {
+    setSavingFields((current) => {
+      const next = new Set(current);
+      if (pending) next.add(field);
+      else next.delete(field);
+      return next;
     });
-    if (!isEditOpen) setEditFormDirty(false);
-  }, [shipment, isEditOpen, editFormDirty]);
+  };
 
   const sortedBookings = useMemo(
     () => [...(shipment?.bookings ?? [])].sort(comparePrintOrder),
     [shipment?.bookings],
   );
-
-  const editPeriodDate = useMemo(
-    () => ({
-      from: editForm.start_date ? parseISO(editForm.start_date) : undefined,
-      to: editForm.end_date ? parseISO(editForm.end_date) : undefined,
-    }),
-    [editForm.start_date, editForm.end_date],
-  );
-
-  const updateMutation = useMutation({
-    mutationFn: (data: ShipmentUpdate) =>
-      shipmentsService.update(projectId, numericShipmentId, data),
-    onSuccess: async (updated) => {
-      const equipmentIds = new Set<number>();
-      for (const booking of updated.bookings ?? []) {
-        equipmentIds.add(booking.equipment_id);
-      }
-      for (const booking of shipment?.bookings ?? []) {
-        equipmentIds.add(booking.equipment_id);
-      }
-      queryClient.setQueryData(
-        queryKeys.shipment.detail(projectId, numericShipmentId),
-        updated,
-      );
-      const conflicts = updated.date_conflicts ?? [];
-      if (conflicts.length > 0) {
-        setDateConflicts(conflicts);
-        setIsConflictsOpen(true);
-        toast.warning('Период обновлён, но часть позиций сохранена с прежними датами');
-      } else {
-        setDateConflicts([]);
-        toast.success('Отгрузка обновлена', { duration: 2000 });
-      }
-      setIsEditOpen(false);
-
-      const invalidations = [
-        queryClient.invalidateQueries({
-          queryKey: queryKeys.shipment.detail(projectId, numericShipmentId),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: queryKeys.shipment.bookings(projectId, numericShipmentId),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: queryKeys.shipments.list(projectId),
-        }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.project.detail(projectId) }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.projects.all() }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.bookings.all() }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.clients.projects() }),
-      ];
-      for (const equipmentId of equipmentIds) {
-        invalidations.push(
-          queryClient.invalidateQueries({
-            queryKey: queryKeys.equipment.history(equipmentId),
-          }),
-        );
-        invalidations.push(
-          queryClient.invalidateQueries({
-            queryKey: queryKeys.equipment.detail(equipmentId),
-          }),
-        );
-      }
-      await Promise.all(invalidations);
-    },
-    onError: (err) => {
-      toast.error(err instanceof Error ? err.message : 'Ошибка обновления отгрузки');
-      console.error(err);
-    },
-  });
 
   const invalidateShipmentRelatedCaches = async (
     equipmentIds: Set<number>,
@@ -322,6 +216,44 @@ export default function ShipmentPage() {
       );
     }
     await Promise.all(invalidations);
+  };
+
+  /** Field PATCHes are serialized so a later save never overwrites an earlier one. */
+  const saveShipmentFields = (payload: ShipmentUpdate): Promise<ShipmentWithBookings> => {
+    const run = patchQueueRef.current.then(async () => {
+      const updated = await shipmentsService.update(
+        projectId,
+        numericShipmentId,
+        payload,
+      );
+      queryClient.setQueryData(
+        queryKeys.shipment.detail(projectId, numericShipmentId),
+        updated,
+      );
+      const conflicts = updated.date_conflicts ?? [];
+      if (conflicts.length > 0) {
+        setDateConflicts(conflicts);
+        setIsConflictsOpen(true);
+        toast.warning('Период обновлён, но часть позиций сохранена с прежними датами');
+      } else {
+        setDateConflicts([]);
+        toast.success('Отгрузка обновлена', { duration: 2000 });
+      }
+      const equipmentIds = new Set<number>();
+      for (const booking of updated.bookings ?? []) {
+        equipmentIds.add(booking.equipment_id);
+      }
+      for (const booking of shipment?.bookings ?? []) {
+        equipmentIds.add(booking.equipment_id);
+      }
+      await invalidateShipmentRelatedCaches(equipmentIds);
+      return updated;
+    });
+    patchQueueRef.current = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   };
 
   const deleteShipmentMutation = useMutation({
@@ -385,67 +317,88 @@ export default function ShipmentPage() {
     },
   });
 
-  const handleEditSubmit = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!shipment || isSubmitting) return;
-    if (!editForm.name.trim()) {
-      toast.error('Введите название отгрузки');
-      return;
-    }
-    if (!editForm.contact_client_id) {
-      toast.error('Выберите контактное лицо');
-      return;
-    }
-
-    const trimmedName = editForm.name.trim();
-    const payload: ShipmentUpdate = {};
-    if (trimmedName !== shipment.name) {
-      payload.name = trimmedName;
-    }
-    if (editForm.description !== (shipment.description ?? '')) {
-      payload.description = editForm.description;
-    }
-    if (editForm.notes !== (shipment.notes ?? '')) {
-      payload.notes = editForm.notes;
-    }
-    if (Number(editForm.contact_client_id) !== shipment.contact_client_id) {
-      payload.contact_client_id = Number(editForm.contact_client_id);
-    }
-    if (editForm.status !== shipment.status) {
-      payload.status = editForm.status;
-    }
-    const periodChanged = !sameShipmentPeriod(
-      editForm.start_date,
-      editForm.end_date,
-      shipment.start_date,
-      shipment.end_date,
-    );
-    if (periodChanged) {
-      if (!editForm.start_date || !editForm.end_date) {
-        toast.error('Укажите обе даты периода отгрузки');
-        return;
-      }
-      if (parseISO(editForm.end_date) <= parseISO(editForm.start_date)) {
-        toast.error('Дата окончания должна быть позже даты начала');
-        return;
-      }
-      payload.start_date = editForm.start_date;
-      payload.end_date = editForm.end_date;
-    }
-
-    if (Object.keys(payload).length === 0) {
-      setIsEditOpen(false);
-      setEditFormDirty(false);
-      return;
-    }
-
-    setIsSubmitting(true);
+  const handleSaveName = async (nextName: string) => {
+    if (isSaving('name')) return;
+    markSaving('name', true);
     try {
-      await updateMutation.mutateAsync(payload);
-    } catch {
-      // onError shows the toast; keep the dialog open with the failed payload.
+      await saveShipmentFields({ name: nextName });
+    } catch (err) {
+      toast.error(shipmentSaveErrorMessage(err));
+      console.error(err);
+      throw err;
     } finally {
-      setIsSubmitting(false);
+      markSaving('name', false);
+    }
+  };
+
+  const handleSaveDescription = async (nextDescription: string) => {
+    if (isSaving('description')) return;
+    markSaving('description', true);
+    try {
+      await saveShipmentFields({ description: nextDescription });
+    } catch (err) {
+      toast.error(shipmentSaveErrorMessage(err));
+      console.error(err);
+      throw err;
+    } finally {
+      markSaving('description', false);
+    }
+  };
+
+  const handleSaveNotes = async (nextNotes: string) => {
+    if (isSaving('notes')) return;
+    markSaving('notes', true);
+    try {
+      await saveShipmentFields({ notes: nextNotes });
+    } catch (err) {
+      toast.error(shipmentSaveErrorMessage(err));
+      console.error(err);
+      throw err;
+    } finally {
+      markSaving('notes', false);
+    }
+  };
+
+  const handleSelectContact = async (client: ClientOption) => {
+    setContactOpen(false);
+    if (!shipment || isSaving('contact') || client.id === shipment.contact_client_id) {
+      return;
+    }
+    markSaving('contact', true);
+    try {
+      await saveShipmentFields({ contact_client_id: client.id });
+    } catch (err) {
+      toast.error(shipmentSaveErrorMessage(err));
+      console.error(err);
+    } finally {
+      markSaving('contact', false);
+    }
+  };
+
+  const handleSavePeriod = async (start: string | null, end: string | null) => {
+    if (isSaving('period') || !start || !end) return;
+    markSaving('period', true);
+    try {
+      await saveShipmentFields({ start_date: start, end_date: end });
+    } catch (err) {
+      toast.error(shipmentSaveErrorMessage(err));
+      console.error(err);
+      throw err;
+    } finally {
+      markSaving('period', false);
+    }
+  };
+
+  const handleStatusChange = async (value: string) => {
+    if (!shipment || isSaving('status') || value === shipment.status) return;
+    markSaving('status', true);
+    try {
+      await saveShipmentFields({ status: value as ShipmentStatus });
+    } catch (err) {
+      toast.error(shipmentSaveErrorMessage(err));
+      console.error(err);
+    } finally {
+      markSaving('status', false);
     }
   };
 
@@ -456,12 +409,17 @@ export default function ShipmentPage() {
     return <div className="p-8 text-center text-destructive">Ошибка загрузки отгрузки</div>;
   }
 
-  const presentation = getShipmentStatusPresentation(shipment.status);
   const projectName = shipment.project_name ?? project?.name;
   const printUrl = `/api/v1/projects/${projectId}/shipments/${numericShipmentId}/print`;
   const canModifyPositions =
     shipment.status === ShipmentStatus.DRAFT ||
     shipment.status === ShipmentStatus.ACTIVE;
+  const selectedContactName =
+    shipment.contact_client_name ??
+    clients?.find((client) => client.id === shipment.contact_client_id)?.name ??
+    (shipment.contact_client_id
+      ? `Клиент #${shipment.contact_client_id}`
+      : undefined);
 
   return (
     <div className="h-full flex flex-col space-y-4 overflow-hidden">
@@ -476,34 +434,24 @@ export default function ShipmentPage() {
           <ArrowLeft className="mr-1 h-3 w-3" /> Назад к проекту
         </Button>
         <PageHeader
-          title={shipment.name}
+          titleText={shipment.name}
+          title={
+            <InlineEditableText
+              value={shipment.name}
+              onSave={handleSaveName}
+              label="Название отгрузки"
+              required
+              requiredMessage="Введите название отгрузки"
+              onInvalid={(message) => toast.error(message)}
+              disabled={isSaving('name')}
+              displayClassName="block max-w-full truncate text-xl font-semibold tracking-tight text-foreground"
+              inputClassName="h-8 w-[320px] max-w-full text-lg font-semibold"
+              testId="shipment-name"
+              savingTestId="shipment-name-saving"
+            />
+          }
           actions={
             <>
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-7 px-2 text-xs @5xl:px-3"
-                aria-label="Редактировать отгрузку"
-                data-testid="edit-shipment-open"
-                onClick={() => {
-                  setEditForm({
-                    name: shipment.name,
-                    description: shipment.description ?? '',
-                    notes: shipment.notes ?? '',
-                    contact_client_id: shipment.contact_client_id
-                      ? String(shipment.contact_client_id)
-                      : '',
-                    status: shipment.status,
-                    start_date: shipment.start_date,
-                    end_date: shipment.end_date,
-                  });
-                  setEditFormDirty(false);
-                  setIsEditOpen(true);
-                }}
-              >
-                <Edit className="h-3 w-3 @5xl:mr-1" />
-                <span className="hidden @5xl:inline">Редактировать</span>
-              </Button>
               <Button
                 variant="outline"
                 size="sm"
@@ -546,6 +494,7 @@ export default function ShipmentPage() {
                 aria-label="Удалить отгрузку"
                 data-testid="delete-shipment-open"
                 onClick={() => setIsDeleteShipmentOpen(true)}
+                disabled={savingFields.size > 0}
               >
                 <Trash2 className="h-3 w-3 @5xl:mr-1" />
                 <span className="hidden @5xl:inline">Удалить</span>
@@ -559,36 +508,85 @@ export default function ShipmentPage() {
             Проект:{' '}
             <span className="font-medium text-foreground">{projectName ?? '—'}</span>
           </span>
-          <span>
+          <span className="flex items-center gap-1.5">
             Контакт:{' '}
-            <span className="font-medium text-foreground">
-              {shipment.contact_client_name || '—'}
-            </span>
+            <ClientCombobox
+              open={contactOpen}
+              onOpenChange={setContactOpen}
+              clients={clients}
+              selectedId={shipment.contact_client_id}
+              selectedName={selectedContactName}
+              onSelect={(client) => void handleSelectContact(client)}
+              loading={isClientsLoading}
+              error={Boolean(clientsError)}
+              disabled={isSaving('contact')}
+              triggerLabel="Контактное лицо"
+              placeholder="—"
+              testId="shipment-contact"
+            />
           </span>
-          <span>
+          <span className="flex items-baseline gap-1">
             Период:{' '}
-            <span className="font-medium text-foreground">
+            <InlinePeriodPicker
+              label="Период отгрузки"
+              start={shipment.start_date}
+              end={shipment.end_date}
+              onSave={handleSavePeriod}
+              validate={validateShipmentPeriod}
+              disabled={isSaving('period')}
+              testId="shipment-period"
+              triggerClassName="font-medium text-foreground"
+              savingTestId="shipment-period-saving"
+            >
               {formatPeriod(shipment.start_date, shipment.end_date)}
-            </span>
+            </InlinePeriodPicker>
           </span>
-          <StatusBadge tone={presentation.tone}>{presentation.label}</StatusBadge>
+          <Select
+            value={shipment.status}
+            onValueChange={(value) => void handleStatusChange(value)}
+            disabled={isSaving('status')}
+          >
+            <SelectTrigger
+              className="h-7 w-[130px] text-xs"
+              aria-label="Статус отгрузки"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {statusOptions.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  {option.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
-        {shipment.description && (
-          <p
-            className="max-w-3xl whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground"
-            data-testid="shipment-description"
-          >
-            {shipment.description}
-          </p>
-        )}
-        {shipment.notes && (
-          <p
-            className="max-w-3xl whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground"
-            data-testid="shipment-notes"
-          >
-            Заметки: {shipment.notes}
-          </p>
-        )}
+        <InlineEditableText
+          value={shipment.description ?? ''}
+          onSave={handleSaveDescription}
+          label="Описание"
+          placeholder="Описание отгрузки"
+          emptyText="Добавить описание"
+          multiline
+          disabled={isSaving('description')}
+          displayClassName="block w-full max-w-3xl whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground"
+          inputClassName="min-h-[60px] max-w-3xl text-xs"
+          testId="shipment-description"
+          savingTestId="shipment-description-saving"
+        />
+        <InlineEditableText
+          value={shipment.notes ?? ''}
+          onSave={handleSaveNotes}
+          label="Заметки"
+          placeholder="Заметки отгрузки"
+          emptyText="Добавить заметки"
+          multiline
+          disabled={isSaving('notes')}
+          displayClassName="block w-full max-w-3xl whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground"
+          inputClassName="min-h-[60px] max-w-3xl text-xs"
+          testId="shipment-notes"
+          savingTestId="shipment-notes-saving"
+        />
       </div>
 
       <div className="bg-card border rounded-md shadow-sm flex-1 flex flex-col min-h-[300px] overflow-hidden">
@@ -679,150 +677,6 @@ export default function ShipmentPage() {
           </Table>
         </div>
       </div>
-
-      <Dialog
-        open={isEditOpen}
-        onOpenChange={(open) => {
-          if (isSubmitting) return;
-          setIsEditOpen(open);
-          if (!open) setEditFormDirty(false);
-        }}
-      >
-        <DialogContent className="sm:max-w-[500px]">
-          <DialogHeader>
-            <DialogTitle>Редактировать отгрузку</DialogTitle>
-          </DialogHeader>
-          <form onSubmit={handleEditSubmit} className="space-y-4 py-4">
-            <div className="space-y-2">
-              <Label htmlFor="edit-shipment-name">Название отгрузки</Label>
-              <Input
-                id="edit-shipment-name"
-                value={editForm.name}
-                onChange={(event) => {
-                  setEditForm({ ...editForm, name: event.target.value });
-                  setEditFormDirty(true);
-                }}
-                required
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="edit-shipment-contact">Контактное лицо</Label>
-              <Select
-                value={editForm.contact_client_id}
-                onValueChange={(value) => {
-                  setEditForm({ ...editForm, contact_client_id: value });
-                  setEditFormDirty(true);
-                }}
-              >
-                <SelectTrigger id="edit-shipment-contact">
-                  <SelectValue placeholder="Выберите контактное лицо" />
-                </SelectTrigger>
-                <SelectContent>
-                  {contactOptions.map((client) => (
-                    <SelectItem key={client.id} value={String(client.id)}>
-                      {client.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              {isClientsLoading && (
-                <p
-                  className="text-[0.625rem] text-muted-foreground"
-                  data-testid="clients-loading"
-                >
-                  Загрузка клиентов...
-                </p>
-              )}
-              {clientsError && (
-                <p
-                  className="text-[0.625rem] text-destructive"
-                  data-testid="clients-error"
-                >
-                  Не удалось загрузить список клиентов
-                </p>
-              )}
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="edit-shipment-status">Статус</Label>
-              <Select
-                value={editForm.status}
-                onValueChange={(value) => {
-                  setEditForm({
-                    ...editForm,
-                    status: value as ShipmentStatus,
-                  });
-                  setEditFormDirty(true);
-                }}
-              >
-                <SelectTrigger id="edit-shipment-status">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {statusOptions.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="edit-shipment-period">Период отгрузки</Label>
-              <DateTimeRangePicker
-                id="edit-shipment-period"
-                date={editPeriodDate}
-                setDate={(range) => {
-                  setEditForm({
-                    ...editForm,
-                    start_date: range?.from ? range.from.toISOString() : null,
-                    end_date: range?.to ? range.to.toISOString() : null,
-                  });
-                  setEditFormDirty(true);
-                }}
-                disabled={isSubmitting}
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="edit-shipment-description">Описание</Label>
-              <Textarea
-                id="edit-shipment-description"
-                value={editForm.description}
-                onChange={(event) => {
-                  setEditForm({ ...editForm, description: event.target.value });
-                  setEditFormDirty(true);
-                }}
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="edit-shipment-notes">Заметки</Label>
-              <Textarea
-                id="edit-shipment-notes"
-                value={editForm.notes}
-                onChange={(event) => {
-                  setEditForm({ ...editForm, notes: event.target.value });
-                  setEditFormDirty(true);
-                }}
-              />
-            </div>
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => {
-                  setIsEditOpen(false);
-                  setEditFormDirty(false);
-                }}
-                disabled={isSubmitting}
-              >
-                Отмена
-              </Button>
-              <Button type="submit" disabled={isSubmitting}>
-                {isSubmitting ? 'Сохранение...' : 'Сохранить'}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
 
       <Dialog open={isConflictsOpen} onOpenChange={setIsConflictsOpen}>
         <DialogContent className="sm:max-w-[560px]" data-testid="date-conflicts-dialog">

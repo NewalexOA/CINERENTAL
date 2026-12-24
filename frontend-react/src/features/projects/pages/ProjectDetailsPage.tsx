@@ -3,8 +3,15 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { projectsService } from '../../../services/projects';
 import { shipmentsService } from '../../../services/shipments';
 import { clientsService } from '../../../services/clients';
-import { ProjectStatus, ProjectCreate } from '../../../types/project';
+import {
+  Project,
+  ProjectStatus,
+  ProjectUpdate,
+} from '../../../types/project';
 import { PaymentStatusChanger } from '../components/PaymentStatusChanger';
+import { ClientCombobox, ClientOption } from '../components/ClientCombobox';
+import { InlineEditableText } from '../components/InlineEditableText';
+import { InlinePeriodPicker } from '../components/InlinePeriodPicker';
 import { Button } from '../../../components/ui/button';
 import {
   Table,
@@ -23,19 +30,36 @@ import {
 } from '../../../components/ui/select';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '../../../components/ui/dialog';
 import { Textarea } from '../../../components/ui/textarea';
-import { Input } from '../../../components/ui/input';
-import { Label } from '../../../components/ui/label';
 import { formatPeriod } from '../utils/addEquipmentSummary';
 import { getShipmentStatusPresentation, projectStatusPresentation } from '../utils/statusPresentation';
 import { StatusBadge } from '../../../design-system/components/StatusBadge';
 import { PageHeader } from '../../../design-system/components/PageHeader';
-import { ArrowLeft, Trash2, Plus, User, Save, Edit, AlertTriangle } from 'lucide-react';
-import { useState, useEffect, useMemo } from 'react';
+import { ArrowLeft, Trash2, Plus, User, Save, AlertTriangle } from 'lucide-react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { toast } from 'sonner';
 import { format, isValid, parseISO } from 'date-fns';
 import { DATE_FORMAT, TIME_FORMAT } from '../../../lib/date-formats';
 import { queryKeys } from '@/lib/queryKeys';
-import { DateTimeRangePicker } from '../../../components/ui/date-range-picker';
+
+type ProjectField = 'name' | 'client' | 'period' | 'description' | 'status' | 'notes';
+
+const PROJECT_SAVE_ERROR = 'Ошибка при обновлении проекта';
+
+function projectSaveErrorMessage(error: unknown): string {
+  return error instanceof Error && error.message ? error.message : PROJECT_SAVE_ERROR;
+}
+
+function validateProjectPeriod(
+  start: string | null,
+  end: string | null,
+): string | null {
+  if (!start || !end) return 'Некорректный формат даты';
+  const from = parseISO(start);
+  const to = parseISO(end);
+  if (!isValid(from) || !isValid(to)) return 'Некорректный формат даты';
+  if (from >= to) return 'Дата окончания должна быть позже даты начала';
+  return null;
+}
 
 function PeriodValue({ start, end }: { start: string; end: string }) {
   return (
@@ -63,10 +87,11 @@ export default function ProjectDetailsPage() {
   const queryClient = useQueryClient();
   const projectId = Number(id);
 
-  const [isEditProjectOpen, setIsEditProjectOpen] = useState(false);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
-  const [notes, setNotes] = useState("");
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [notes, setNotes] = useState('');
+  const [contactOpen, setContactOpen] = useState(false);
+  const [savingFields, setSavingFields] = useState<Set<ProjectField>>(() => new Set());
+  const patchQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   // The note draft must survive leaving and returning to the page: without an
   // infinite gc time the cache entry is dropped as soon as it has no observers.
@@ -76,44 +101,26 @@ export default function ProjectDetailsPage() {
     queryClient.setQueryDefaults(queryKeys.project.noteDraft(projectId), { gcTime: Infinity });
   }, [projectId, queryClient]);
 
-  // Edit Form State
-  const [editForm, setEditForm] = useState<{
-    name: string;
-    client_id: string;
-    start_date: string | null;
-    end_date: string | null;
-    description: string;
-  }>({
-    name: '',
-    client_id: '',
-    start_date: null,
-    end_date: null,
-    description: ''
-  });
-
   const { data: project, isLoading, error } = useQuery({
     queryKey: queryKeys.project.detail(projectId),
     queryFn: () => projectsService.getById(projectId),
     enabled: !!projectId,
   });
 
-  const { data: clients } = useQuery({
+  const {
+    data: clients,
+    isLoading: isClientsLoading,
+    isError: isClientsError,
+  } = useQuery({
     queryKey: queryKeys.clients.all(),
     queryFn: clientsService.getAll,
-    enabled: isEditProjectOpen
+    enabled: contactOpen,
   });
 
   // Sync state when project loads
   useEffect(() => {
     if (project) {
       setNotes(queryClient.getQueryData<string>(queryKeys.project.noteDraft(project.id)) ?? project.notes ?? '');
-      setEditForm({
-        name: project.name,
-        client_id: String(project.client_id),
-        start_date: project.start_date,
-        end_date: project.end_date,
-        description: project.description || ''
-      });
     }
   }, [project, queryClient]);
 
@@ -122,10 +129,39 @@ export default function ProjectDetailsPage() {
     [project?.shipments]
   );
 
-  // Mutations
-  const updateProjectMutation = useMutation({
-    mutationFn: (data: Partial<ProjectCreate>) => projectsService.update(projectId, { id: projectId, ...data }),
-  });
+  const isSaving = (field: ProjectField) => savingFields.has(field);
+
+  const markSaving = (field: ProjectField, pending: boolean) => {
+    setSavingFields((current) => {
+      const next = new Set(current);
+      if (pending) next.add(field);
+      else next.delete(field);
+      return next;
+    });
+  };
+
+  /** Field updates are serialized so a later save never overwrites an earlier one. */
+  const saveProjectFields = (
+    payload: ProjectUpdate,
+    successMessage?: string,
+  ): Promise<void> => {
+    const run = patchQueueRef.current.then(async () => {
+      const updated = await projectsService.update(projectId, payload);
+      queryClient.setQueryData<Project>(queryKeys.project.detail(projectId), (current) =>
+        current ? { ...current, ...updated } : updated,
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.project.detail(projectId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.projects.all() }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.clients.projects() }),
+      ]);
+      if (successMessage) {
+        toast.success(successMessage, { duration: 2000 });
+      }
+    });
+    patchQueueRef.current = run.catch(() => undefined);
+    return run;
+  };
 
   const deleteProjectMutation = useMutation({
     mutationFn: async () => {
@@ -194,68 +230,101 @@ export default function ProjectDetailsPage() {
     }
   });
 
-  const handleSaveNotes = () => {
-    updateProjectMutation.mutate({ notes: notes }, {
-      onSuccess: () => {
-        queryClient.invalidateQueries({ queryKey: queryKeys.project.detail(projectId) });
-        if (queryClient.getQueryData(queryKeys.project.noteDraft(projectId)) === notes) {
-          queryClient.removeQueries({ queryKey: queryKeys.project.noteDraft(projectId), exact: true });
-        }
-        toast.success('Заметки сохранены', { duration: 2000 });
-      },
-      onError: () => toast.error('Ошибка сохранения заметок'),
-    });
+  const handleSaveName = async (nextName: string) => {
+    if (isSaving('name')) return;
+    markSaving('name', true);
+    try {
+      await saveProjectFields({ name: nextName }, 'Проект обновлен');
+    } catch (err) {
+      toast.error(projectSaveErrorMessage(err));
+      console.error(err);
+      throw err;
+    } finally {
+      markSaving('name', false);
+    }
   };
 
-  const handleEditSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!project || isSubmitting) return;
-
-    setIsSubmitting(true);
-
-    // Planned dates are optional, but must be sent as a pair: both set or both null
-    const newStart = editForm.start_date ? parseISO(editForm.start_date) : null;
-    const newEnd = editForm.end_date ? parseISO(editForm.end_date) : null;
-
-    if (
-      (newStart === null) !== (newEnd === null) ||
-      (newStart !== null && !isValid(newStart)) ||
-      (newEnd !== null && !isValid(newEnd))
-    ) {
-      toast.error('Некорректный формат даты');
-      setIsSubmitting(false);
-      return;
-    }
-
+  const handleSaveDescription = async (nextDescription: string) => {
+    if (isSaving('description')) return;
+    markSaving('description', true);
     try {
-      await updateProjectMutation.mutateAsync({
-        name: editForm.name,
-        // Guard against Number('') === 0 wiping client_id if the field is empty
-        client_id: editForm.client_id ? Number(editForm.client_id) : project.client_id,
-        start_date: editForm.start_date,
-        end_date: editForm.end_date,
-        description: editForm.description,
-      });
-
-      // Project dates changing must not cascade onto shipment positions.
-      toast.success('Проект обновлен', { duration: 2000 });
-
-      // Always refresh from server so the UI reflects true post-update state
-      queryClient.invalidateQueries({ queryKey: queryKeys.project.detail(projectId) });
-      setIsEditProjectOpen(false);
+      await saveProjectFields({ description: nextDescription }, 'Проект обновлен');
     } catch (err) {
-      // Project update failed — keep dialog open, form preserved
-      toast.error('Ошибка при обновлении проекта');
+      toast.error(projectSaveErrorMessage(err));
+      console.error(err);
+      throw err;
+    } finally {
+      markSaving('description', false);
+    }
+  };
+
+  const handleSelectClient = async (client: ClientOption) => {
+    setContactOpen(false);
+    if (!project || isSaving('client') || client.id === project.client_id) return;
+    markSaving('client', true);
+    try {
+      await saveProjectFields({ client_id: client.id }, 'Проект обновлен');
+    } catch (err) {
+      toast.error(projectSaveErrorMessage(err));
       console.error(err);
     } finally {
-      setIsSubmitting(false);
+      markSaving('client', false);
+    }
+  };
+
+  const handleSavePeriod = async (start: string | null, end: string | null) => {
+    if (isSaving('period')) return;
+    markSaving('period', true);
+    try {
+      await saveProjectFields(
+        { start_date: start, end_date: end },
+        'Проект обновлен',
+      );
+    } catch (err) {
+      toast.error(projectSaveErrorMessage(err));
+      console.error(err);
+      throw err;
+    } finally {
+      markSaving('period', false);
+    }
+  };
+
+  const handleStatusChange = async (value: string) => {
+    if (!project || isSaving('status') || value === project.status) return;
+    markSaving('status', true);
+    try {
+      await saveProjectFields(
+        { status: value as ProjectStatus },
+        'Статус обновлен',
+      );
+    } catch (err) {
+      toast.error('Ошибка обновления статуса');
+      console.error(err);
+    } finally {
+      markSaving('status', false);
+    }
+  };
+
+  const handleSaveNotes = async () => {
+    if (!project || isSaving('notes') || notes === (project.notes ?? '')) return;
+    markSaving('notes', true);
+    try {
+      await saveProjectFields({ notes });
+      if (queryClient.getQueryData(queryKeys.project.noteDraft(projectId)) === notes) {
+        queryClient.removeQueries({ queryKey: queryKeys.project.noteDraft(projectId), exact: true });
+      }
+      toast.success('Заметки сохранены', { duration: 2000 });
+    } catch (err) {
+      toast.error('Ошибка сохранения заметок');
+      console.error(err);
+    } finally {
+      markSaving('notes', false);
     }
   };
 
   if (isLoading) return <div className="p-8 text-center text-muted-foreground">Загрузка проекта...</div>;
   if (error || !project) return <div className="p-8 text-center text-destructive">Ошибка загрузки проекта</div>;
 
-  const hasSummary = Boolean(project.summary_start_date && project.summary_end_date);
   const hasPlan = Boolean(project.start_date && project.end_date);
 
   return (
@@ -266,25 +335,28 @@ export default function ProjectDetailsPage() {
           <ArrowLeft className="mr-1 h-3 w-3" /> Назад к списку
         </Button>
         <PageHeader
-          title={project.name}
+          titleText={project.name}
+          title={
+            <InlineEditableText
+              value={project.name}
+              onSave={handleSaveName}
+              label="Название проекта"
+              required
+              requiredMessage="Введите название проекта"
+              onInvalid={(message) => toast.error(message)}
+              disabled={isSaving('name')}
+              displayClassName="block max-w-full truncate text-xl font-semibold tracking-tight text-foreground"
+              inputClassName="h-8 w-[320px] max-w-full text-lg font-semibold"
+              testId="project-name"
+              savingTestId="project-name-saving"
+            />
+          }
           actions={
             <>
-              <Button variant="outline" size="sm" className="h-7 px-2 text-xs @5xl:px-3" aria-label="Редактировать проект" onClick={() => setIsEditProjectOpen(true)}>
-                <Edit className="h-3 w-3 @5xl:mr-1" />
-                <span className="hidden @5xl:inline">Редактировать</span>
-              </Button>
               <Select
                 value={project.status}
-                onValueChange={(val) => updateProjectMutation.mutate(
-                  { status: val as ProjectStatus },
-                  {
-                    onSuccess: () => {
-                      queryClient.invalidateQueries({ queryKey: queryKeys.project.detail(projectId) });
-                      toast.success('Статус обновлен', { duration: 2000 });
-                    },
-                    onError: () => toast.error('Ошибка обновления статуса'),
-                  }
-                )}
+                onValueChange={(val) => void handleStatusChange(val)}
+                disabled={isSaving('status')}
               >
                 <SelectTrigger className="w-[130px] h-7 text-xs" aria-label="Статус проекта">
                   <SelectValue />
@@ -295,7 +367,14 @@ export default function ProjectDetailsPage() {
                   ))}
                 </SelectContent>
               </Select>
-              <Button variant="destructive" size="icon" className="ml-2 h-7 w-7" onClick={() => setIsDeleteDialogOpen(true)} aria-label="Удалить проект">
+              <Button
+                variant="destructive"
+                size="icon"
+                className="ml-2 h-7 w-7"
+                onClick={() => setIsDeleteDialogOpen(true)}
+                aria-label="Удалить проект"
+                disabled={savingFields.size > 0}
+              >
                 <Trash2 className="h-3 w-3" />
               </Button>
             </>
@@ -305,39 +384,52 @@ export default function ProjectDetailsPage() {
           <span className="flex items-center gap-1.5">
             <User className="h-3 w-3 shrink-0" aria-hidden="true" />
             Клиент:{' '}
-            <span className="font-medium text-foreground">
-              {project.client_name ? (
-                <Link to={`/clients/${project.client_id}`} title={project.client_name} className="hover:underline hover:text-primary transition-colors">
-                  {project.client_name}
-                </Link>
-              ) : 'Нет клиента'}
-            </span>
+            <ClientCombobox
+              open={contactOpen}
+              onOpenChange={setContactOpen}
+              clients={clients}
+              selectedId={project.client_id}
+              selectedName={project.client_name}
+              onSelect={(client) => void handleSelectClient(client)}
+              loading={isClientsLoading}
+              error={isClientsError}
+              disabled={isSaving('client')}
+              triggerLabel="Клиент"
+              placeholder="Нет клиента"
+              testId="project-client"
+            />
           </span>
-          {hasSummary && (
-            <span
-              data-testid="project-summary-period"
-              className="flex items-baseline gap-x-1 whitespace-nowrap"
+          {hasPlan ? (
+            <InlinePeriodPicker
+              label="Период проекта"
+              start={project.start_date}
+              end={project.end_date}
+              onSave={handleSavePeriod}
+              validate={validateProjectPeriod}
+              allowClear
+              disabled={isSaving('period')}
+              testId="project-plan-period"
+              triggerClassName="font-normal text-muted-foreground"
+              savingTestId="project-period-saving"
             >
-              Сводный период:
-              <PeriodValue
-                start={project.summary_start_date!}
-                end={project.summary_end_date!}
-              />
-            </span>
-          )}
-          {hasPlan && (
-            <span
-              data-testid="project-plan-period"
-              className="flex items-baseline gap-x-1 whitespace-nowrap"
-            >
-              Плановый период:
+              <span>Плановый период:</span>
               <PeriodValue start={project.start_date!} end={project.end_date!} />
-            </span>
-          )}
-          {!hasSummary && !hasPlan && (
-            <span className="flex items-baseline gap-x-1 whitespace-nowrap">
-              Период: <span>—</span>
-            </span>
+            </InlinePeriodPicker>
+          ) : (
+            <InlinePeriodPicker
+              label="Период проекта"
+              start={null}
+              end={null}
+              onSave={handleSavePeriod}
+              validate={validateProjectPeriod}
+              allowClear
+              disabled={isSaving('period')}
+              triggerClassName="font-normal text-muted-foreground"
+              savingTestId="project-period-saving"
+            >
+              <span>Период:</span>
+              <span>—</span>
+            </InlinePeriodPicker>
           )}
           {project.payment_status && (
             <PaymentStatusChanger
@@ -346,11 +438,19 @@ export default function ProjectDetailsPage() {
             />
           )}
         </div>
-        {project.description && (
-          <p className="max-w-3xl whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
-            {project.description}
-          </p>
-        )}
+        <InlineEditableText
+          value={project.description ?? ''}
+          onSave={handleSaveDescription}
+          label="Описание"
+          placeholder="Описание проекта"
+          emptyText="Добавить описание"
+          multiline
+          disabled={isSaving('description')}
+          displayClassName="block w-full max-w-3xl whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground"
+          inputClassName="min-h-[60px] max-w-3xl text-xs"
+          testId="project-description"
+          savingTestId="project-description-saving"
+        />
       </div>
 
       {/* Notes */}
@@ -366,7 +466,13 @@ export default function ProjectDetailsPage() {
             placeholder="Добавьте заметки к проекту..."
             className="resize-none min-h-[60px] text-xs"
           />
-          <Button size="sm" variant="secondary" onClick={handleSaveNotes} className="self-end h-6 text-xs" disabled={notes === project.notes}>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => void handleSaveNotes()}
+            className="self-end h-6 text-xs"
+            disabled={isSaving('notes') || notes === (project.notes ?? '')}
+          >
             <Save className="mr-1 h-3 w-3"/>
             Сохранить заметки
           </Button>
@@ -440,76 +546,6 @@ export default function ProjectDetailsPage() {
           )}
         </div>
       </div>
-
-      {/* Edit Project Dialog */}
-      <Dialog open={isEditProjectOpen} onOpenChange={(o) => { if (!isSubmitting) setIsEditProjectOpen(o); }}>
-        <DialogContent className="sm:max-w-[500px]">
-          <DialogHeader>
-            <DialogTitle>Редактировать проект</DialogTitle>
-          </DialogHeader>
-          <form onSubmit={handleEditSubmit} className="space-y-4 py-4">
-            <div className="space-y-2">
-              <Label htmlFor="edit-name">Название проекта</Label>
-              <Input
-                id="edit-name"
-                value={editForm.name}
-                onChange={(e) => setEditForm({...editForm, name: e.target.value})}
-                required
-              />
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="edit-client">Клиент</Label>
-              <Select
-                value={editForm.client_id}
-                onValueChange={(val) => setEditForm({...editForm, client_id: val})}
-              >
-                <SelectTrigger id="edit-client">
-                  <SelectValue placeholder="Выберите клиента" />
-                </SelectTrigger>
-                <SelectContent>
-                  {clients?.map((client) => (
-                    <SelectItem key={client.id} value={String(client.id)}>{client.name}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="space-y-2">
-              <Label>Период проекта</Label>
-              <DateTimeRangePicker
-                date={{
-                  from: editForm.start_date ? parseISO(editForm.start_date) : undefined,
-                  to: editForm.end_date ? parseISO(editForm.end_date) : undefined
-                }}
-                setDate={(range) => {
-                  setEditForm({
-                    ...editForm,
-                    start_date: range?.from ? range.from.toISOString() : null,
-                    end_date: range?.to ? range.to.toISOString() : null
-                  });
-                }}
-              />
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="edit-desc">Описание</Label>
-              <Textarea
-                id="edit-desc"
-                value={editForm.description}
-                onChange={(e) => setEditForm({...editForm, description: e.target.value})}
-              />
-            </div>
-
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setIsEditProjectOpen(false)} disabled={isSubmitting}>Отмена</Button>
-              <Button type="submit" disabled={isSubmitting}>
-                {isSubmitting ? 'Сохранение...' : 'Сохранить'}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
 
       {/* Delete Confirmation Dialog */}
       <Dialog

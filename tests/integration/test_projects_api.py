@@ -1390,18 +1390,18 @@ class TestProjectsSearchAndClientFilter:
                     assert payload['total'] == len(expected_ids)
 
     @pytest.mark.asyncio
-    async def test_date_filter_keeps_planned_dates_and_summary_display(
+    async def test_date_filter_keeps_planned_dates(
         self,
         async_client: AsyncClient,
         db_session: AsyncSession,
         test_equipment: Equipment,
     ) -> None:
-        """Dated filter uses planned dates; response keeps planned and summary dates."""
+        """Dated filter uses planned dates; responses expose only planned dates."""
         owner = await self._make_client(db_session, 'Date owner')
         plan_start = datetime(2026, 6, 1, 9, 0, tzinfo=timezone.utc)
         plan_end = datetime(2026, 6, 10, 18, 0, tzinfo=timezone.utc)
-        summary_start = datetime(2026, 6, 3, 10, 0, tzinfo=timezone.utc)
-        summary_end = datetime(2026, 6, 8, 15, 0, tzinfo=timezone.utc)
+        booking_start = datetime(2026, 6, 3, 10, 0, tzinfo=timezone.utc)
+        booking_end = datetime(2026, 6, 8, 15, 0, tzinfo=timezone.utc)
 
         planned_project = await self._make_project(
             db_session,
@@ -1437,8 +1437,8 @@ class TestProjectsSearchAndClientFilter:
                 contact_client_id=owner.id,
                 project_id=project.id,
                 shipment_id=shipment.id,
-                start_date=summary_start,
-                end_date=summary_end,
+                start_date=booking_start,
+                end_date=booking_end,
                 booking_status=BookingStatus.CONFIRMED,
                 payment_status=PaymentStatus.PENDING,
                 total_amount=100.0,
@@ -1469,8 +1469,8 @@ class TestProjectsSearchAndClientFilter:
         assert item['id'] == planned_project.id
         assert datetime.fromisoformat(item['start_date']) == plan_start
         assert datetime.fromisoformat(item['end_date']) == plan_end
-        assert datetime.fromisoformat(item['summary_start_date']) == summary_start
-        assert datetime.fromisoformat(item['summary_end_date']) == summary_end
+        assert 'summary_start_date' not in item
+        assert 'summary_end_date' not in item
 
     @pytest.mark.asyncio
     async def test_search_treats_like_metacharacters_literally(

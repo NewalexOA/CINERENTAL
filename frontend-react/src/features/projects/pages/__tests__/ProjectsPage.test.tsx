@@ -21,8 +21,6 @@ function project(overrides: Record<string, unknown> = {}) {
     client_name: 'Клиент',
     start_date: '2026-05-10T12:00:00Z',
     end_date: '2026-05-17T12:00:00Z',
-    summary_start_date: null,
-    summary_end_date: null,
     status: ProjectStatus.ACTIVE,
     payment_status: 'UNPAID',
     ...overrides,
@@ -96,48 +94,36 @@ afterEach(() => {
 });
 
 describe('ProjectsPage project period display', () => {
-  it('shows summary period, planned fallback and a dash in the table', async () => {
+  it('shows planned period dates and a dash in the table', async () => {
     renderPage([
+      project({ id: 1, name: 'С планом' }),
       project({
-        id: 1,
-        name: 'Со сводным',
-        summary_start_date: '2026-05-12T12:00:00Z',
-        summary_end_date: '2026-05-15T12:00:00Z',
-      }),
-      project({ id: 2, name: 'С планом' }),
-      project({
-        id: 3,
+        id: 2,
         name: 'Без дат',
         start_date: null,
         end_date: null,
-        summary_start_date: null,
-        summary_end_date: null,
       }),
     ]);
 
-    expect(await screen.findByText('Со сводным')).toBeInTheDocument();
-    expect(screen.getByText('12.05.2026 - 15.05.2026')).toBeInTheDocument();
+    expect(await screen.findByText('С планом')).toBeInTheDocument();
     expect(screen.getByText('10.05.2026 - 17.05.2026')).toBeInTheDocument();
     expect(screen.getByText('—')).toBeInTheDocument();
+    expect(screen.queryByText(/Сводный период/)).not.toBeInTheDocument();
   });
 
-  it('sorts cards by the displayed (summary or planned) period', async () => {
+  it('sorts cards by the planned period', async () => {
     renderPage([
       project({
         id: 1,
         name: 'План позже',
         start_date: '2026-06-01T12:00:00Z',
         end_date: '2026-06-02T12:00:00Z',
-        summary_start_date: '2026-05-20T12:00:00Z',
-        summary_end_date: '2026-05-22T12:00:00Z',
       }),
       project({
         id: 2,
         name: 'План раньше',
         start_date: '2026-05-01T12:00:00Z',
         end_date: '2026-05-02T12:00:00Z',
-        summary_start_date: '2026-05-10T12:00:00Z',
-        summary_end_date: '2026-05-12T12:00:00Z',
       }),
       project({
         id: 3,
@@ -150,15 +136,13 @@ describe('ProjectsPage project period display', () => {
         name: 'Без дат',
         start_date: null,
         end_date: null,
-        summary_start_date: null,
-        summary_end_date: null,
       }),
     ]);
 
     await screen.findByText('План позже');
     fireEvent.click(screen.getByTitle('Карточки'));
 
-    const ordered = ['Только план', 'План раньше', 'План позже', 'Без дат'].map(
+    const ordered = ['План раньше', 'Только план', 'План позже', 'Без дат'].map(
       (name) => screen.getByText(name),
     );
     for (let index = 0; index < ordered.length - 1; index += 1) {
@@ -167,6 +151,14 @@ describe('ProjectsPage project period display', () => {
           Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
     }
+  });
+
+  it('renders payment status without the «Оплата:» label', async () => {
+    renderPage([project({ id: 1, name: 'Камера', payment_status: 'PAID' })]);
+
+    expect(await screen.findByText('Камера')).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Оплачен' })).toBeInTheDocument();
+    expect(screen.queryByText(/Оплата:/)).not.toBeInTheDocument();
   });
 });
 

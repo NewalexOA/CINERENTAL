@@ -20,8 +20,6 @@ function project(overrides: Record<string, unknown> = {}) {
     client_id: 1,
     start_date: '2026-05-10T09:00:00Z',
     end_date: '2026-05-17T12:00:00Z',
-    summary_start_date: '2026-05-12T09:00:00Z',
-    summary_end_date: '2026-05-15T12:00:00Z',
     status: ProjectStatus.ACTIVE,
     ...overrides,
   };
@@ -65,28 +63,26 @@ beforeEach(() => {
 });
 
 describe('ClientDetailsPage projects tab dates', () => {
-  it('shows summary dates, planned fallback and a dash', async () => {
+  it('shows planned dates and a dash', async () => {
     renderPage([
       project(),
       project({
         id: 2,
-        name: 'Без сводного',
-        summary_start_date: null,
-        summary_end_date: null,
+        name: 'Другой период',
+        start_date: '2026-06-01T09:00:00Z',
+        end_date: '2026-06-05T12:00:00Z',
       }),
       project({
         id: 3,
         name: 'Без дат',
         start_date: null,
         end_date: null,
-        summary_start_date: null,
-        summary_end_date: null,
       }),
     ]);
     await screen.findByText('Клиент');
 
-    expect(await screen.findByText('12.05.2026 - 15.05.2026')).toBeInTheDocument();
-    expect(screen.getByText('10.05.2026 - 17.05.2026')).toBeInTheDocument();
+    expect(await screen.findByText('10.05.2026 - 17.05.2026')).toBeInTheDocument();
+    expect(screen.getByText('01.06.2026 - 05.06.2026')).toBeInTheDocument();
     expect(screen.getByText('—')).toBeInTheDocument();
   });
 

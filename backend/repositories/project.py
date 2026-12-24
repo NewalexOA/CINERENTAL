@@ -20,52 +20,9 @@ from backend.models import (
     ProjectPaymentStatus,
     ProjectStatus,
     Shipment,
-    ShipmentStatus,
 )
 from backend.repositories.base import BaseRepository
 from backend.repositories.locking import lock_project_row
-
-SUMMARY_SHIPMENT_STATUSES = (
-    ShipmentStatus.DRAFT,
-    ShipmentStatus.ACTIVE,
-    ShipmentStatus.COMPLETED,
-)
-
-
-def _project_summary_start_subquery() -> Any:
-    """Correlated MIN(booking.start_date) for a project's summary period."""
-    return (
-        select(func.min(Booking.start_date))
-        .select_from(Booking)
-        .join(Shipment, Booking.shipment_id == Shipment.id)
-        .where(
-            Shipment.project_id == Project.id,
-            Project.deleted_at.is_(None),
-            Shipment.deleted_at.is_(None),
-            Shipment.status.in_(SUMMARY_SHIPMENT_STATUSES),
-            Booking.removed_from_shipment_at.is_(None),
-        )
-        .correlate(Project)
-        .scalar_subquery()
-    )
-
-
-def _project_summary_end_subquery() -> Any:
-    """Correlated MAX(booking.end_date) for a project's summary period."""
-    return (
-        select(func.max(Booking.end_date))
-        .select_from(Booking)
-        .join(Shipment, Booking.shipment_id == Shipment.id)
-        .where(
-            Shipment.project_id == Project.id,
-            Project.deleted_at.is_(None),
-            Shipment.deleted_at.is_(None),
-            Shipment.status.in_(SUMMARY_SHIPMENT_STATUSES),
-            Booking.removed_from_shipment_at.is_(None),
-        )
-        .correlate(Project)
-        .scalar_subquery()
-    )
 
 
 def _project_matches_client(client_id: int) -> Any:
@@ -258,11 +215,9 @@ class ProjectRepository(BaseRepository[Project]):
             query_obj = query_obj.where(search_filter)
             count_query = count_query.where(search_filter)
 
-        # Add client relationship and computed summary period for response
+        # Add client name for response
         query_obj = query_obj.join(Client).add_columns(
             Client.name.label('client_name'),
-            _project_summary_start_subquery().label('summary_start_date'),
-            _project_summary_end_subquery().label('summary_end_date'),
         )
 
         # Apply pagination
@@ -279,8 +234,6 @@ class ProjectRepository(BaseRepository[Project]):
         for record in records:
             project = record[0]
             project.client_name = record[1]
-            project.summary_start_date = record[2]
-            project.summary_end_date = record[3]
             projects.append(project)
 
         total = cast(int, count_result.scalar())
@@ -341,8 +294,6 @@ class ProjectRepository(BaseRepository[Project]):
             select(
                 Project,
                 Client.name.label('client_name'),
-                _project_summary_start_subquery().label('summary_start_date'),
-                _project_summary_end_subquery().label('summary_end_date'),
             )
             .join(Client)
             .options(joinedload(Project.client))
@@ -376,34 +327,6 @@ class ProjectRepository(BaseRepository[Project]):
         query_obj = query_obj.order_by(Project.created_at.desc())
 
         return query_obj
-
-    async def get_summary_period(
-        self, project_id: int
-    ) -> Tuple[Optional[datetime], Optional[datetime]]:
-        """Return the computed summary booking period of a project.
-
-        MIN(booking.start_date)/MAX(booking.end_date) across DRAFT, ACTIVE and
-        COMPLETED shipments with non-removed positions. Booking status,
-        booking soft-deletion and project status are intentionally not
-        filtered (AD-5, AD-14). Returns ``(None, None)`` when no positions are
-        counted.
-        """
-        query = (
-            select(func.min(Booking.start_date), func.max(Booking.end_date))
-            .select_from(Booking)
-            .join(Shipment, Booking.shipment_id == Shipment.id)
-            .join(Project, Shipment.project_id == Project.id)
-            .where(
-                Project.id == project_id,
-                Project.deleted_at.is_(None),
-                Shipment.deleted_at.is_(None),
-                Shipment.status.in_(SUMMARY_SHIPMENT_STATUSES),
-                Booking.removed_from_shipment_at.is_(None),
-            )
-        )
-        result = await self.session.execute(query)
-        row = result.one()
-        return row[0], row[1]
 
     async def delete(self, project_id: Union[int, UUID], commit: bool = False) -> bool:
         """Soft delete a live project using the server clock.
