@@ -32,7 +32,7 @@ async def create_shipment(
     client: Client,
     *,
     number: int = 2,
-    status: ShipmentStatus = ShipmentStatus.DRAFT,
+    status: ShipmentStatus = ShipmentStatus.BOOKED,
     contact_client_id: int | None = None,
     deleted: bool = False,
 ) -> Shipment:
@@ -321,7 +321,7 @@ async def test_new_booking_copies_shipment_contact(
         test_project,
         test_client,
         number=2,
-        status=ShipmentStatus.DRAFT,
+        status=ShipmentStatus.BOOKED,
         contact_client_id=other.id,
     )
     start = _future(0)
@@ -410,7 +410,7 @@ async def test_accepted_position_allows_same_dates_and_rejects_changes(
         test_project,
         test_client,
         number=2,
-        status=ShipmentStatus.DRAFT,
+        status=ShipmentStatus.BOOKED,
     )
     returned_at = _future(1)
     booking = await create_booking(
@@ -517,7 +517,7 @@ async def test_status_and_payment_changes_on_writable_shipment(
         test_project,
         test_client,
         number=2,
-        status=ShipmentStatus.DRAFT,
+        status=ShipmentStatus.BOOKED,
     )
     booking = await create_booking(
         db_session,
@@ -558,7 +558,7 @@ async def test_removed_and_soft_deleted_positions_are_rejected(
         test_project,
         test_client,
         number=2,
-        status=ShipmentStatus.DRAFT,
+        status=ShipmentStatus.BOOKED,
     )
     removed = await create_booking(
         db_session,
@@ -628,7 +628,7 @@ async def test_batch_savepoint_keeps_successful_positions(
         test_project,
         test_client,
         number=2,
-        status=ShipmentStatus.DRAFT,
+        status=ShipmentStatus.BOOKED,
     )
     shipment_id = shipment.id
     original_create = BookingService.create_booking

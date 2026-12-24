@@ -72,7 +72,11 @@ class BookingService:
     @staticmethod
     def ensure_shipment_writable(shipment: Shipment) -> None:
         """Reject position writes for COMPLETED/CANCELLED shipments (AD-15)."""
-        if shipment.status not in (ShipmentStatus.DRAFT, ShipmentStatus.ACTIVE):
+        if shipment.status not in (
+            ShipmentStatus.BOOKED,
+            ShipmentStatus.ACTIVE,
+            ShipmentStatus.OVERDUE,
+        ):
             raise ValidationError(
                 ProjectErrorMessages.SHIPMENT_STATUS_FORBIDDEN.format(
                     shipment.id, shipment.status.value

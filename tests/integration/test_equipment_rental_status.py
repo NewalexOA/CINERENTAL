@@ -57,7 +57,7 @@ class TestEquipmentRentalStatus:
             contact_client_id=client.id,
             start_date=project.start_date,
             end_date=project.end_date,
-            status=ShipmentStatus.DRAFT,
+            status=ShipmentStatus.BOOKED,
         )
         db_session.add(shipment)
         await db_session.commit()
@@ -133,7 +133,7 @@ class TestEquipmentRentalStatus:
             contact_client_id=client.id,
             start_date=project.start_date,
             end_date=project.end_date,
-            status=ShipmentStatus.DRAFT,
+            status=ShipmentStatus.BOOKED,
         )
         db_session.add(shipment)
         await db_session.commit()
@@ -201,7 +201,7 @@ class TestEquipmentRentalStatus:
             contact_client_id=client.id,
             start_date=project.start_date,
             end_date=project.end_date,
-            status=ShipmentStatus.DRAFT,
+            status=ShipmentStatus.BOOKED,
         )
         db_session.add(shipment)
         await db_session.commit()
@@ -354,7 +354,7 @@ class TestEquipmentRentalStatus:
             contact_client_id=client.id,
             start_date=project.start_date,
             end_date=project.end_date,
-            status=ShipmentStatus.DRAFT,
+            status=ShipmentStatus.BOOKED,
         )
         db_session.add(shipment)
         await db_session.commit()

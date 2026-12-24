@@ -1464,7 +1464,9 @@ export function EquipmentAcceptancePanel({
   const defaultDate = useMemo(() => moscowToday(), []);
   const shipmentStatus = shipment.status;
   const canApplyAcceptance =
+    shipmentStatus === ShipmentStatus.BOOKED ||
     shipmentStatus === ShipmentStatus.ACTIVE ||
+    shipmentStatus === ShipmentStatus.OVERDUE ||
     shipmentStatus === ShipmentStatus.COMPLETED;
   const isRevertSession = shipmentStatus === ShipmentStatus.COMPLETED;
 

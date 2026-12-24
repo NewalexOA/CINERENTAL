@@ -26,8 +26,9 @@ from backend.repositories.base import BaseRepository
 from backend.repositories.locking import lock_project_row
 
 SUMMARY_SHIPMENT_STATUSES = (
-    ShipmentStatus.DRAFT,
+    ShipmentStatus.BOOKED,
     ShipmentStatus.ACTIVE,
+    ShipmentStatus.OVERDUE,
     ShipmentStatus.COMPLETED,
 )
 
@@ -382,8 +383,8 @@ class ProjectRepository(BaseRepository[Project]):
     ) -> Tuple[Optional[datetime], Optional[datetime]]:
         """Return the computed summary booking period of a project.
 
-        MIN(booking.start_date)/MAX(booking.end_date) across DRAFT, ACTIVE and
-        COMPLETED shipments with non-removed positions. Booking status,
+        MIN(booking.start_date)/MAX(booking.end_date) across BOOKED, ACTIVE,
+        OVERDUE and COMPLETED shipments with non-removed positions. Booking status,
         booking soft-deletion and project status are intentionally not
         filtered (AD-5, AD-14). Returns ``(None, None)`` when no positions are
         counted.

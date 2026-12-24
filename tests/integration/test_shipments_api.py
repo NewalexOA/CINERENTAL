@@ -1684,7 +1684,7 @@ async def test_next_shipment_number_includes_deleted(
         contact_client_id=test_client.id,
         start_date=_future(24),
         end_date=_future(48),
-        status=ShipmentStatus.DRAFT,
+        status=ShipmentStatus.BOOKED,
         deleted_at=datetime.now(timezone.utc),
     )
     db_session.add(deleted)

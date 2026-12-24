@@ -24,8 +24,9 @@ if TYPE_CHECKING:
 class ShipmentStatus(str, enum.Enum):
     """Shipment status enumeration."""
 
-    DRAFT = 'DRAFT'
+    BOOKED = 'BOOKED'
     ACTIVE = 'ACTIVE'
+    OVERDUE = 'OVERDUE'
     COMPLETED = 'COMPLETED'
     CANCELLED = 'CANCELLED'
 
@@ -83,7 +84,7 @@ class Shipment(TimestampMixin, SoftDeleteMixin, Base):
     end_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     status: Mapped[ShipmentStatus] = mapped_column(
         shipment_status_enum,
-        default=ShipmentStatus.DRAFT,
+        default=ShipmentStatus.BOOKED,
         nullable=False,
     )
     description: Mapped[Optional[str]] = mapped_column(String(1000))

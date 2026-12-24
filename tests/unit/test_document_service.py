@@ -112,7 +112,7 @@ class TestDocumentService:
             contact_client_id=client.id,
             start_date=start_date,
             end_date=end_date,
-            status=ShipmentStatus.DRAFT,
+            status=ShipmentStatus.BOOKED,
         )
         db_session.add(shipment)
         await db_session.commit()

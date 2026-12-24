@@ -86,7 +86,7 @@ async def _make_shipment(
     *,
     number: int = 1,
     name: str | None = None,
-    status: ShipmentStatus = ShipmentStatus.DRAFT,
+    status: ShipmentStatus = ShipmentStatus.BOOKED,
     contact_client_id: int | None = None,
     deleted_at: datetime | None = None,
 ) -> Shipment:
