@@ -5,7 +5,6 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { toast } from 'sonner';
 import NewShipmentPage from '../NewShipmentPage';
 import { clientsService } from '../../../../services/clients';
-import { equipmentService } from '../../../../services/equipment';
 import { projectsService } from '../../../../services/projects';
 import { shipmentsService } from '../../../../services/shipments';
 import { ProjectStatus } from '../../../../types/project';
@@ -90,6 +89,26 @@ const projectFixture = {
   next_shipment_number: 2,
 };
 
+const createdShipment = {
+  id: 55,
+  project_id: 10,
+  number: 2,
+  name: 'Отгрузка №2',
+  contact_client_id: 1,
+  start_date: projectFixture.start_date,
+  end_date: projectFixture.end_date,
+  status: 'DRAFT',
+  bookings: [
+    {
+      id: 1,
+      equipment_id: 5,
+      start_date: projectFixture.start_date,
+      end_date: projectFixture.end_date,
+      quantity: 1,
+    },
+  ],
+};
+
 beforeAll(() => {
   globalThis.ResizeObserver = ResizeObserverStub as unknown as typeof ResizeObserver;
   Element.prototype.scrollIntoView = () => {};
@@ -102,12 +121,7 @@ beforeEach(() => {
     { id: 1, name: 'Иван', status: 'ACTIVE' },
     { id: 2, name: 'Анна', status: 'ACTIVE' },
   ] as never);
-  vi.spyOn(shipmentsService, 'create').mockResolvedValue({
-    id: 55,
-    project_id: 10,
-    number: 2,
-    name: 'Отгрузка №2',
-  } as never);
+  vi.spyOn(shipmentsService, 'create').mockResolvedValue(createdShipment as never);
 });
 
 afterEach(() => {
@@ -118,7 +132,7 @@ function renderPage() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  return render(
+  const utils = render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={['/projects/10/shipments/new']}>
         <Routes>
@@ -127,6 +141,11 @@ function renderPage() {
       </MemoryRouter>
     </QueryClientProvider>,
   );
+  return { ...utils, queryClient };
+}
+
+async function waitForPrefilledContact() {
+  await waitFor(() => expect(screen.getByRole('combobox')).toHaveTextContent('Иван'));
 }
 
 async function addEquipment() {
@@ -139,17 +158,52 @@ async function addSecondEquipment() {
   expect(await screen.findByText('Штатив')).toBeInTheDocument();
 }
 
-describe('NewShipmentPage', () => {
-  it('prefills name, contact and project period and omits untouched overrides', async () => {
-    renderPage();
-    const nameInput = await screen.findByLabelText('Название отгрузки');
-    expect(nameInput).toHaveValue('Отгрузка №2');
-    expect(screen.getByRole('combobox')).toHaveTextContent('Иван');
-    const periodInput = screen.getByPlaceholderText('Выберите период') as HTMLInputElement;
-    await waitFor(() => expect(periodInput.value).toContain('10.05.2026'));
+function createButton() {
+  return screen.getByRole('button', { name: 'Создать отгрузку' });
+}
 
+describe('NewShipmentPage — unified create editor', () => {
+  it('renders the project header, editable shipment fields and reference metadata', async () => {
+    renderPage();
+    expect(await screen.findByLabelText('Название отгрузки')).toBeInTheDocument();
+    expect(screen.getByTestId('shipment-header-project')).toHaveTextContent('Проект: Проект RENTAL');
+    expect(screen.getByTestId('shipment-status')).toHaveTextContent('DRAFT');
+    expect(screen.getByTestId('shipment-positions-count')).toHaveTextContent('0');
+    expect(screen.getByLabelText('Название отгрузки')).toBeInTheDocument();
+    expect(screen.getByLabelText('Клиент')).toBeInTheDocument();
+    expect(screen.getByLabelText('Даты отгрузки')).toBeInTheDocument();
+    expect(screen.getByLabelText('Заметки')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Описание')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Применить даты ко всем/ })).not.toBeInTheDocument();
+  });
+
+  it('prefills the next shipment number from project.next_shipment_number, active primary client and plan period', async () => {
+    vi.spyOn(projectsService, 'getById').mockResolvedValue({
+      ...projectFixture,
+      next_shipment_number: 7,
+      shipments: [{ id: 99, number: 99, name: 'Отгрузка №99', status: 'DRAFT' }],
+    } as never);
+    renderPage();
+
+    const nameInput = await screen.findByLabelText('Название отгрузки');
+    expect(nameInput).toHaveValue('Отгрузка №7');
+    await waitForPrefilledContact();
+    const periodInput = screen.getByLabelText('Даты отгрузки') as HTMLInputElement;
+    await waitFor(() => expect(periodInput.value).toContain('10.05.2026'));
+    expect(periodInput.value).toContain('12.05.2026');
+    expect(screen.getByLabelText('Заметки')).toHaveValue('');
+  });
+
+  it('creates the shipment atomically with bookings, notes and without description or untouched overrides', async () => {
+    const { queryClient } = renderPage();
+    await screen.findByLabelText('Название отгрузки');
+    await waitForPrefilledContact();
     await addEquipment();
-    fireEvent.click(screen.getByRole('button', { name: /Создать отгрузку/ }));
+    expect(screen.getByTestId('shipment-positions-count')).toHaveTextContent('1');
+    fireEvent.change(screen.getByLabelText('Заметки'), { target: { value: 'Забрать утром' } });
+
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    fireEvent.click(createButton());
 
     await waitFor(() => expect(shipmentsService.create).toHaveBeenCalledTimes(1));
     const [projectId, payload] = vi.mocked(shipmentsService.create).mock
@@ -157,6 +211,8 @@ describe('NewShipmentPage', () => {
     expect(projectId).toBe(10);
     expect(payload).not.toHaveProperty('name');
     expect(payload).not.toHaveProperty('contact_client_id');
+    expect(payload).not.toHaveProperty('description');
+    expect(payload.notes).toBe('Забрать утром');
     expect(payload.start_date).toBe(projectFixture.start_date);
     expect(payload.end_date).toBe(projectFixture.end_date);
     expect(payload.bookings).toEqual([
@@ -167,21 +223,33 @@ describe('NewShipmentPage', () => {
         quantity: 1,
       },
     ]);
+
     await waitFor(() =>
       expect(routerMock.navigate).toHaveBeenCalledWith('/projects/10/shipments/55'),
     );
+    const invalidatedKeys = invalidateSpy.mock.calls.map(([arg]) =>
+      JSON.stringify((arg as { queryKey: unknown }).queryKey),
+    );
+    expect(invalidatedKeys).toContain(JSON.stringify(['shipments', 'detail', 10, 55]));
+    expect(invalidatedKeys).toContain(JSON.stringify(['shipments', 'bookings', 10, 55]));
+    expect(invalidatedKeys).toContain(JSON.stringify(['shipments', 'list', 10]));
+    expect(invalidatedKeys).toContain(JSON.stringify(['projects', 'detail', 10]));
+    expect(invalidatedKeys).toContain(JSON.stringify(['projects']));
+    expect(invalidatedKeys).toContain(JSON.stringify(['bookings']));
+    expect(invalidatedKeys).toContain(JSON.stringify(['equipment', 5, 'history']));
+    expect(invalidatedKeys).toContain(JSON.stringify(['equipment', 5]));
   });
 
-  it('sends explicit name and contact when the manager changes them', async () => {
+  it('sends explicit name and contact only after the manager changes them', async () => {
     renderPage();
     const nameInput = await screen.findByLabelText('Название отгрузки');
     fireEvent.change(nameInput, { target: { value: 'Камера 1' } });
 
-    await waitFor(() => expect(clientsService.getAll).toHaveBeenCalled());
+    await waitForPrefilledContact();
     fireEvent.click(screen.getByRole('combobox'));
     fireEvent.click(await screen.findByText('Анна'));
     await addEquipment();
-    fireEvent.click(screen.getByRole('button', { name: /Создать отгрузку/ }));
+    fireEvent.click(createButton());
 
     await waitFor(() => expect(shipmentsService.create).toHaveBeenCalledTimes(1));
     const [, payload] = vi.mocked(shipmentsService.create).mock
@@ -190,133 +258,120 @@ describe('NewShipmentPage', () => {
     expect(payload.contact_client_id).toBe(2);
   });
 
-  it('rejects saving without positions', async () => {
+  it('disables creation while the cart is empty or required fields are invalid', async () => {
     renderPage();
-    await screen.findByLabelText('Название отгрузки');
-    fireEvent.click(screen.getByRole('button', { name: /Создать отгрузку/ }));
-    expect(shipmentsService.create).not.toHaveBeenCalled();
-    expect(routerMock.navigate).not.toHaveBeenCalled();
-  });
+    const nameInput = await screen.findByLabelText('Название отгрузки');
+    await waitForPrefilledContact();
 
-  it('updates default position dates when the shipment period changes', async () => {
-    renderPage();
-    await screen.findByLabelText('Название отгрузки');
+    expect(createButton()).toBeDisabled();
+
     await addEquipment();
-    const periodInputs = screen.getAllByPlaceholderText('Выберите период');
-    fireEvent.change(periodInputs[0], {
-      target: { value: '03.06.2026 10:00 - 04.06.2026 12:00' },
-    });
-    fireEvent.blur(periodInputs[0]);
-    fireEvent.click(screen.getByRole('button', { name: /Создать отгрузку/ }));
+    expect(createButton()).toBeEnabled();
 
-    await waitFor(() => expect(shipmentsService.create).toHaveBeenCalledTimes(1));
-    const [, payload] = vi.mocked(shipmentsService.create).mock
-      .calls[0] as unknown as [number, Record<string, unknown>];
-    const expectedStart = new Date(2026, 5, 3, 10, 0).toISOString();
-    const expectedEnd = new Date(2026, 5, 4, 12, 0).toISOString();
-    expect(payload.start_date).toBe(expectedStart);
-    expect(payload.end_date).toBe(expectedEnd);
-    expect(payload.bookings).toEqual([
-      {
-        equipment_id: 5,
-        start_date: expectedStart,
-        end_date: expectedEnd,
-        quantity: 1,
-      },
-    ]);
-  });
+    fireEvent.change(nameInput, { target: { value: '   ' } });
+    expect(createButton()).toBeDisabled();
+    fireEvent.change(nameInput, { target: { value: 'Отгрузка №2' } });
+    expect(createButton()).toBeEnabled();
 
-  it('stays in the form when the server rejects creation', async () => {
-    vi.spyOn(shipmentsService, 'create').mockRejectedValue(new Error('Нет оборудования'));
-    renderPage();
-    await screen.findByLabelText('Название отгрузки');
-    await addEquipment();
-    fireEvent.click(screen.getByRole('button', { name: /Создать отгрузку/ }));
-    await waitFor(() => expect(shipmentsService.create).toHaveBeenCalledTimes(1));
-    expect(routerMock.navigate).not.toHaveBeenCalled();
-    expect(await screen.findByLabelText('Название отгрузки')).toBeInTheDocument();
-  });
-
-  it('omits untouched name and contact when other fields are edited', async () => {
-    renderPage();
-    await screen.findByLabelText('Название отгрузки');
-    fireEvent.change(screen.getByLabelText('Описание'), {
-      target: { value: 'Описание без правки имени' },
-    });
-    fireEvent.change(screen.getByLabelText('Заметки'), {
-      target: { value: 'Заметки' },
-    });
-    await addEquipment();
-    fireEvent.click(screen.getByRole('button', { name: /Создать отгрузку/ }));
-
-    await waitFor(() => expect(shipmentsService.create).toHaveBeenCalledTimes(1));
-    const [, payload] = vi.mocked(shipmentsService.create).mock
-      .calls[0] as unknown as [number, Record<string, unknown>];
-    expect(payload).not.toHaveProperty('name');
-    expect(payload).not.toHaveProperty('contact_client_id');
-    expect(payload.description).toBe('Описание без правки имени');
-    expect(payload.notes).toBe('Заметки');
-  });
-
-  it('counts conflicts and rejected availability checks in applyPeriodToAll', async () => {
-    const check = vi
-      .spyOn(equipmentService, 'checkAvailability')
-      .mockResolvedValueOnce({ is_available: false, conflicts: [] } as never)
-      .mockRejectedValueOnce(new Error('network'));
-    renderPage();
-    await screen.findByLabelText('Название отгрузки');
-    await addEquipment();
-    await addSecondEquipment();
-    fireEvent.click(screen.getByRole('button', { name: /Применить даты ко всем/ }));
-
-    await waitFor(() => expect(check).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(toast.warning).toHaveBeenCalled());
-    expect(toast.success).not.toHaveBeenCalled();
-    const message = vi.mocked(toast.warning).mock.calls[0][0] as string;
-    expect(message).toContain('недоступно позиций: 1');
-    expect(message).toContain('ошибок проверки: 1');
-  });
-
-  it('rejects a period whose end is not after start', async () => {
-    renderPage();
-    await screen.findByLabelText('Название отгрузки');
-    await addEquipment();
-    const periodInput = screen.getAllByPlaceholderText('Выберите период')[0];
+    const periodInput = screen.getByLabelText('Даты отгрузки');
+    fireEvent.change(periodInput, { target: { value: '' } });
+    fireEvent.blur(periodInput);
+    expect(createButton()).toBeDisabled();
     fireEvent.change(periodInput, {
       target: { value: '10.05.2026 12:00 - 10.05.2026 12:00' },
     });
     fireEvent.blur(periodInput);
-    fireEvent.click(screen.getByRole('button', { name: /Создать отгрузку/ }));
-
-    await waitFor(() =>
-      expect(toast.error).toHaveBeenCalledWith('Дата окончания должна быть позже даты начала'),
-    );
-    expect(shipmentsService.create).not.toHaveBeenCalled();
+    expect(createButton()).toBeDisabled();
+    fireEvent.change(periodInput, {
+      target: { value: '10.05.2026 12:00 - 10.05.2026 14:00' },
+    });
+    fireEvent.blur(periodInput);
+    expect(createButton()).toBeEnabled();
   });
 
-  it('does not keep a one-sided range on default-period items', async () => {
+  it('leaves the contact empty when the project primary client is inactive and requires an active choice', async () => {
+    vi.spyOn(clientsService, 'getAll').mockResolvedValue([
+      { id: 1, name: 'Иван', status: 'ARCHIVED' },
+      { id: 2, name: 'Анна', status: 'ACTIVE' },
+    ] as never);
     renderPage();
     await screen.findByLabelText('Название отгрузки');
+    await waitFor(() => expect(clientsService.getAll).toHaveBeenCalled());
     await addEquipment();
-    const periodInput = screen.getAllByPlaceholderText('Выберите период')[0];
-    // One-sided input is not a complete period: the previous full period stays.
-    fireEvent.change(periodInput, { target: { value: '03.06.2026 10:00' } });
-    fireEvent.blur(periodInput);
-    fireEvent.click(screen.getByRole('button', { name: /Создать отгрузку/ }));
 
+    await waitFor(() =>
+      expect(screen.getByRole('combobox')).toHaveTextContent('Поиск клиента...'),
+    );
+    expect(createButton()).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('combobox'));
+    await waitFor(() =>
+      expect(screen.queryByText('Иван')).not.toBeInTheDocument(),
+    );
+    fireEvent.click(await screen.findByText('Анна'));
+    expect(createButton()).toBeEnabled();
+
+    fireEvent.click(createButton());
     await waitFor(() => expect(shipmentsService.create).toHaveBeenCalledTimes(1));
     const [, payload] = vi.mocked(shipmentsService.create).mock
       .calls[0] as unknown as [number, Record<string, unknown>];
-    expect(payload.start_date).toBe(projectFixture.start_date);
-    expect(payload.end_date).toBe(projectFixture.end_date);
-    expect(payload.bookings).toEqual([
-      {
-        equipment_id: 5,
-        start_date: projectFixture.start_date,
-        end_date: projectFixture.end_date,
-        quantity: 1,
-      },
-    ]);
+    expect(payload.contact_client_id).toBe(2);
+  });
+
+  it('keeps fields and cart intact and shows the error when creation fails', async () => {
+    vi.spyOn(shipmentsService, 'create').mockRejectedValue(new Error('Нет оборудования'));
+    renderPage();
+    const nameInput = await screen.findByLabelText('Название отгрузки');
+    await waitForPrefilledContact();
+    fireEvent.change(nameInput, { target: { value: 'Камера 1' } });
+    fireEvent.change(screen.getByLabelText('Заметки'), { target: { value: 'Важно' } });
+    await addEquipment();
+
+    fireEvent.click(createButton());
+    await waitFor(() => expect(shipmentsService.create).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Нет оборудования'));
+    expect(routerMock.navigate).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Название отгрузки')).toHaveValue('Камера 1');
+    expect(screen.getByLabelText('Заметки')).toHaveValue('Важно');
+    expect(screen.getByText('Камера Sony')).toBeInTheDocument();
+    expect(screen.getByTestId('shipment-positions-count')).toHaveTextContent('1');
+  });
+
+  it('updates default position dates with the shipment period while preserving custom dates', async () => {
+    renderPage();
+    await screen.findByLabelText('Название отгрузки');
+    await waitForPrefilledContact();
+    await addEquipment();
+    await addSecondEquipment();
+
+    fireEvent.click(screen.getByLabelText('Даты отгрузки для Камера Sony'));
+    const periodInputs = screen.getAllByPlaceholderText('Выберите период');
+    const cartPeriodInput = periodInputs[periodInputs.length - 1];
+    fireEvent.change(cartPeriodInput, {
+      target: { value: '01.06.2026 10:00 - 02.06.2026 12:00' },
+    });
+    fireEvent.blur(cartPeriodInput);
+
+    const headerPeriodInput = screen.getByLabelText('Даты отгрузки');
+    fireEvent.change(headerPeriodInput, {
+      target: { value: '03.06.2026 10:00 - 04.06.2026 12:00' },
+    });
+    fireEvent.blur(headerPeriodInput);
+
+    fireEvent.click(createButton());
+    await waitFor(() => expect(shipmentsService.create).toHaveBeenCalledTimes(1));
+    const [, payload] = vi.mocked(shipmentsService.create).mock
+      .calls[0] as unknown as [number, { bookings: Array<Record<string, unknown>> }];
+    const custom = payload.bookings.find((booking) => booking.equipment_id === 5);
+    const defaultDates = payload.bookings.find((booking) => booking.equipment_id === 6);
+    expect(custom).toMatchObject({
+      start_date: new Date(2026, 5, 1, 10, 0).toISOString(),
+      end_date: new Date(2026, 5, 2, 12, 0).toISOString(),
+    });
+    expect(defaultDates).toMatchObject({
+      start_date: new Date(2026, 5, 3, 10, 0).toISOString(),
+      end_date: new Date(2026, 5, 4, 12, 0).toISOString(),
+    });
   });
 
   it('guards against double submit while creation is pending', async () => {
@@ -329,19 +384,16 @@ describe('NewShipmentPage', () => {
     );
     renderPage();
     await screen.findByLabelText('Название отгрузки');
+    await waitForPrefilledContact();
     await addEquipment();
-    const submit = screen.getByRole('button', { name: /Создать отгрузку/ });
-    const form = document.getElementById('new-shipment-form') as HTMLFormElement;
-    expect(submit).toHaveAttribute('type', 'submit');
-    expect(submit).toHaveAttribute('form', 'new-shipment-form');
 
+    const submit = createButton();
     fireEvent.click(submit);
-    fireEvent.submit(form);
     fireEvent.click(submit);
     await waitFor(() => expect(shipmentsService.create).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(submit).toBeDisabled());
 
-    resolveCreate?.({ id: 55, project_id: 10, number: 2, name: 'Отгрузка №2' });
+    resolveCreate?.(createdShipment);
     await waitFor(() =>
       expect(routerMock.navigate).toHaveBeenCalledWith('/projects/10/shipments/55'),
     );
