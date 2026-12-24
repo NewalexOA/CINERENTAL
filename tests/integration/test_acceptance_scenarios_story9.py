@@ -327,7 +327,9 @@ async def test_main_acceptance_scenario_two_shipments_dobor_acceptance_contact(
     cam1_detail = await _shipment_detail(async_client, project_id, cam1['id'])
     assert all(item['contact_client_id'] == ivan.id for item in cam1_detail['bookings'])
 
-    # 8. Activate Cam3, accept the tripod, change contact to Elena and add lens.
+    # 8. Activate Cam3, accept the camera while the tripod is still open,
+    # change contact to Elena and add lens. The lens stays open, so the final
+    # acceptance of the camera and tripod does not auto-complete the shipment.
     activate_cam3 = await async_client.patch(
         f"/api/v1/projects/{project_id}/shipments/{cam3['id']}",
         json={'status': 'ACTIVE'},
@@ -343,15 +345,16 @@ async def test_main_acceptance_scenario_two_shipments_dobor_acceptance_contact(
         for item in cam3_detail['bookings']
         if item['equipment_id'] == tripod3.id
     )
-    accept_tripod = await async_client.post(
+    accept_camera = await async_client.post(
         f"/api/v1/projects/{project_id}/shipments/{cam3['id']}/acceptance",
         json={
             'acceptance_date': _dt(5).isoformat(),
-            'accepted_booking_ids': [camera3_booking_id, tripod3_booking_id],
+            'accepted_booking_ids': [camera3_booking_id],
             'reverted_booking_ids': [],
         },
     )
-    assert accept_tripod.status_code == 200, accept_tripod.text
+    assert accept_camera.status_code == 200, accept_camera.text
+    assert accept_camera.json()['status'] == 'ACTIVE'
 
     elena_change = await async_client.patch(
         f"/api/v1/projects/{project_id}/shipments/{cam3['id']}",
@@ -376,7 +379,19 @@ async def test_main_acceptance_scenario_two_shipments_dobor_acceptance_contact(
     assert add_lens3.status_code == 201, add_lens3.text
     assert add_lens3.json()['contact_client_id'] == elena.id
 
+    accept_tripod = await async_client.post(
+        f"/api/v1/projects/{project_id}/shipments/{cam3['id']}/acceptance",
+        json={
+            'acceptance_date': _dt(5).isoformat(),
+            'accepted_booking_ids': [camera3_booking_id, tripod3_booking_id],
+            'reverted_booking_ids': [],
+        },
+    )
+    assert accept_tripod.status_code == 200, accept_tripod.text
+    assert accept_tripod.json()['status'] == 'ACTIVE'
+
     cam3_final = await _shipment_detail(async_client, project_id, cam3['id'])
+    assert cam3_final['status'] == 'ACTIVE'
     assert {item['equipment_id'] for item in cam3_final['bookings']} == {
         camera3.id,
         tripod3.id,

@@ -25,9 +25,9 @@ from backend.models import (
     Shipment,
     ShipmentStatus,
 )
-from backend.repositories import EquipmentRepository
+from backend.repositories import BookingRepository, EquipmentRepository
 from backend.repositories.locking import (
-    lock_booking_rows,
+    lock_bookings_for_shipment,
     lock_equipment_rows,
     lock_project_row,
     lock_shipment_row,
@@ -44,6 +44,7 @@ class AcceptanceOperations:
             db_session: Database session
         """
         self.db_session = db_session
+        self.booking_repository = BookingRepository(db_session)
         self.equipment_repository = EquipmentRepository(db_session)
 
     async def apply_acceptance(
@@ -61,7 +62,14 @@ class AcceptanceOperations:
         set to ``acceptance_date`` and their equipment becomes ``AVAILABLE``.
         Reverted bookings become ``ACTIVE`` with ``actual_return_date``
         cleared, ``deleted_at`` reset and their equipment becomes ``RENTED``.
-        Bookings already in the target state are left untouched.
+        Bookings already in the target state are left untouched (no-op).
+
+        Every position of the shipment is locked after the shipment row. After
+        the whole delta is applied, an ``ACTIVE`` shipment is moved to
+        ``COMPLETED`` when a fresh read of all live positions shows at least
+        one returned position and every live position closed; the completion
+        cascade from AD-21 is applied in the same transaction. A request that
+        changed no position never triggers the transition.
 
         Args:
             project_id: Project ID
@@ -132,8 +140,14 @@ class AcceptanceOperations:
             requested_ids = list(
                 dict.fromkeys(accepted_booking_ids + reverted_booking_ids)
             )
-            bookings = await self._load_shipment_bookings(
-                project_id, shipment_id, requested_ids
+            # AD-7/AD-17: lock every position of the shipment (including
+            # deleted and removed rows) before resolving the request.
+            positions = await lock_bookings_for_shipment(self.db_session, shipment.id)
+            bookings = await self._resolve_requested_bookings(
+                project_id,
+                shipment_id,
+                requested_ids,
+                {booking.id: booking for booking in positions},
             )
 
             # Equipment locks are taken last, in ascending id order.
@@ -168,6 +182,7 @@ class AcceptanceOperations:
                         },
                     )
 
+            changed = False
             for booking_id in accepted_booking_ids:
                 booking = bookings[booking_id]
                 if booking.actual_return_date is not None:
@@ -181,6 +196,7 @@ class AcceptanceOperations:
                 await self._set_equipment_status(
                     booking.equipment_id, EquipmentStatus.AVAILABLE
                 )
+                changed = True
 
             await self.db_session.flush()
 
@@ -218,8 +234,14 @@ class AcceptanceOperations:
                     booking.equipment_id, EquipmentStatus.RENTED
                 )
                 await self.db_session.flush()
+                changed = True
 
             await self.db_session.flush()
+
+            # AD-17: one status recalculation after the whole delta, from a
+            # fresh read of all live positions; a no-op request skips it.
+            if changed and shipment.status == ShipmentStatus.ACTIVE:
+                await self._auto_complete_shipment(shipment)
 
             log.info(
                 'Shipment acceptance applied (project ID: {}, shipment ID: {})',
@@ -238,26 +260,92 @@ class AcceptanceOperations:
             log.error('Failed to apply shipment acceptance: {}', str(e))
             raise
 
-    async def _load_shipment_bookings(
-        self, project_id: int, shipment_id: int, booking_ids: List[int]
+    async def _auto_complete_shipment(self, shipment: Shipment) -> bool:
+        """Complete a locked ACTIVE shipment when all live positions close.
+
+        The decision uses a fresh query of all live positions of the shipment
+        (AD-17); the accepted/reverted request lists are not consulted. The
+        completion cascade is flush-only and applied at most once (AD-21).
+
+        Args:
+            shipment: Locked shipment whose delta was already applied
+
+        Returns:
+            True when the shipment was moved to COMPLETED
+        """
+        result = await self.db_session.execute(
+            select(Booking)
+            .where(
+                Booking.shipment_id == shipment.id,
+                Booking.removed_from_shipment_at.is_(None),
+            )
+            .order_by(Booking.id.asc())
+            .execution_options(populate_existing=True)
+        )
+        live_bookings = list(result.scalars().all())
+        if not live_bookings:
+            return False
+        if not any(booking.actual_return_date is not None for booking in live_bookings):
+            return False
+        all_closed = all(
+            booking.actual_return_date is not None
+            or booking.booking_status
+            in (BookingStatus.COMPLETED, BookingStatus.CANCELLED)
+            for booking in live_bookings
+        )
+        if not all_closed:
+            return False
+
+        shipment.status = ShipmentStatus.COMPLETED
+        await self.booking_repository.apply_completion_cascade(shipment.id)
+        await self.db_session.flush()
+        logger.info(
+            'Shipment auto-completed (project ID: {}, shipment ID: {})',
+            shipment.project_id,
+            shipment.id,
+        )
+        return True
+
+    async def _resolve_requested_bookings(
+        self,
+        project_id: int,
+        shipment_id: int,
+        booking_ids: List[int],
+        locked_positions: Dict[int, Booking],
     ) -> Dict[int, Booking]:
-        """Lock requested bookings and verify they belong to the shipment.
+        """Resolve requested IDs against locked positions of the shipment.
 
         Args:
             project_id: Project ID
             shipment_id: Shipment ID
-            booking_ids: Booking IDs to load
+            booking_ids: Requested booking IDs in request order
+            locked_positions: All positions of the shipment keyed by ID
 
         Returns:
-            Mapping of booking ID to booking instance
+            Mapping of requested booking ID to fresh booking instance
 
         Raises:
             ValidationError: If a booking is missing, belongs to another
                 project/shipment, or was explicitly removed from the shipment
         """
-        bookings = await lock_booking_rows(self.db_session, booking_ids)
+        missing_ids = [
+            booking_id
+            for booking_id in booking_ids
+            if booking_id not in locked_positions
+        ]
+        foreign_or_missing: Dict[int, Booking] = {}
+        if missing_ids:
+            result = await self.db_session.execute(
+                select(Booking).where(Booking.id.in_(missing_ids))
+            )
+            foreign_or_missing = {
+                booking.id: booking for booking in result.scalars().all()
+            }
+        bookings: Dict[int, Booking] = {}
         for booking_id in booking_ids:
-            booking = bookings.get(booking_id)
+            booking = locked_positions.get(booking_id) or foreign_or_missing.get(
+                booking_id
+            )
             if booking is None:
                 raise ValidationError(
                     ProjectErrorMessages.BOOKING_NOT_FOUND.format(booking_id),
@@ -287,6 +375,7 @@ class AcceptanceOperations:
                         'shipment_id': shipment_id,
                     },
                 )
+            bookings[booking_id] = booking
         return bookings
 
     async def _set_equipment_status(

@@ -721,10 +721,7 @@ class ShipmentService:
                         ShipmentStatus.COMPLETED,
                         ShipmentStatus.CANCELLED,
                     ):
-                        await self.booking_repository.complete_positions_for_shipment(
-                            shipment_id
-                        )
-                        await self.booking_repository.soft_delete_positions_for_shipment(  # noqa: E501
+                        await self.booking_repository.apply_completion_cascade(
                             shipment_id
                         )
 
