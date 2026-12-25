@@ -18,6 +18,8 @@ from backend.models import (
     PaymentStatus,
     Project,
     ProjectStatus,
+    Shipment,
+    ShipmentStatus,
 )
 from backend.repositories.booking import BookingRepository
 from backend.repositories.project import ProjectRepository
@@ -40,6 +42,29 @@ async def create_project(db_session: AsyncSession, client: Client) -> Project:
     return project
 
 
+async def create_shipment(
+    db_session: AsyncSession,
+    project: Project,
+    client: Client,
+    start_date: datetime | None = None,
+) -> Shipment:
+    """Create a shipment inside the project for booking-boundary tests."""
+    period_start = start_date or (datetime.now(timezone.utc) + timedelta(days=1))
+    shipment = Shipment(
+        project_id=project.id,
+        number=1,
+        name=f'Boundary shipment {uuid4().hex[:8]}',
+        contact_client_id=client.id,
+        start_date=period_start,
+        end_date=period_start + timedelta(days=3),
+        status=ShipmentStatus.ACTIVE,
+    )
+    db_session.add(shipment)
+    await db_session.commit()
+    await db_session.refresh(shipment)
+    return shipment
+
+
 async def create_booking(
     db_session: AsyncSession,
     client: Client,
@@ -47,9 +72,14 @@ async def create_booking(
 ) -> Booking:
     """Create a booking for transaction boundary tests."""
     start_date = datetime.now(timezone.utc) + timedelta(days=1)
+    project = await create_project(db_session, client)
+    shipment = await create_shipment(db_session, project, client, start_date)
     booking = Booking(
         client_id=client.id,
         equipment_id=equipment.id,
+        project_id=project.id,
+        shipment_id=shipment.id,
+        contact_client_id=client.id,
         start_date=start_date,
         end_date=start_date + timedelta(days=3),
         booking_status=BookingStatus.ACTIVE,
@@ -570,12 +600,20 @@ class TestBaseRepositoryUpdate:
         await db_session.rollback()
 
 
-def make_booking(client: Client, equipment: Equipment) -> Booking:
+def make_booking(
+    client: Client,
+    equipment: Equipment,
+    project: Project,
+    shipment: Shipment,
+) -> Booking:
     """Build an uncommitted booking for BaseRepository.create tests."""
     start_date = datetime.now(timezone.utc) + timedelta(days=1)
     return Booking(
         client_id=client.id,
         equipment_id=equipment.id,
+        project_id=project.id,
+        shipment_id=shipment.id,
+        contact_client_id=client.id,
         start_date=start_date,
         end_date=start_date + timedelta(days=3),
         booking_status=BookingStatus.PENDING,
@@ -583,6 +621,17 @@ def make_booking(client: Client, equipment: Equipment) -> Booking:
         total_amount=Decimal('0.00'),
         deposit_amount=Decimal('0.00'),
     )
+
+
+async def make_booking_ready(
+    db_session: AsyncSession,
+    client: Client,
+    equipment: Equipment,
+) -> Booking:
+    """Create a project and shipment, then build an uncommitted booking."""
+    project = await create_project(db_session, client)
+    shipment = await create_shipment(db_session, project, client)
+    return make_booking(client, equipment, project, shipment)
 
 
 class TestBaseRepositoryCreate:
@@ -596,7 +645,7 @@ class TestBaseRepositoryCreate:
         test_equipment: Equipment,
     ) -> None:
         """commit=False flushes/refreshes without commit; rollback cancels."""
-        booking = make_booking(test_client, test_equipment)
+        booking = await make_booking_ready(db_session, test_client, test_equipment)
         repository = BookingRepository(db_session)
         commit_spy = AsyncMock(wraps=db_session.commit)
         rollback_spy = AsyncMock(wraps=db_session.rollback)
@@ -635,7 +684,7 @@ class TestBaseRepositoryCreate:
         test_equipment: Equipment,
     ) -> None:
         """commit=False creation is persisted by an external commit."""
-        booking = make_booking(test_client, test_equipment)
+        booking = await make_booking_ready(db_session, test_client, test_equipment)
         repository = BookingRepository(db_session)
         commit_spy = AsyncMock(wraps=db_session.commit)
         rollback_spy = AsyncMock(wraps=db_session.rollback)
@@ -674,7 +723,7 @@ class TestBaseRepositoryCreate:
         test_equipment: Equipment,
     ) -> None:
         """commit=False propagates refresh errors without an internal rollback."""
-        booking = make_booking(test_client, test_equipment)
+        booking = await make_booking_ready(db_session, test_client, test_equipment)
         repository = BookingRepository(db_session)
         commit_spy = AsyncMock(wraps=db_session.commit)
         rollback_spy = AsyncMock(wraps=db_session.rollback)
@@ -700,7 +749,7 @@ class TestBaseRepositoryCreate:
         test_equipment: Equipment,
     ) -> None:
         """commit=False propagates flush errors without an internal rollback."""
-        booking = make_booking(test_client, test_equipment)
+        booking = await make_booking_ready(db_session, test_client, test_equipment)
         repository = BookingRepository(db_session)
         commit_spy = AsyncMock(wraps=db_session.commit)
         rollback_spy = AsyncMock(wraps=db_session.rollback)
@@ -727,7 +776,7 @@ class TestBaseRepositoryCreate:
         test_equipment: Equipment,
     ) -> None:
         """Default commit=True preserves the previous single commit behavior."""
-        booking = make_booking(test_client, test_equipment)
+        booking = await make_booking_ready(db_session, test_client, test_equipment)
         repository = BookingRepository(db_session)
         commit_spy = AsyncMock(wraps=db_session.commit)
         rollback_spy = AsyncMock(wraps=db_session.rollback)
@@ -756,7 +805,7 @@ class TestBaseRepositoryCreate:
         test_equipment: Equipment,
     ) -> None:
         """Default commit=True preserves the previous single rollback on error."""
-        booking = make_booking(test_client, test_equipment)
+        booking = await make_booking_ready(db_session, test_client, test_equipment)
         repository = BookingRepository(db_session)
         commit_spy = AsyncMock(wraps=db_session.commit)
         rollback_spy = AsyncMock(wraps=db_session.rollback)
@@ -787,7 +836,7 @@ class TestBaseRepositoryCreate:
         test_equipment: Equipment,
     ) -> None:
         """A failing default commit rolls back once and propagates."""
-        booking = make_booking(test_client, test_equipment)
+        booking = await make_booking_ready(db_session, test_client, test_equipment)
         client_id = test_client.id
         equipment_id = test_equipment.id
         repository = BookingRepository(db_session)
@@ -842,6 +891,8 @@ class TestBookingServiceCreateCommitForwarding:
             return cast(Booking, result)
 
         start_date = datetime.now(timezone.utc) + timedelta(days=1)
+        project = await create_project(db_session, test_client)
+        shipment = await create_shipment(db_session, project, test_client, start_date)
         with (
             patch.object(BookingRepository, 'create', recording_create),
             patch.object(db_session, 'commit', commit_spy),
@@ -850,6 +901,8 @@ class TestBookingServiceCreateCommitForwarding:
             created = await service.create_booking(
                 client_id=test_client.id,
                 equipment_id=test_equipment.id,
+                project_id=project.id,
+                shipment_id=shipment.id,
                 start_date=start_date,
                 end_date=start_date + timedelta(days=3),
                 total_amount=100.0,
@@ -888,6 +941,8 @@ class TestBookingServiceCreateCommitForwarding:
             return cast(Booking, result)
 
         start_date = datetime.now(timezone.utc) + timedelta(days=1)
+        project = await create_project(db_session, test_client)
+        shipment = await create_shipment(db_session, project, test_client, start_date)
         with (
             patch.object(BookingRepository, 'create', recording_create),
             patch.object(db_session, 'commit', commit_spy),
@@ -896,6 +951,8 @@ class TestBookingServiceCreateCommitForwarding:
             created = await service.create_booking(
                 client_id=test_client.id,
                 equipment_id=test_equipment.id,
+                project_id=project.id,
+                shipment_id=shipment.id,
                 start_date=start_date,
                 end_date=start_date + timedelta(days=3),
                 total_amount=100.0,

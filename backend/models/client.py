@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from backend.models.booking import Booking
     from backend.models.document import Document
     from backend.models.project import Project
+    from backend.models.shipment import Shipment
 
 
 class ClientStatus(str, enum.Enum):
@@ -70,6 +71,15 @@ class Client(TimestampMixin, SoftDeleteMixin, Base):
     notes: Mapped[Optional[str]] = mapped_column(String(1000))
 
     # Relationships
-    bookings: Mapped[List['Booking']] = relationship(back_populates='client')
+    bookings: Mapped[List['Booking']] = relationship(
+        back_populates='client', foreign_keys='Booking.client_id'
+    )
+    contact_bookings: Mapped[List['Booking']] = relationship(
+        back_populates='contact_client', foreign_keys='Booking.contact_client_id'
+    )
     documents: Mapped[List['Document']] = relationship(back_populates='client')
     projects: Mapped[List['Project']] = relationship(back_populates='client')
+    shipments: Mapped[List['Shipment']] = relationship(
+        back_populates='contact_client',
+        foreign_keys='Shipment.contact_client_id',
+    )

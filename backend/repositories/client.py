@@ -11,7 +11,14 @@ from sqlalchemy import and_, asc, desc, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import Select
 
-from backend.models import Booking, BookingStatus, Client, ClientStatus
+from backend.models import (
+    Booking,
+    BookingStatus,
+    Client,
+    ClientStatus,
+    Project,
+    Shipment,
+)
 from backend.repositories import BaseRepository
 
 
@@ -51,9 +58,19 @@ class ClientRepository(BaseRepository[Client]):
         Returns:
             SQLAlchemy select statement with bookings count
         """
-        # Select Client model and count bookings using a subquery
+        # Select Client model and count only visible bookings using a subquery:
+        # explicitly removed positions, soft-deleted bookings and bookings of
+        # deleted shipments/projects are excluded (AD-14).
         bookings_sub = (
             select(Booking.client_id, func.count(Booking.id).label('bookings_count'))
+            .join(Shipment, Booking.shipment_id == Shipment.id)
+            .join(Project, Booking.project_id == Project.id)
+            .where(
+                Booking.deleted_at.is_(None),
+                Booking.removed_from_shipment_at.is_(None),
+                Shipment.deleted_at.is_(None),
+                Project.deleted_at.is_(None),
+            )
             .group_by(Booking.client_id)
             .subquery()
         )

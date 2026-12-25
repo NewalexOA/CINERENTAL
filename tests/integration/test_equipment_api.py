@@ -8,7 +8,7 @@ from fastapi import status as http_status
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.models import Category, Client, Equipment
+from backend.models import Category, Client, Equipment, Project, Shipment
 from backend.models.equipment import EquipmentStatus
 from backend.services.booking import BookingService
 from tests.conftest import async_test
@@ -602,6 +602,8 @@ async def test_delete_equipment_with_bookings(
     async_client: AsyncClient,
     test_equipment: Equipment,
     test_client: Client,
+    test_project: Project,
+    test_shipment: Shipment,
     db_session: AsyncSession,
 ) -> None:
     """Test deleting equipment with active bookings."""
@@ -617,6 +619,8 @@ async def test_delete_equipment_with_bookings(
         end_date=end_date,
         total_amount=100.0,
         deposit_amount=50.0,
+        project_id=test_project.id,
+        shipment_id=test_shipment.id,
         notes='Test booking',
     )
 
@@ -730,6 +734,8 @@ async def test_check_equipment_availability(
     async_client: AsyncClient,
     test_equipment: Equipment,
     test_client: Client,
+    test_project: Project,
+    test_shipment: Shipment,
     db_session: AsyncSession,
 ) -> None:
     """Test endpoint for checking equipment availability."""
@@ -776,6 +782,8 @@ async def test_check_equipment_availability(
             end_date=next_week,
             total_amount=300.00,
             deposit_amount=100.00,
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
         )
 
         # Check availability again, should now have conflicts

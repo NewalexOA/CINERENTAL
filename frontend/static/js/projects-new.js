@@ -247,17 +247,29 @@ function updateEquipmentTable() {
 /**
  * Save project data to session storage
  */
+function getSelectedProjectDates() {
+    const inputValue = $('#projectDates').val();
+    const dateRange = $('#projectDates').data('daterangepicker');
+    if (!inputValue || !dateRange?.startDate?.isValid() || !dateRange?.endDate?.isValid()) {
+        return null;
+    }
+    return {
+        startDate: dateRange.startDate,
+        endDate: dateRange.endDate
+    };
+}
+
 function saveSessionData() {
     const formData = new FormData(document.getElementById('newProjectForm'));
-    const dateRange = $('#projectDates').data('daterangepicker');
+    const projectDates = getSelectedProjectDates();
 
     const sessionData = {
         name: formData.get('name') || '',
         client_id: formData.get('client_id') || '',
         description: formData.get('description') || '',
         notes: formData.get('notes') || '',
-        start_date: dateRange?.startDate?.isValid() ? toApiIso(clampStartIfDateOnly(dateRange.startDate)) : null,
-        end_date: dateRange?.endDate?.isValid() ? toApiIso(clampEndIfDateOnly(dateRange.endDate)) : null,
+        start_date: projectDates ? toApiIso(clampStartIfDateOnly(projectDates.startDate)) : null,
+        end_date: projectDates ? toApiIso(clampEndIfDateOnly(projectDates.endDate)) : null,
         bookings: selectedEquipment.map(item => ({
             equipment_id: item.id,
             equipment_name: item.name,
@@ -265,8 +277,8 @@ function saveSessionData() {
             category: item.category,
             serial_number: item.serial_number,
             quantity: item.quantity || 1,
-            start_date: item.booking_start || dateRange?.startDate?.format('YYYY-MM-DD') || null,
-            end_date: item.booking_end || dateRange?.endDate?.format('YYYY-MM-DD') || null
+            start_date: item.booking_start || (projectDates ? projectDates.startDate.format('YYYY-MM-DD') : null),
+            end_date: item.booking_end || (projectDates ? projectDates.endDate.format('YYYY-MM-DD') : null)
         }))
     };
 
@@ -445,6 +457,10 @@ async function saveProjectAsDraft() {
 
         // Create project payload
         const payload = createProjectPayload('DRAFT');
+        if (!payload) {
+            hideLoading();
+            return;
+        }
 
         // Send API request
         const result = await api.post('/projects/', payload);
@@ -474,7 +490,7 @@ async function saveProjectAsDraft() {
 function createProjectPayload(status) {
     const form = document.getElementById('newProjectForm');
     const formData = new FormData(form);
-    const dateRange = $('#projectDates').data('daterangepicker');
+    const projectDates = getSelectedProjectDates();
 
     const payload = {
         name: formData.get('name'),
@@ -482,14 +498,14 @@ function createProjectPayload(status) {
         description: formData.get('description') || null,
         notes: formData.get('notes') || null,
         status: status,
-        start_date: dateRange?.startDate?.isValid() ? toApiIso(clampStartIfDateOnly(dateRange.startDate)) : null,
-        end_date: dateRange?.endDate?.isValid() ? toApiIso(clampEndIfDateOnly(dateRange.endDate)) : null,
+        start_date: projectDates ? toApiIso(clampStartIfDateOnly(projectDates.startDate)) : null,
+        end_date: projectDates ? toApiIso(clampEndIfDateOnly(projectDates.endDate)) : null,
         bookings: []
     };
 
     selectedEquipment.forEach(item => {
-        const bookingStartDate = item.booking_start || (dateRange?.startDate?.isValid() ? toApiIso(clampStartIfDateOnly(dateRange.startDate)) : null);
-        const bookingEndDate = item.booking_end || (dateRange?.endDate?.isValid() ? toApiIso(clampEndIfDateOnly(dateRange.endDate)) : null);
+        const bookingStartDate = item.booking_start || (projectDates ? toApiIso(clampStartIfDateOnly(projectDates.startDate)) : null);
+        const bookingEndDate = item.booking_end || (projectDates ? toApiIso(clampEndIfDateOnly(projectDates.endDate)) : null);
 
         const booking = {
             equipment_id: parseInt(item.id),
@@ -533,19 +549,8 @@ function validateNewProjectForm() {
         return false;
     }
 
-    // Date range
-    if (!$('#projectDates').val()) {
-        toast('Выберите период проекта', 'warning');
-        $('#projectDates').focus();
-        return false;
-    }
-
-    // Equipment selection
-    if (selectedEquipment.length === 0) {
-        toast('Добавьте оборудование в проект', 'warning');
-        return false;
-    }
-
+    // Planned dates and equipment are optional: a project can be saved
+    // with only a name and main client (no shipments).
     return true;
 }
 
@@ -673,11 +678,15 @@ function addEquipmentItemEventListeners() {
 
 // New function to apply project dates to all equipment items
 async function applyProjectDatesToAllItems() {
-    const projectDateRangePicker = $('#projectDates').data('daterangepicker');
-    if (!projectDateRangePicker || !projectDateRangePicker.startDate || !projectDateRangePicker.endDate) {
+    const projectDates = getSelectedProjectDates();
+    if (!projectDates) {
         toast('Сначала выберите период проекта', 'warning');
         return;
     }
+    const projectDateRangePicker = {
+        startDate: projectDates.startDate,
+        endDate: projectDates.endDate
+    };
 
     // Apply normalization: keep explicit time, end defaults to 23:59 if date-only
     const projectStartDate = toApiIso(clampStartIfDateOnly(projectDateRangePicker.startDate));

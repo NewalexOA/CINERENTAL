@@ -59,16 +59,18 @@ import {
   TableRow,
 } from '../../../components/ui/table';
 import { useBarcodeScanner } from '../../../hooks/useBarcodeScanner';
+import { queryKeys } from '@/lib/queryKeys';
 import {
   API_DATE_FORMAT,
   DATE_FORMAT,
   DATE_TIME_FORMAT,
 } from '../../../lib/date-formats';
 import { cn, isInteractiveTarget } from '../../../lib/utils';
-import { Booking, BookingStatus } from '../../../services/bookings';
-import { projectsService } from '../../../services/projects';
+import { Booking, BookingStatus, PaymentStatus } from '../../../services/bookings';
+import { shipmentsService } from '../../../services/shipments';
 import { Equipment } from '../../../types/equipment';
-import { Project, ProjectStatus } from '../../../types/project';
+import { Project, ShipmentStatus } from '../../../types/project';
+import type { ShipmentBooking, ShipmentWithBookings } from '../../../types/shipment';
 import { equipmentApi } from '../../scanner/api/equipmentApi';
 import { useScanFeedback } from '../../scanner/hooks/useScanFeedback';
 import { BARCODE_REGEX, SCANNER_CONSTANTS } from '../../scanner/types/scanner.types';
@@ -87,6 +89,7 @@ import {
   clearDraft,
   isFreshDraft,
   loadDraft,
+  migrateLegacyProjectDraft,
   saveDraft,
   type AcceptanceDraft,
   type AcceptanceDraftInput,
@@ -103,10 +106,40 @@ import {
 
 interface EquipmentAcceptancePanelProps {
   project: Project;
-  /** Called after a successful submit — the page navigates back to the project. */
+  /** Selected shipment: its status and positions drive the panel. */
+  shipment: ShipmentWithBookings;
+  /** Called after a successful submit — the page navigates back to the shipment. */
   onDone?: () => void;
-  /** Called when the project becomes inapplicable — the page navigates back. */
+  /** Called when the shipment becomes inapplicable — the page navigates back. */
   onCancel?: () => void;
+}
+
+/** Shape the existing UI helpers expect from a shipment position. */
+function toPanelBooking(booking: ShipmentBooking): Booking {
+  const raw = booking as unknown as Partial<Booking>;
+  return {
+    ...raw,
+    id: booking.id,
+    project_id: booking.project_id ?? 0,
+    shipment_id: booking.shipment_id ?? 0,
+    client_id: raw.client_id ?? 0,
+    equipment_id: booking.equipment_id,
+    start_date: booking.start_date,
+    end_date: booking.end_date,
+    actual_return_date: booking.actual_return_date,
+    quantity: booking.quantity,
+    total_amount: raw.total_amount ?? 0,
+    booking_status: booking.booking_status as BookingStatus,
+    payment_status: (raw.payment_status ?? PaymentStatus.PENDING) as PaymentStatus,
+    created_at: raw.created_at ?? '',
+    updated_at: raw.updated_at ?? '',
+    equipment_name: booking.equipment_name,
+    client_name: raw.client_name ?? '',
+    barcode: booking.barcode,
+    category_name: booking.category_name,
+    serial_number: booking.serial_number,
+    sort_path: booking.sort_path,
+  } as Booking;
 }
 
 const UNAVAILABLE_ROW_TITLE = 'Эту бронь нельзя принять в этом статусе';
@@ -169,15 +202,15 @@ type DraftReconciliation =
 
 /** Run a reconciliation. Storage errors stay silent: a draft never blocks work. */
 function applyDraftReconciliation(
-  projectId: number,
+  shipmentId: number,
   reconciliation: DraftReconciliation | null,
 ): void {
   if (!reconciliation) return;
   if (reconciliation.kind === 'clear') {
-    clearDraft(projectId);
+    clearDraft(shipmentId);
     return;
   }
-  saveDraft(projectId, reconciliation.input, reconciliation.updatedAt);
+  saveDraft(shipmentId, reconciliation.input, reconciliation.updatedAt);
 }
 
 /**
@@ -254,80 +287,30 @@ function buildRestoreState(
 }
 
 interface InitialAcceptanceState {
-  sessionDate: Date | null;
+  sessionDate: Date;
   acceptedIds: Map<number, string>;
   revertedIds: Set<number>;
-  /** A stale draft offered by the inline banner; the session itself starts fresh. */
-  staleDraft: AcceptanceDraft | null;
-  /** `updated_at` of the draft restored on mount, for the draft card time. */
-  restoredDraftUpdatedAt: string | null;
-  /** Whether a fresh draft was restored silently (the toast accompanies only it). */
-  restoredFresh: boolean;
   /** UI state the draft already holds; an identical state is never re-written. */
   snapshot: string;
-  /** Storage write the restore decided on; performed once by the mount effect. */
-  draftReconciliation: DraftReconciliation | null;
 }
 
 /**
- * Session state the panel opens with.
+ * Fresh session state before any stored draft is resolved.
  *
- * The session date is today in the Moscow business calendar. A
- * fresh draft overrides it silently, a stale one is only offered by the banner,
- * and an empty, unreadable or corrupted draft is dropped. Nothing is touched for
- * a project that cannot be accepted at all.
- *
- * No storage is written here: the function runs during render, so the write it
- * decides on is returned and executed once by the mount effect.
+ * The session date is today in the Moscow business calendar. Storage is read
+ * and migrated only after the shipment applicability check, inside the mount
+ * effect, so discarded renders and unavailable shipments never touch storage.
  */
-function resolveInitialState(project: Project): InitialAcceptanceState {
+function createInitialState(): InitialAcceptanceState {
   const defaultDate = moscowToday();
   const emptyAccepted = new Map<number, string>();
   const emptyReverted = new Set<number>();
-  const base: InitialAcceptanceState = {
+  return {
     sessionDate: defaultDate,
     acceptedIds: emptyAccepted,
     revertedIds: emptyReverted,
-    staleDraft: null,
-    restoredDraftUpdatedAt: null,
-    restoredFresh: false,
     snapshot: draftSnapshot(defaultDate, emptyAccepted, emptyReverted),
-    draftReconciliation: null,
   };
-
-  const canApply =
-    project.status === ProjectStatus.ACTIVE || project.status === ProjectStatus.COMPLETED;
-  if (!canApply) return base;
-
-  const draft = loadDraft(project.id);
-  if (!draft) return base;
-
-  // An empty draft is no draft: there is nothing to restore.
-  if (draft.accepted_ids.length === 0 && draft.reverted_ids.length === 0) {
-    return { ...base, draftReconciliation: { kind: 'clear' } };
-  }
-
-  if (isFreshDraft(draft)) {
-    const restored = buildRestoreState(draft, project.bookings ?? [], {
-      upgradeAcceptedDates: true,
-    });
-    if (!restored) {
-      return { ...base, draftReconciliation: { kind: 'clear' } };
-    }
-    return {
-      sessionDate: restored.date,
-      acceptedIds: restored.acceptedIds,
-      revertedIds: restored.revertedIds,
-      staleDraft: null,
-      restoredDraftUpdatedAt: draft.updated_at,
-      restoredFresh: true,
-      snapshot: draftSnapshot(restored.date, restored.acceptedIds, restored.revertedIds),
-      draftReconciliation: restored.reconciliation,
-    };
-  }
-
-  // A stale draft is offered, never applied: the session starts from the default date.
-  return { ...base, staleDraft: draft };
 }
 
 /** `equipmentApi.getByBarcode` rejects with `ApiError`; 404 means "not in system". */
@@ -483,7 +466,7 @@ interface AcceptanceScanResultProps {
   accepted: boolean;
   reverted: boolean;
   sessionDate: Date | null;
-  projectStatus: ProjectStatus;
+  shipmentStatus: ShipmentStatus;
   description?: string | null;
   disabled: boolean;
   onToggle: () => void;
@@ -517,7 +500,7 @@ function AcceptanceScanResult({
   accepted,
   reverted,
   sessionDate,
-  projectStatus,
+  shipmentStatus,
   description,
   disabled,
   onToggle,
@@ -610,7 +593,7 @@ function AcceptanceScanResult({
         // list (COMPLETED bookings read «Завершено», not «В аренде»).
         return {
           label: booking
-            ? getPositionStatus(projectStatus, booking.booking_status, booking.actual_return_date)
+            ? getPositionStatus(shipmentStatus, booking.booking_status, booking.actual_return_date)
                 .label
             : 'В аренде',
           variant: 'secondary' as const,
@@ -622,7 +605,7 @@ function AcceptanceScanResult({
       case 'ambiguous':
         return { label: 'Несколько позиций', variant: 'warning' as const };
       case 'foreign':
-        return { label: 'Не из этого проекта', variant: 'warning' as const };
+        return { label: 'Не из этой отгрузки', variant: 'warning' as const };
       case 'missing':
         return { label: 'Проверьте код', variant: 'destructive' as const };
     }
@@ -633,7 +616,7 @@ function AcceptanceScanResult({
     outcome === 'ambiguous'
       ? 'Выберите позицию в списке.'
       : outcome === 'foreign'
-        ? 'Оборудование есть в системе, но не забронировано в этом проекте.'
+        ? 'Оборудование есть в системе, но не забронировано в этой отгрузке.'
         : null;
   // «Why» and «what happens after Submit» live on hover, not as page text.
   const badgeTip =
@@ -1217,7 +1200,7 @@ function AcceptanceActionBar({
 
 interface AcceptanceRowProps {
   booking: Booking;
-  projectStatus: ProjectStatus;
+  shipmentStatus: ShipmentStatus;
   acceptedDate?: string;
   reverted: boolean;
   disabled: boolean;
@@ -1227,7 +1210,7 @@ interface AcceptanceRowProps {
 
 function AcceptanceRow({
   booking,
-  projectStatus,
+  shipmentStatus,
   acceptedDate,
   reverted,
   disabled,
@@ -1240,7 +1223,7 @@ function AcceptanceRow({
   const isBulk = booking.quantity > 1;
   const equipmentName = booking.equipment_name || `Позиция #${booking.equipment_id}`;
   const status = getPositionStatus(
-    projectStatus,
+    shipmentStatus,
     booking.booking_status,
     booking.actual_return_date,
   );
@@ -1423,29 +1406,36 @@ function AcceptanceRow({
 }
 
 /**
- * Story 4–6 — acceptance of a project's equipment as a full page panel.
+ * Story 4–6 — acceptance of equipment of a selected shipment.
  *
  * Three zones: the page header and the scan bar never scroll, the list does,
  * and the right column holds the session summary, the date and the draft. The
- * date starts from the project end date and the localStorage draft is resolved
- * on mount. Marks live in state until «Подтвердить» sends the delta to
- * `POST /projects/{id}/acceptance`.
+ * date starts from today and the per-shipment localStorage draft is resolved
+ * on mount (after the applicability check). Marks live in state until
+ * «Подтвердить» sends the delta to
+ * `POST /projects/{projectId}/shipments/{shipmentId}/acceptance`.
  */
 export function EquipmentAcceptancePanel({
   project,
+  shipment,
   onDone,
   onCancel,
 }: EquipmentAcceptancePanelProps) {
   const queryClient = useQueryClient();
   const isWide = useIsWideLayout();
-
-  const [initial] = useState(() => resolveInitialState(project));
-  const [isDateChipOpen, setIsDateChipOpen] = useState(false);
-  const [staleDraft, setStaleDraft] = useState<AcceptanceDraft | null>(initial.staleDraft);
-  // `updated_at` of the draft in localStorage, for the draft card time.
-  const [draftSavedAt, setDraftSavedAt] = useState<string | null>(
-    initial.restoredDraftUpdatedAt,
+  const scopedBookings = useMemo<Booking[]>(
+    () =>
+      shipment.bookings
+        .filter((booking) => booking.shipment_id === shipment.id)
+        .map(toPanelBooking),
+    [shipment.bookings, shipment.id],
   );
+
+  const [initial] = useState<InitialAcceptanceState>(createInitialState);
+  const [isDateChipOpen, setIsDateChipOpen] = useState(false);
+  const [staleDraft, setStaleDraft] = useState<AcceptanceDraft | null>(null);
+  // `updated_at` of the draft in localStorage, for the draft card time.
+  const [draftSavedAt, setDraftSavedAt] = useState<string | null>(null);
   // The last write to localStorage failed: the marks live only in this tab.
   const [draftSaveFailed, setDraftSaveFailed] = useState(false);
   const [sessionDate, setSessionDate] = useState<Date | null>(initial.sessionDate);
@@ -1464,34 +1454,81 @@ export function EquipmentAcceptancePanel({
   const draftSnapshotRef = useRef<string | null>(initial.snapshot);
   // The storage warning is shown once per mounted session, not per mark.
   const draftWarningShownRef = useRef(false);
-  const restoredFreshRef = useRef(initial.restoredFresh);
+  // Requirement 30 / AD-11: legacy migration and draft restore run once.
+  const draftMigrationDoneRef = useRef(false);
+  // Snapshot of the draft being restored asynchronously; the persistence
+  // effect ignores the pre-restore render until the restored state arrives.
+  const pendingRestoredSnapshotRef = useRef<string | null>(null);
   const { triggerFeedback, feedbackClass } = useScanFeedback();
 
-  // The toast accompanies the silent restore only; an explicit resume needs none.
-  useEffect(() => {
-    if (!restoredFreshRef.current) return;
-    restoredFreshRef.current = false;
-    toast.info('Черновик приёмки восстановлен');
-  }, []);
-
-  // The write a restore decided on — a pruned or pre-date-map draft rewritten,
-  // or an empty/unreadable one removed — happens once, after the first render,
-  // never during render. `updated_at` is preserved by the reconciliation itself.
-  useEffect(() => {
-    applyDraftReconciliation(project.id, initial.draftReconciliation);
-    // Mount only: later restores write from their own handler.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   const defaultDate = useMemo(() => moscowToday(), []);
+  const shipmentStatus = shipment.status;
   const canApplyAcceptance =
-    project.status === ProjectStatus.ACTIVE || project.status === ProjectStatus.COMPLETED;
-  const isRevertSession = project.status === ProjectStatus.COMPLETED;
+    shipmentStatus === ShipmentStatus.BOOKED ||
+    shipmentStatus === ShipmentStatus.ACTIVE ||
+    shipmentStatus === ShipmentStatus.OVERDUE ||
+    shipmentStatus === ShipmentStatus.COMPLETED;
+  const isRevertSession = shipmentStatus === ShipmentStatus.COMPLETED;
 
   const bookings = useMemo(
-    () => [...(project.bookings ?? [])].sort(comparePrintOrder),
-    [project.bookings],
+    () => [...scopedBookings].sort(comparePrintOrder),
+    [scopedBookings],
   );
+
+  // Resolve the selected shipment draft only after applicability is known and
+  // only once at mount. The legacy project draft migrates into shipment 1,
+  // and the returned existing/migrated draft is used for the restore.
+  useEffect(() => {
+    if (!canApplyAcceptance || draftMigrationDoneRef.current) return;
+    draftMigrationDoneRef.current = true;
+
+    const migration = migrateLegacyProjectDraft({
+      projectId: project.id,
+      shipmentId: shipment.id,
+      shipmentNumber: shipment.number,
+      liveBookingIds: bookings.map((booking) => booking.id),
+    });
+    const draft = migration.draft ?? loadDraft(shipment.id);
+    if (!draft) return;
+
+    // An empty draft is no draft: there is nothing to restore.
+    if (draft.accepted_ids.length === 0 && draft.reverted_ids.length === 0) {
+      clearDraft(shipment.id);
+      return;
+    }
+
+    if (!isFreshDraft(draft)) {
+      // A stale draft is offered, never applied: the session starts fresh.
+      setStaleDraft(draft);
+      return;
+    }
+
+    const restored = buildRestoreState(draft, bookings, {
+      upgradeAcceptedDates: true,
+    });
+    if (!restored) {
+      clearDraft(shipment.id);
+      return;
+    }
+
+    // A pruned or pre-date-map draft is rewritten once with the surviving
+    // marks; `updated_at` is preserved by the reconciliation itself.
+    applyDraftReconciliation(shipment.id, restored.reconciliation);
+    const restoredSnapshot = draftSnapshot(
+      restored.date,
+      restored.acceptedIds,
+      restored.revertedIds,
+    );
+    draftSnapshotRef.current = restoredSnapshot;
+    pendingRestoredSnapshotRef.current = restoredSnapshot;
+    setSessionDate(restored.date);
+    setAcceptedIds(restored.acceptedIds);
+    setRevertedIds(restored.revertedIds);
+    setStaleDraft(null);
+    setDraftSaveFailed(false);
+    setDraftSavedAt(draft.updated_at);
+    toast.info('Черновик приёмки восстановлен');
+  }, [bookings, canApplyAcceptance, project.id, shipment.id, shipment.number]);
 
   const totalCount = bookings.length;
   const acceptedCount = acceptedIds.size;
@@ -1601,7 +1638,7 @@ export function EquipmentAcceptancePanel({
         if (equipment) {
           setPreview({ kind: 'foreign', equipment });
           triggerFeedback('not_found');
-          toast.error('Позиция не из этого проекта');
+          toast.error('Позиция не из этой отгрузки');
         } else {
           setPreview({ kind: 'missing', barcode });
           triggerFeedback('not_found');
@@ -1659,7 +1696,7 @@ export function EquipmentAcceptancePanel({
   // loads it lazily — the same full composition the scanner page shows.
   const previewEquipmentId = previewBooking?.equipment_id;
   const { data: previewEquipment } = useQuery({
-    queryKey: ['equipment', previewEquipmentId],
+    queryKey: queryKeys.equipment.detail(previewEquipmentId),
     queryFn: () => equipmentService.getById(previewEquipmentId as number),
     enabled: previewEquipmentId !== undefined,
     staleTime: 60_000,
@@ -1753,7 +1790,7 @@ export function EquipmentAcceptancePanel({
   // — filtering only ever shrinks them — and a prune is reported once per
   // refetch that caused it, so the marks never vanish silently.
   useEffect(() => {
-    const eligible = (project.bookings ?? []).filter((booking) =>
+    const eligible = scopedBookings.filter((booking) =>
       ACCEPTABLE_SCAN_STATUSES.includes(booking.booking_status));
     const pending = new Set(eligible.filter((b) => !b.actual_return_date).map((b) => b.id));
     const returned = new Set(eligible.filter((b) => b.actual_return_date).map((b) => b.id));
@@ -1766,7 +1803,7 @@ export function EquipmentAcceptancePanel({
     setAcceptedIds(nextAccepted);
     setRevertedIds(nextReverted);
     toast.info('Часть отметок снята: статусы позиций изменились');
-  }, [project.bookings, acceptedIds, revertedIds]);
+  }, [scopedBookings, acceptedIds, revertedIds]);
 
   // Every edit of the open session is written to the draft: the chip date,
   // toggles, scans and prunes all end in a state change here. Restores and
@@ -1776,17 +1813,23 @@ export function EquipmentAcceptancePanel({
     if (!sessionDate) return;
 
     const snapshot = draftSnapshot(sessionDate, acceptedIds, revertedIds);
+    if (pendingRestoredSnapshotRef.current !== null) {
+      if (snapshot === pendingRestoredSnapshotRef.current) {
+        pendingRestoredSnapshotRef.current = null;
+      }
+      return;
+    }
     if (snapshot === draftSnapshotRef.current) return;
     draftSnapshotRef.current = snapshot;
 
     if (acceptedIds.size === 0 && revertedIds.size === 0) {
-      clearDraft(project.id);
+      clearDraft(shipment.id);
       setDraftSavedAt(null);
       setDraftSaveFailed(false);
       return;
     }
 
-    const saved = saveDraft(project.id, {
+    const saved = saveDraft(shipment.id, {
       acceptance_date: format(sessionDate, API_DATE_FORMAT),
       accepted_ids: Array.from(acceptedIds.keys()),
       accepted_booking_dates: Object.fromEntries(acceptedIds),
@@ -1809,19 +1852,19 @@ export function EquipmentAcceptancePanel({
       draftWarningShownRef.current = true;
       toast.warning('Черновик не сохранился: отметки останутся только в этой вкладке');
     }
-  }, [acceptedIds, project.id, revertedIds, sessionDate]);
+  }, [acceptedIds, revertedIds, sessionDate, shipment.id]);
 
-  // The project may become inapplicable while the page is open (status flips
-  // to DRAFT/CANCELLED): clear the session, explain why and leave the page.
+  // The shipment may become inapplicable while the page is open (status flips
+  // to CANCELLED): clear the session, explain why and leave the page.
   useEffect(() => {
     const wasApplicable = wasApplicableRef.current;
     wasApplicableRef.current = canApplyAcceptance;
     if (!wasApplicable || canApplyAcceptance) return;
 
     setIsDateChipOpen(false);
-    // A project that flipped to DRAFT/CANCELLED must not keep a draft that
-    // would resurrect marks the project can no longer apply.
-    clearDraft(project.id);
+    // A shipment that flipped to CANCELLED must not keep a draft that
+    // would resurrect marks the shipment can no longer apply.
+    clearDraft(shipment.id);
     setDraftSavedAt(null);
     setStaleDraft(null);
     setSessionDate(null);
@@ -1830,9 +1873,9 @@ export function EquipmentAcceptancePanel({
     setPreview(null);
     setSearch('');
     scanSeqRef.current += 1;
-    toast.info('Приёмка недоступна для этого проекта');
+    toast.info('Приёмка недоступна для этой отгрузки');
     onCancel?.();
-  }, [canApplyAcceptance, onCancel, project.id]);
+  }, [canApplyAcceptance, onCancel, shipment.id]);
 
   /**
    * A row toggle marks the row in its own set and removes it from the other.
@@ -1879,17 +1922,17 @@ export function EquipmentAcceptancePanel({
    * stays as it was.
    */
   const restoreDraft = (draft: AcceptanceDraft): boolean => {
-    const restored = buildRestoreState(draft, project.bookings ?? []);
+    const restored = buildRestoreState(draft, scopedBookings);
     if (!restored) {
       // An unreadable date would open a session that can never be submitted.
-      clearDraft(project.id);
+      clearDraft(shipment.id);
       setStaleDraft(null);
       return false;
     }
 
     // An explicit resume is a user action, so the reconciled draft is written
     // right away; `updated_at` still stays as it was.
-    applyDraftReconciliation(project.id, restored.reconciliation);
+    applyDraftReconciliation(shipment.id, restored.reconciliation);
 
     draftSnapshotRef.current = draftSnapshot(
       restored.date,
@@ -1912,7 +1955,7 @@ export function EquipmentAcceptancePanel({
 
   /** «Начать заново» on a stale draft: drop it and keep the default session. */
   const handleStartOver = () => {
-    clearDraft(project.id);
+    clearDraft(shipment.id);
     setDraftSavedAt(null);
     setDraftSaveFailed(false);
     setStaleDraft(null);
@@ -1920,7 +1963,7 @@ export function EquipmentAcceptancePanel({
 
   /** Confirmed «Сбросить отметки»: clear the draft and the marks, keep the date. */
   const handleResetMarks = () => {
-    clearDraft(project.id);
+    clearDraft(shipment.id);
     scanSeqRef.current += 1;
 
     const emptyAccepted = new Map<number, string>();
@@ -1961,6 +2004,40 @@ export function EquipmentAcceptancePanel({
     setStaleDraft(null);
   };
 
+  const refreshCaches = useCallback(
+    async (equipmentIds: Iterable<number> = []) => {
+      const invalidations = [
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.shipment.detail(project.id, shipment.id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.shipment.bookings(project.id, shipment.id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.shipments.list(project.id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.project.detail(project.id),
+        }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.projects.all() }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.bookings.all() }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.clients.projects() }),
+      ];
+      for (const equipmentId of new Set(equipmentIds)) {
+        invalidations.push(
+          queryClient.invalidateQueries({
+            queryKey: queryKeys.equipment.history(equipmentId),
+          }),
+          queryClient.invalidateQueries({
+            queryKey: queryKeys.equipment.detail(equipmentId),
+          }),
+        );
+      }
+      await Promise.all(invalidations);
+    },
+    [project.id, queryClient, shipment.id],
+  );
+
   const handleSubmit = async () => {
     if (!sessionDate || isSubmitting) return;
 
@@ -1973,7 +2050,7 @@ export function EquipmentAcceptancePanel({
     try {
       const day = format(sessionDate, API_DATE_FORMAT);
       const needsIndividualDates = [...acceptedIds.values()].some((markDay) => markDay !== day);
-      const updated = await projectsService.applyAcceptance(project.id, {
+      const updated = await shipmentsService.applyAcceptance(project.id, shipment.id, {
         acceptance_date: day,
         accepted_booking_ids: Array.from(acceptedIds.keys()),
         ...(needsIndividualDates
@@ -1983,17 +2060,29 @@ export function EquipmentAcceptancePanel({
       });
       // The marks are now facts in the database: drop the draft before the
       // refetch, so a failed refetch cannot leave a draft for applied marks.
-      if (!clearDraft(project.id) && !draftWarningShownRef.current) {
+      if (!clearDraft(shipment.id) && !draftWarningShownRef.current) {
         draftWarningShownRef.current = true;
         toast.warning('Не удалось удалить черновик');
       }
-      queryClient.setQueryData(['project', project.id], updated);
-      await queryClient.invalidateQueries({ queryKey: ['project', project.id] });
+      const equipmentIds = new Set<number>();
+      for (const booking of updated.bookings ?? []) {
+        equipmentIds.add(booking.equipment_id);
+      }
+      for (const booking of bookings) {
+        equipmentIds.add(booking.equipment_id);
+      }
+      queryClient.setQueryData(
+        queryKeys.shipment.detail(project.id, shipment.id),
+        updated,
+      );
+      await refreshCaches(equipmentIds);
       toast.success('Приёмка применена');
       resetSession();
       onDone?.();
     } catch (error) {
       // Stay on the page so the manager can fix the selection and retry.
+      // Refresh caches so the manager sees the actual state of the shipment.
+      await refreshCaches(bookings.map((booking) => booking.equipment_id));
       toast.error(error instanceof Error ? error.message : 'Не удалось применить приёмку');
     } finally {
       setIsSubmitting(false);
@@ -2003,7 +2092,7 @@ export function EquipmentAcceptancePanel({
   if (!canApplyAcceptance) {
     return (
       <p className="p-6 text-center text-sm text-muted-foreground">
-        Приёмка недоступна для этого проекта
+        Приёмка недоступна для этой отгрузки
       </p>
     );
   }
@@ -2059,7 +2148,7 @@ export function EquipmentAcceptancePanel({
                   reverted={previewBooking ? revertedIds.has(previewBooking.id) : false}
                   sessionDate={previewBooking && acceptedIds.has(previewBooking.id)
                     ? moscowCalendarDay(acceptedIds.get(previewBooking.id)!) : sessionDate}
-                  projectStatus={project.status}
+                  shipmentStatus={shipmentStatus}
                   description={
                     preview.kind === 'foreign'
                       ? preview.equipment.description
@@ -2115,7 +2204,7 @@ export function EquipmentAcceptancePanel({
             className={cn('shrink-0 overflow-x-auto rounded-[10px] border bg-card', feedbackClass)}
             data-testid="acceptance-list"
           >
-            <Table className="min-w-[36rem] table-fixed text-xs" aria-label="Позиции проекта">
+            <Table className="min-w-[36rem] table-fixed text-xs" aria-label="Позиции отгрузки">
               <colgroup>
                 <col />
                 {/* The status badge is 152 px wide; with the cell's 16 px
@@ -2138,7 +2227,7 @@ export function EquipmentAcceptancePanel({
                       colSpan={3}
                       className="h-24 text-center text-xs text-muted-foreground"
                     >
-                      В проекте нет позиций
+                      В отгрузке нет позиций
                     </TableCell>
                   </TableRow>
                 ) : visibleBookings.length === 0 ? (
@@ -2155,7 +2244,7 @@ export function EquipmentAcceptancePanel({
                     <AcceptanceRow
                       key={booking.id}
                       booking={booking}
-                      projectStatus={project.status}
+                      shipmentStatus={shipmentStatus}
                       acceptedDate={acceptedIds.get(booking.id)}
                       reverted={revertedIds.has(booking.id)}
                       disabled={isSubmitting || !sessionDate}

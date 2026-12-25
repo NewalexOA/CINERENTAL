@@ -20,6 +20,7 @@ from backend.models.global_barcode import GlobalBarcodeSequence
 from backend.models.mixins import SoftDeleteMixin, TimestampMixin
 from backend.models.project import Project, ProjectPaymentStatus, ProjectStatus
 from backend.models.scan_session import ScanSession
+from backend.models.shipment import Shipment, ShipmentStatus
 from backend.models.user import User
 
 __all__ = [
@@ -37,6 +38,7 @@ __all__ = [
     'GlobalBarcodeSequence',
     'Project',
     'ScanSession',
+    'Shipment',
     # Status and type enums
     'BookingStatus',
     'PaymentStatus',
@@ -46,4 +48,5 @@ __all__ = [
     'EquipmentStatus',
     'ProjectStatus',
     'ProjectPaymentStatus',
+    'ShipmentStatus',
 ]

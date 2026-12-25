@@ -28,8 +28,13 @@ export async function addEquipmentToProject(bookingData) {
             throw new Error('ID клиента не найден в данных проекта');
         }
 
-        const startDate = bookingData.start_date || getCurrentProjectStartDate();
-        const endDate = bookingData.end_date || getCurrentProjectEndDate();
+        const shipment = getFirstShipment();
+        if (!shipment) {
+            throw new Error('Создайте отгрузку');
+        }
+
+        const startDate = bookingData.start_date || getCurrentProjectStartDate(shipment);
+        const endDate = bookingData.end_date || getCurrentProjectEndDate(shipment);
         const quantityToAdd = parseInt(bookingData.quantity) || 1;
 
         // Validate dates
@@ -45,9 +50,9 @@ export async function addEquipmentToProject(bookingData) {
         const isUniqueEquipment = equipmentInfo.serial_number !== null && equipmentInfo.serial_number !== '';
 
         if (isUniqueEquipment) {
-            return await handleUniqueEquipment(bookingData, equipmentInfo, startDate, endDate, quantityToAdd, projectId, clientId);
+            return await handleUniqueEquipment(bookingData, equipmentInfo, startDate, endDate, quantityToAdd, projectId, clientId, shipment);
         } else {
-            return await handleNonUniqueEquipment(bookingData, equipmentInfo, startDate, endDate, quantityToAdd, projectId, clientId);
+            return await handleNonUniqueEquipment(bookingData, equipmentInfo, startDate, endDate, quantityToAdd, projectId, clientId, shipment);
         }
 
     } catch (error) {
@@ -82,7 +87,7 @@ export async function addEquipmentToProject(bookingData) {
 /**
  * Handle unique equipment (with serial number)
  */
-async function handleUniqueEquipment(bookingData, equipmentInfo, startDate, endDate, quantityToAdd, projectId, clientId) {
+async function handleUniqueEquipment(bookingData, equipmentInfo, startDate, endDate, quantityToAdd, projectId, clientId, shipment) {
     console.log('Checking unique equipment availability:', equipmentInfo.name);
 
     // Check availability for unique equipment
@@ -106,21 +111,22 @@ async function handleUniqueEquipment(bookingData, equipmentInfo, startDate, endD
     }
 
     console.log('Creating new booking for unique equipment:', equipmentInfo.name);
-    return await createNewBooking(bookingData, startDate, endDate, quantityToAdd, projectId, clientId);
+    return await createNewBooking(bookingData, startDate, endDate, quantityToAdd, projectId, clientId, shipment);
 }
 
 /**
  * Handle non-unique equipment (without serial number)
  */
-async function handleNonUniqueEquipment(bookingData, equipmentInfo, startDate, endDate, quantityToAdd, projectId, clientId) {
-    // Check for existing booking with same equipment and dates
+async function handleNonUniqueEquipment(bookingData, equipmentInfo, startDate, endDate, quantityToAdd, projectId, clientId, shipment) {
+    // Check for existing booking with same equipment and dates inside the same shipment
     const existingBookings = window.projectData?.bookings || [];
     const existingBooking = existingBookings.find(booking => {
+        const sameShipment = !booking.shipment_id || booking.shipment_id === shipment.id;
         const sameEquipment = booking.equipment_id === parseInt(bookingData.equipment_id);
         const sameStartDate = booking.start_date === startDate;
         const sameEndDate = booking.end_date === endDate;
 
-        return sameEquipment && sameStartDate && sameEndDate;
+        return sameShipment && sameEquipment && sameStartDate && sameEndDate;
     });
 
     if (existingBooking) {
@@ -144,16 +150,18 @@ async function handleNonUniqueEquipment(bookingData, equipmentInfo, startDate, e
     }
 
     console.log('Creating new booking for non-unique equipment:', equipmentInfo.name);
-    return await createNewBooking(bookingData, startDate, endDate, quantityToAdd, projectId, clientId);
+    return await createNewBooking(bookingData, startDate, endDate, quantityToAdd, projectId, clientId, shipment);
 }
 
 /**
- * Create new booking
+ * Create new booking inside the project's first shipment (one request)
  */
-async function createNewBooking(bookingData, startDate, endDate, quantityToAdd, projectId, clientId) {
+async function createNewBooking(bookingData, startDate, endDate, quantityToAdd, projectId, clientId, shipment) {
     console.log('Creating new booking for equipment:', bookingData.equipment_id);
 
     const bookingPayload = {
+        project_id: parseInt(projectId),
+        shipment_id: shipment.id,
         equipment_id: parseInt(bookingData.equipment_id),
         client_id: parseInt(clientId),
         start_date: startDate,
@@ -168,20 +176,12 @@ async function createNewBooking(bookingData, startDate, endDate, quantityToAdd, 
         throw new Error('Некорректный ответ при создании бронирования');
     }
 
-    console.log('Adding booking to project:', bookingResponse.id);
-    const projectResponse = await api.post(`/projects/${projectId}/bookings/${bookingResponse.id}`);
-
-    if (!projectResponse) {
-        throw new Error('Ошибка при добавлении бронирования в проект');
-    }
-
     const equipmentName = bookingResponse.equipment_name || `Оборудование ${bookingData.equipment_id}`;
     console.log(`Equipment "${equipmentName}" successfully added to project`);
 
     return {
         success: true,
         booking: bookingResponse,
-        project: projectResponse,
         action: 'new_booking_created',
         message: 'Оборудование успешно добавлено в проект'
     };
@@ -350,21 +350,20 @@ async function refreshEquipmentSearchResults() {
  * @private
  */
 function _getProjectDatesWithTime() {
-    if (!window.projectData || !window.projectData.start_date || !window.projectData.end_date) {
-        // Fallback to default dates
-        return {
-            start: new Date().toISOString(),
-            end: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
-        };
+    const shipment = getFirstShipment();
+    const startValue = shipment?.start_date || window.projectData?.start_date;
+    const endValue = shipment?.end_date || window.projectData?.end_date;
+    if (!startValue || !endValue) {
+        throw new Error('Создайте отгрузку');
     }
 
-    // Parse project dates and ensure proper time formatting
+    // Parse shipment dates and ensure proper time formatting
     let startDate, endDate;
 
     if (typeof moment !== 'undefined') {
         // Use moment for consistent parsing
-        startDate = moment(window.projectData.start_date);
-        endDate = moment(window.projectData.end_date);
+        startDate = moment(startValue);
+        endDate = moment(endValue);
 
         // If dates don't have time, set appropriate default times
         if (startDate.format('HH:mm') === '00:00') {
@@ -380,8 +379,8 @@ function _getProjectDatesWithTime() {
         };
     } else {
         // Fallback to native Date
-        startDate = new Date(window.projectData.start_date);
-        endDate = new Date(window.projectData.end_date);
+        startDate = new Date(startValue);
+        endDate = new Date(endValue);
 
         // If time is midnight, set appropriate default time
         if (startDate.getHours() === 0 && startDate.getMinutes() === 0) {
@@ -399,15 +398,31 @@ function _getProjectDatesWithTime() {
 }
 
 /**
- * Get current project start date
+ * The project's first shipment (number = 1) — the legacy write target.
  */
-function getCurrentProjectStartDate() {
-    return window.projectData?.start_date || new Date().toISOString();
+function getFirstShipment() {
+    const shipments = Array.isArray(window.projectData?.shipments)
+        ? window.projectData.shipments
+        : [];
+    return shipments.find((shipment) => shipment.number === 1) || null;
 }
 
 /**
- * Get current project end date
+ * Get current shipment start date
  */
-function getCurrentProjectEndDate() {
-    return window.projectData?.end_date || new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+function getCurrentProjectStartDate(shipment) {
+    if (!shipment || !shipment.start_date) {
+        throw new Error('Создайте отгрузку');
+    }
+    return shipment.start_date;
+}
+
+/**
+ * Get current shipment end date
+ */
+function getCurrentProjectEndDate(shipment) {
+    if (!shipment || !shipment.end_date) {
+        throw new Error('Создайте отгрузку');
+    }
+    return shipment.end_date;
 }

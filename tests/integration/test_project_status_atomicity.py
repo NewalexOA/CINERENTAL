@@ -1,4 +1,8 @@
-"""Atomicity tests for project completion and cancellation cascades."""
+"""Atomicity tests for project completion and cancellation transitions.
+
+Project status is independent of shipment and booking statuses (AD-4):
+changing it never cascades to shipments, bookings or equipment.
+"""
 
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -21,8 +25,10 @@ from backend.models import (
     PaymentStatus,
     Project,
     ProjectStatus,
+    Shipment,
+    ShipmentStatus,
 )
-from backend.repositories.base import BaseRepository
+from backend.repositories.project import ProjectRepository
 
 FIRST_RETURN_DATE = datetime(2026, 5, 10, 9, 0, tzinfo=timezone.utc)
 SECOND_RETURN_DATE = datetime(2026, 5, 11, 11, 0, tzinfo=timezone.utc)
@@ -33,7 +39,7 @@ async def create_project(
     client: Client,
     status: ProjectStatus = ProjectStatus.ACTIVE,
 ) -> Project:
-    """Create a project for status cascade tests."""
+    """Create a project for status transition tests."""
     start_date = datetime.now(timezone.utc) + timedelta(days=1)
     project = Project(
         name=f'Atomicity project {uuid4().hex[:8]}',
@@ -52,7 +58,7 @@ async def create_equipment(
     db_session: AsyncSession,
     status: EquipmentStatus = EquipmentStatus.RENTED,
 ) -> Equipment:
-    """Create equipment for status cascade tests."""
+    """Create equipment for status transition tests."""
     category = Category(
         name=f'Atomicity category {uuid4().hex[:8]}',
         description='Atomicity test category',
@@ -75,20 +81,45 @@ async def create_equipment(
     return equipment
 
 
+async def create_shipment(
+    db_session: AsyncSession,
+    client: Client,
+    project: Project,
+) -> Shipment:
+    """Create a shipment inside the project."""
+    start_date = datetime.now(timezone.utc) + timedelta(days=1)
+    shipment = Shipment(
+        project_id=project.id,
+        number=1,
+        name=f'Atomicity shipment {uuid4().hex[:8]}',
+        contact_client_id=client.id,
+        start_date=start_date,
+        end_date=start_date + timedelta(days=3),
+        status=ShipmentStatus.ACTIVE,
+    )
+    db_session.add(shipment)
+    await db_session.commit()
+    await db_session.refresh(shipment)
+    return shipment
+
+
 async def create_booking(
     db_session: AsyncSession,
     client: Client,
     equipment: Equipment,
     project: Project,
+    shipment: Shipment,
     status: BookingStatus,
     actual_return_date: Optional[datetime],
 ) -> Booking:
-    """Create a booking linked to the project."""
+    """Create a booking linked to the project and shipment."""
     start_date = datetime.now(timezone.utc) + timedelta(days=1)
     booking = Booking(
         client_id=client.id,
         equipment_id=equipment.id,
         project_id=project.id,
+        shipment_id=shipment.id,
+        contact_client_id=client.id,
         start_date=start_date,
         end_date=start_date + timedelta(days=3),
         booking_status=status,
@@ -108,7 +139,12 @@ async def load_state(
     project_id: int,
     booking_ids: List[int],
     equipment_ids: List[int],
-) -> Tuple[Project, Dict[int, Booking], Dict[int, Equipment]]:
+) -> Tuple[
+    Project,
+    Dict[int, Booking],
+    Dict[int, Equipment],
+    Dict[int, Shipment],
+]:
     """Read project state in a fresh PostgreSQL session."""
     session_factory = async_sessionmaker(engine)
     async with session_factory() as session:
@@ -119,41 +155,25 @@ async def load_state(
         equipments_result = await session.scalars(
             select(Equipment).where(Equipment.id.in_(equipment_ids))
         )
+        shipments_result = await session.scalars(
+            select(Shipment).where(Shipment.project_id == project_id)
+        )
         bookings = {booking.id: booking for booking in bookings_result.all()}
         equipments = {equipment.id: equipment for equipment in equipments_result.all()}
+        shipments = {shipment.id: shipment for shipment in shipments_result.all()}
     assert project is not None
-    return project, bookings, equipments
-
-
-def make_failing_second_soft_delete() -> Tuple[Any, Dict[str, int]]:
-    """Wrap BaseRepository.soft_delete to raise on its second call."""
-    original_soft_delete = BaseRepository.soft_delete
-    calls = {'count': 0}
-
-    async def soft_delete(
-        repository: BaseRepository[Any],
-        entity_id: Any,
-        commit: bool = True,
-    ) -> Any:
-        calls['count'] += 1
-        if calls['count'] == 2:
-            raise RuntimeError('injected second soft_delete failure')
-        if commit:
-            return await original_soft_delete(repository, entity_id)
-        return await original_soft_delete(repository, entity_id, commit=False)
-
-    return soft_delete, calls
+    return project, bookings, equipments, shipments
 
 
 class TestProjectStatusAtomicityFailure:
-    """CAP-1, CAP-2 and CAP-5 failure scenarios."""
+    """Failure scenarios keep project status and all children intact."""
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         'target_status',
         [ProjectStatus.COMPLETED, ProjectStatus.CANCELLED],
     )
-    async def test_failed_second_booking_soft_delete_rolls_back_all_changes(
+    async def test_failed_project_update_rolls_back_without_touching_children(
         self,
         async_client: AsyncClient,
         db_session: AsyncSession,
@@ -161,8 +181,9 @@ class TestProjectStatusAtomicityFailure:
         test_client: Client,
         target_status: ProjectStatus,
     ) -> None:
-        """A failure on the second booking leaves project and bookings intact."""
+        """A failed project write leaves status, bookings and equipment intact."""
         project = await create_project(db_session, test_client)
+        shipment = await create_shipment(db_session, test_client, project)
         equipment_one = await create_equipment(db_session)
         equipment_two = await create_equipment(db_session)
         booking_one = await create_booking(
@@ -170,6 +191,7 @@ class TestProjectStatusAtomicityFailure:
             test_client,
             equipment_one,
             project,
+            shipment,
             BookingStatus.ACTIVE,
             FIRST_RETURN_DATE,
         )
@@ -178,11 +200,13 @@ class TestProjectStatusAtomicityFailure:
             test_client,
             equipment_two,
             project,
+            shipment,
             BookingStatus.CONFIRMED,
             SECOND_RETURN_DATE,
         )
 
         project_id = project.id
+        shipment_id = shipment.id
         expected_project_status = project.status
         expected_bookings = {
             booking.id: (
@@ -201,30 +225,33 @@ class TestProjectStatusAtomicityFailure:
 
         commit_spy = AsyncMock(wraps=db_session.commit)
         rollback_spy = AsyncMock(wraps=db_session.rollback)
-        failing_soft_delete, calls = make_failing_second_soft_delete()
+
+        async def failing_update_project(
+            repository: ProjectRepository,
+            project_id: int,
+            update_data: Dict[str, Any],
+        ) -> Any:
+            raise RuntimeError('injected project update failure')
 
         with (
             patch.object(db_session, 'commit', commit_spy),
             patch.object(db_session, 'rollback', rollback_spy),
-            patch.object(BaseRepository, 'soft_delete', failing_soft_delete),
+            patch.object(ProjectRepository, 'update_project', failing_update_project),
         ):
-            with pytest.raises(
-                RuntimeError, match='injected second soft_delete failure'
-            ):
+            with pytest.raises(RuntimeError, match='injected project update failure'):
                 await async_client.patch(
                     f'/api/v1/projects/{project_id}',
                     json={'status': target_status.value},
                 )
 
-        assert calls['count'] == 2
-
-        project_state, booking_states, equipment_states = await load_state(
-            engine,
-            project_id,
-            booking_ids,
-            equipment_ids,
-        )
+        (
+            project_state,
+            booking_states,
+            equipment_states,
+            shipment_states,
+        ) = await load_state(engine, project_id, booking_ids, equipment_ids)
         assert project_state.status == expected_project_status
+        assert shipment_states[shipment_id].deleted_at is None
         for booking_id, (
             booking_status,
             deleted_at,
@@ -242,7 +269,7 @@ class TestProjectStatusAtomicityFailure:
 
 
 class TestProjectStatusAtomicitySuccess:
-    """CAP-4 and CAP-5 success scenarios."""
+    """Project status changes do not cascade to shipments or bookings."""
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('method', ['put', 'patch'])
@@ -250,11 +277,7 @@ class TestProjectStatusAtomicitySuccess:
         'target_status',
         [ProjectStatus.COMPLETED, ProjectStatus.CANCELLED],
     )
-    @pytest.mark.parametrize(
-        'final_status',
-        [BookingStatus.COMPLETED, BookingStatus.CANCELLED],
-    )
-    async def test_successful_cascade_archives_bookings_atomically(
+    async def test_project_status_change_leaves_children_untouched(
         self,
         async_client: AsyncClient,
         db_session: AsyncSession,
@@ -262,10 +285,10 @@ class TestProjectStatusAtomicitySuccess:
         test_client: Client,
         method: str,
         target_status: ProjectStatus,
-        final_status: BookingStatus,
     ) -> None:
-        """Successful completion/cancellation applies the cascade in one commit."""
+        """Changing project status updates only the project in one commit."""
         project = await create_project(db_session, test_client)
+        shipment = await create_shipment(db_session, test_client, project)
         equipment_one = await create_equipment(db_session)
         equipment_two = await create_equipment(db_session)
         booking_one = await create_booking(
@@ -273,6 +296,7 @@ class TestProjectStatusAtomicitySuccess:
             test_client,
             equipment_one,
             project,
+            shipment,
             BookingStatus.ACTIVE,
             FIRST_RETURN_DATE,
         )
@@ -281,12 +305,15 @@ class TestProjectStatusAtomicitySuccess:
             test_client,
             equipment_two,
             project,
-            final_status,
+            shipment,
+            BookingStatus.CONFIRMED,
             SECOND_RETURN_DATE,
         )
         project_id = project.id
+        shipment_id = shipment.id
         booking_one_id = booking_one.id
         booking_two_id = booking_two.id
+        original_shipment_status = shipment.status
         original_equipment_statuses = {
             equipment_one.id: equipment_one.status,
             equipment_two.id: equipment_two.status,
@@ -309,22 +336,15 @@ class TestProjectStatusAtomicitySuccess:
         payload = response.json()
         assert payload['id'] == project_id
         assert payload['status'] == target_status.value
-        if method == 'patch':
-            assert len(payload['bookings']) == 2
-            response_bookings = {item['id']: item for item in payload['bookings']}
-            assert set(response_bookings) == {booking_one_id, booking_two_id}
-            assert (
-                response_bookings[booking_one_id]['booking_status']
-                == BookingStatus.COMPLETED.value
-            )
-            assert (
-                response_bookings[booking_two_id]['booking_status']
-                == final_status.value
-            )
         assert commit_spy.await_count == 1
         assert rollback_spy.await_count == 0
 
-        project_state, booking_states, equipment_states = await load_state(
+        (
+            project_state,
+            booking_states,
+            equipment_states,
+            shipment_states,
+        ) = await load_state(
             engine,
             project_id,
             [booking_one_id, booking_two_id],
@@ -332,14 +352,18 @@ class TestProjectStatusAtomicitySuccess:
         )
         assert project_state.status == target_status
 
+        stored_shipment = shipment_states[shipment_id]
+        assert stored_shipment.status == original_shipment_status
+        assert stored_shipment.deleted_at is None
+
         stored_booking_one = booking_states[booking_one_id]
-        assert stored_booking_one.booking_status == BookingStatus.COMPLETED
-        assert stored_booking_one.deleted_at is not None
+        assert stored_booking_one.booking_status == BookingStatus.ACTIVE
+        assert stored_booking_one.deleted_at is None
         assert stored_booking_one.actual_return_date == FIRST_RETURN_DATE
 
         stored_booking_two = booking_states[booking_two_id]
-        assert stored_booking_two.booking_status == final_status
-        assert stored_booking_two.deleted_at is not None
+        assert stored_booking_two.booking_status == BookingStatus.CONFIRMED
+        assert stored_booking_two.deleted_at is None
         assert stored_booking_two.actual_return_date == SECOND_RETURN_DATE
 
         for equipment_id, status in original_equipment_statuses.items():
@@ -350,7 +374,7 @@ class TestProjectStatusAtomicitySuccess:
         'target_status',
         [ProjectStatus.COMPLETED, ProjectStatus.CANCELLED],
     )
-    async def test_cascade_leaves_other_project_booking_untouched(
+    async def test_status_change_leaves_other_project_untouched(
         self,
         async_client: AsyncClient,
         db_session: AsyncSession,
@@ -358,9 +382,11 @@ class TestProjectStatusAtomicitySuccess:
         test_client: Client,
         target_status: ProjectStatus,
     ) -> None:
-        """Cascade applies only to bookings of the target project."""
+        """Status transition applies only to the target project."""
         project = await create_project(db_session, test_client)
         other_project = await create_project(db_session, test_client)
+        target_shipment = await create_shipment(db_session, test_client, project)
+        other_shipment = await create_shipment(db_session, test_client, other_project)
         target_equipment = await create_equipment(db_session)
         other_equipment = await create_equipment(db_session)
         target_booking = await create_booking(
@@ -368,6 +394,7 @@ class TestProjectStatusAtomicitySuccess:
             test_client,
             target_equipment,
             project,
+            target_shipment,
             BookingStatus.ACTIVE,
             FIRST_RETURN_DATE,
         )
@@ -376,6 +403,7 @@ class TestProjectStatusAtomicitySuccess:
             test_client,
             other_equipment,
             other_project,
+            other_shipment,
             BookingStatus.ACTIVE,
             SECOND_RETURN_DATE,
         )
@@ -389,20 +417,19 @@ class TestProjectStatusAtomicitySuccess:
         )
 
         assert response.status_code == 200, response.text
-        project_state, booking_states, _ = await load_state(
+        project_state, booking_states, _, _ = await load_state(
             engine,
             project_id,
             [target_booking_id, other_booking_id],
             [],
         )
         assert project_state.status == target_status
-        assert booking_states[target_booking_id].booking_status == (
-            BookingStatus.COMPLETED
-        )
-        assert booking_states[target_booking_id].deleted_at is not None
-        other_booking_state = booking_states[other_booking_id]
-        assert other_booking_state.booking_status == BookingStatus.ACTIVE
-        assert other_booking_state.deleted_at is None
+        target_state = booking_states[target_booking_id]
+        assert target_state.booking_status == BookingStatus.ACTIVE
+        assert target_state.deleted_at is None
+        other_state = booking_states[other_booking_id]
+        assert other_state.booking_status == BookingStatus.ACTIVE
+        assert other_state.deleted_at is None
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -417,7 +444,7 @@ class TestProjectStatusAtomicitySuccess:
         test_client: Client,
         target_status: ProjectStatus,
     ) -> None:
-        """A project without bookings completes or cancels in one commit."""
+        """A project without bookings transitions in one commit."""
         project = await create_project(db_session, test_client)
         project_id = project.id
         commit_spy = AsyncMock(wraps=db_session.commit)
@@ -440,5 +467,5 @@ class TestProjectStatusAtomicitySuccess:
         assert commit_spy.await_count == 1
         assert rollback_spy.await_count == 0
 
-        project_state, _, _ = await load_state(engine, project_id, [], [])
+        project_state, _, _, _ = await load_state(engine, project_id, [], [])
         assert project_state.status == target_status

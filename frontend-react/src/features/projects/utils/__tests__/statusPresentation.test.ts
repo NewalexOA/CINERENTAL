@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { ProjectPaymentStatus, ProjectStatus } from '@/types/project';
+import { ProjectPaymentStatus, ProjectStatus, ShipmentStatus } from '@/types/project';
 import {
   getProjectPaymentStatusPresentation,
   getProjectStatusPresentation,
+  getShipmentStatusPresentation,
+  isShipmentMutableStatus,
 } from '../statusPresentation';
 
 describe('project status presentation', () => {
@@ -50,5 +52,45 @@ describe('project status presentation', () => {
       tone: 'success',
       dotClassName: 'bg-success',
     });
+  });
+});
+
+describe('shipment status presentation', () => {
+  it('maps every lifecycle status to its Russian label and tone', () => {
+    expect(getShipmentStatusPresentation(ShipmentStatus.BOOKED)).toEqual({
+      label: 'Бронь',
+      tone: 'neutral',
+    });
+    expect(getShipmentStatusPresentation(ShipmentStatus.ACTIVE)).toEqual({
+      label: 'Активен',
+      tone: 'success',
+    });
+    expect(getShipmentStatusPresentation(ShipmentStatus.OVERDUE)).toEqual({
+      label: 'Просрочено',
+      tone: 'warning',
+    });
+    expect(getShipmentStatusPresentation(ShipmentStatus.COMPLETED)).toEqual({
+      label: 'Завершен',
+      tone: 'info',
+    });
+    expect(getShipmentStatusPresentation(ShipmentStatus.CANCELLED)).toEqual({
+      label: 'Отменен',
+      tone: 'neutral',
+    });
+  });
+
+  it('falls back to a neutral tone for an unknown shipment status', () => {
+    expect(getShipmentStatusPresentation('UNKNOWN')).toEqual({
+      label: 'UNKNOWN',
+      tone: 'neutral',
+    });
+  });
+
+  it('allows date and position edits only for BOOKED, ACTIVE and OVERDUE', () => {
+    expect(isShipmentMutableStatus(ShipmentStatus.BOOKED)).toBe(true);
+    expect(isShipmentMutableStatus(ShipmentStatus.ACTIVE)).toBe(true);
+    expect(isShipmentMutableStatus(ShipmentStatus.OVERDUE)).toBe(true);
+    expect(isShipmentMutableStatus(ShipmentStatus.COMPLETED)).toBe(false);
+    expect(isShipmentMutableStatus(ShipmentStatus.CANCELLED)).toBe(false);
   });
 });

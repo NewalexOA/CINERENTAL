@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { equipmentService } from '../../../services/equipment';
 import { categoriesService } from '../../../services/categories';
+import { queryKeys } from '@/lib/queryKeys';
 import { Equipment, EquipmentCreate, EquipmentUpdate, EquipmentStatus } from '../../../types/equipment';
 import {
   Table,
@@ -19,17 +20,11 @@ import {
   SelectValue
 } from '../../../components/ui/select';
 import { Input } from '../../../components/ui/input';
-import {
-  Dialog,
-  DialogContent,
-} from '../../../components/ui/dialog';
 import { EquipmentFormDialog } from '../components/EquipmentFormDialog';
 import { EquipmentDeleteDialog } from '../components/EquipmentDeleteDialog';
 import { RentalStatusBadge } from '../components/RentalStatusBadge';
 import { equipmentStatusPresentation } from '../utils/statusPresentation';
-import { Plus, Search, QrCode, Pencil, Trash2, ScanLine } from 'lucide-react';
-import { useScanSession } from '../../scanner/hooks/useScanSession';
-import type { SessionItem } from '../../scanner/types/scanner.types';
+import { Plus, Search, QrCode, Pencil, Trash2 } from 'lucide-react';
 import { useState, useMemo, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -92,17 +87,16 @@ export default function EquipmentPage() {
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [editingEquipment, setEditingEquipment] = useState<Equipment | null>(null);
   const [deletingEquipment, setDeletingEquipment] = useState<Equipment | null>(null);
-  const [scanSessionEquipment, setScanSessionEquipment] = useState<Equipment | null>(null);
 
   const { data: categories } = useQuery({
-    queryKey: ['categories'],
+    queryKey: queryKeys.categories.all(),
     queryFn: categoriesService.getAll
   });
 
   const flattenedCategories = useMemo(() => categories ? flattenCategories(categories) : [], [categories]);
 
   const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ['equipment', page, size, search, status, categoryId],
+    queryKey: queryKeys.equipment.list({ page, size, search, status, categoryId }),
     queryFn: () => equipmentService.getPaginated({
       page,
       size,
@@ -116,7 +110,7 @@ export default function EquipmentPage() {
   const createMutation = useMutation({
     mutationFn: (data: EquipmentCreate) => equipmentService.create(data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['equipment'] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.equipment.all() });
       setIsCreateOpen(false);
       toast.success('Оборудование добавлено');
     },
@@ -129,7 +123,7 @@ export default function EquipmentPage() {
   const updateMutation = useMutation({
     mutationFn: ({ id, data }: { id: number; data: EquipmentUpdate }) => equipmentService.update(id, data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['equipment'] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.equipment.all() });
       setEditingEquipment(null);
       toast.success('Оборудование обновлено');
     },
@@ -142,7 +136,7 @@ export default function EquipmentPage() {
   const deleteMutation = useMutation({
     mutationFn: (id: number) => equipmentService.delete(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['equipment'] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.equipment.all() });
       setDeletingEquipment(null);
       toast.success('Оборудование удалено');
     },
@@ -151,41 +145,6 @@ export default function EquipmentPage() {
       console.error(err);
     }
   });
-
-  // Scan session
-  const { activeSession, addEquipment: addToSession } = useScanSession();
-
-  const handleAddToScanSession = (item: Equipment) => {
-    if (!activeSession) {
-      toast.error('Нет активной сессии сканирования. Откройте страницу сканера и создайте сессию.');
-      return;
-    }
-    setScanSessionEquipment(item);
-  };
-
-  const confirmAddToScanSession = () => {
-    if (!scanSessionEquipment || !activeSession) return;
-
-    const sessionItem: SessionItem = {
-      equipment_id: scanSessionEquipment.id,
-      name: scanSessionEquipment.name,
-      barcode: scanSessionEquipment.barcode,
-      serial_number: scanSessionEquipment.serial_number || null,
-      category_id: scanSessionEquipment.category_id,
-      category_name: scanSessionEquipment.category_name || scanSessionEquipment.category?.name || '',
-      quantity: 1,
-    };
-
-    const result = addToSession(sessionItem);
-    if (result === 'added') {
-      toast.success(`"${scanSessionEquipment.name}" добавлено в сессию`);
-    } else if (result === 'incremented') {
-      toast.success(`Количество "${scanSessionEquipment.name}" увеличено`);
-    } else if (result === 'duplicate') {
-      toast.warning(`"${scanSessionEquipment.name}" уже в сессии`);
-    }
-    setScanSessionEquipment(null);
-  };
 
   const handleSearchChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setSearchInput(e.target.value);
@@ -344,9 +303,6 @@ export default function EquipmentPage() {
                 </TableCell>
                 <TableCell className="py-1 text-right">
                   <div className="flex justify-end gap-1">
-                    <Button variant="ghost" size="icon" className="h-6 w-6 text-success hover:text-success/80" title="В сессию сканирования" onClick={() => handleAddToScanSession(item)}>
-                      <ScanLine className="h-3 w-3" />
-                    </Button>
                     <Button variant="ghost" size="icon" className="h-6 w-6" onClick={() => setEditingEquipment(item)}>
                       <Pencil className="h-3 w-3" />
                     </Button>
@@ -404,26 +360,6 @@ export default function EquipmentPage() {
         onConfirm={handleDelete}
         isLoading={deleteMutation.isPending}
       />
-
-      <Dialog open={!!scanSessionEquipment} onOpenChange={(val) => !val && setScanSessionEquipment(null)}>
-        <DialogContent className="sm:max-w-sm">
-          <div className="flex flex-col items-center text-center gap-5 pt-4 pb-2">
-            <p className="text-sm leading-relaxed">
-              Добавить <strong>{scanSessionEquipment?.name}</strong>
-              <br />
-              в сессию <strong>{activeSession?.name}</strong>?
-            </p>
-            <div className="flex gap-3 w-full">
-              <Button variant="outline" className="flex-1" onClick={() => setScanSessionEquipment(null)}>
-                Отмена
-              </Button>
-              <Button className="flex-1" onClick={confirmAddToScanSession}>
-                Добавить
-              </Button>
-            </div>
-          </div>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }

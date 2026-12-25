@@ -11,6 +11,8 @@ interface UseGlobalScanCaptureOptions {
   /** Called when a scan-looking buffer fails validation, so it is not lost silently. */
   onInvalid?: (barcode: string) => void;
   enabled?: boolean;
+  /** Target-based opt-out, e.g. header text fields where scans are not codes. */
+  shouldIgnore?: (target: EventTarget | null) => boolean;
 }
 
 /**
@@ -24,23 +26,31 @@ interface UseGlobalScanCaptureOptions {
 export function useGlobalScanCapture({
   onScan,
   onInvalid,
-  enabled = true
+  enabled = true,
+  shouldIgnore
 }: UseGlobalScanCaptureOptions): void {
   const buffer = useRef('');
   const lastKeyTime = useRef(0);
   const onScanRef = useRef(onScan);
   const onInvalidRef = useRef(onInvalid);
+  const shouldIgnoreRef = useRef(shouldIgnore);
 
   // Keep the latest callbacks without re-subscribing the listener on every render.
   useEffect(() => {
     onScanRef.current = onScan;
     onInvalidRef.current = onInvalid;
-  }, [onScan, onInvalid]);
+    shouldIgnoreRef.current = shouldIgnore;
+  }, [onScan, onInvalid, shouldIgnore]);
 
   useEffect(() => {
     if (!enabled) return;
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (shouldIgnoreRef.current?.(event.target)) {
+        buffer.current = '';
+        return;
+      }
+
       const now = Date.now();
       const gap = now - lastKeyTime.current;
 

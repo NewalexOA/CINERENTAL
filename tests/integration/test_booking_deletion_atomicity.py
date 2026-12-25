@@ -21,8 +21,13 @@ from backend.models import (
     Equipment,
     EquipmentStatus,
     PaymentStatus,
+    Project,
+    ProjectStatus,
+    Shipment,
+    ShipmentStatus,
 )
 from backend.repositories.base import BaseRepository
+from backend.repositories.booking import BookingRepository
 from backend.services.booking import BookingService
 from backend.services.equipment import EquipmentService
 
@@ -63,9 +68,36 @@ async def create_booking(
 ) -> Booking:
     """Create a booking with explicit status and quantity."""
     start_date = datetime.now(timezone.utc) + timedelta(days=1)
+    project = Project(
+        name=f'Booking deletion project {uuid4().hex[:8]}',
+        client_id=client.id,
+        start_date=start_date,
+        end_date=start_date + timedelta(days=7),
+        status=ProjectStatus.ACTIVE,
+    )
+    db_session.add(project)
+    await db_session.commit()
+    await db_session.refresh(project)
+
+    shipment = Shipment(
+        project_id=project.id,
+        number=1,
+        name=f'Booking deletion shipment {uuid4().hex[:8]}',
+        contact_client_id=client.id,
+        start_date=start_date,
+        end_date=start_date + timedelta(days=3),
+        status=ShipmentStatus.ACTIVE,
+    )
+    db_session.add(shipment)
+    await db_session.commit()
+    await db_session.refresh(shipment)
+
     booking = Booking(
         client_id=client.id,
         equipment_id=equipment.id,
+        project_id=project.id,
+        shipment_id=shipment.id,
+        contact_client_id=client.id,
         start_date=start_date,
         end_date=start_date + timedelta(days=3),
         booking_status=booking_status,
@@ -99,23 +131,19 @@ async def load_state(
     return bookings, equipments
 
 
-def make_recording_delete() -> Tuple[Any, Dict[str, Any]]:
-    """Wrap BaseRepository.delete to record the commit flag."""
-    original_delete = BaseRepository.delete
-    calls: Dict[str, Any] = {'count': 0, 'commit_args': []}
+def make_recording_soft_delete_position() -> Tuple[Any, Dict[str, Any]]:
+    """Wrap BookingRepository.soft_delete_position to record calls."""
+    original_soft_delete = BookingRepository.soft_delete_position
+    calls: Dict[str, Any] = {'count': 0}
 
-    async def delete(
-        repository: BaseRepository[Any],
-        entity_id: Any,
-        commit: bool = True,
+    async def soft_delete_position(
+        repository: BookingRepository,
+        booking_id: int,
     ) -> Any:
         calls['count'] += 1
-        calls['commit_args'].append(commit)
-        if commit:
-            return await original_delete(repository, entity_id)
-        return await original_delete(repository, entity_id, commit=False)
+        return await original_soft_delete(repository, booking_id)
 
-    return delete, calls
+    return soft_delete_position, calls
 
 
 def make_recording_update(
@@ -210,14 +238,16 @@ class TestBookingDeletionAtomicityFailure:
 
         commit_spy = AsyncMock(wraps=db_session.commit)
         rollback_spy = AsyncMock(wraps=db_session.rollback)
-        recording_delete, delete_calls = make_recording_delete()
+        recording_soft_delete, soft_delete_calls = make_recording_soft_delete_position()
         failing_update, update_calls = make_recording_update(fail_on_equipment=True)
         recording_change_status, change_status_calls = make_recording_change_status()
 
         with (
             patch.object(db_session, 'commit', commit_spy),
             patch.object(db_session, 'rollback', rollback_spy),
-            patch.object(BaseRepository, 'delete', recording_delete),
+            patch.object(
+                BookingRepository, 'soft_delete_position', recording_soft_delete
+            ),
             patch.object(BaseRepository, 'update', failing_update),
             patch.object(EquipmentService, 'change_status', recording_change_status),
         ):
@@ -237,8 +267,7 @@ class TestBookingDeletionAtomicityFailure:
         assert commit_spy.await_count == 0
         assert rollback_spy.await_count == 1
 
-        assert delete_calls['count'] == 1
-        assert delete_calls['commit_args'] == [False]
+        assert soft_delete_calls['count'] == 1
         assert change_status_calls['count'] == 1
         assert change_status_calls['commit_args'] == [False]
         assert update_calls['equipment_count'] == 1
@@ -277,22 +306,23 @@ class TestBookingDeletionAtomicitySuccess:
 
         commit_spy = AsyncMock(wraps=db_session.commit)
         rollback_spy = AsyncMock(wraps=db_session.rollback)
-        recording_delete, delete_calls = make_recording_delete()
+        recording_soft_delete, soft_delete_calls = make_recording_soft_delete_position()
         recording_update, update_calls = make_recording_update()
         recording_change_status, change_status_calls = make_recording_change_status()
 
         with (
             patch.object(db_session, 'commit', commit_spy),
             patch.object(db_session, 'rollback', rollback_spy),
-            patch.object(BaseRepository, 'delete', recording_delete),
+            patch.object(
+                BookingRepository, 'soft_delete_position', recording_soft_delete
+            ),
             patch.object(BaseRepository, 'update', recording_update),
             patch.object(EquipmentService, 'change_status', recording_change_status),
         ):
             response = await async_client.delete(f'/api/v1/bookings/{booking_id}')
 
         assert response.status_code == status.HTTP_204_NO_CONTENT, response.text
-        assert delete_calls['count'] == 1
-        assert delete_calls['commit_args'] == [False]
+        assert soft_delete_calls['count'] == 1
         assert change_status_calls['count'] == 1
         assert change_status_calls['equipment_ids'] == [equipment_id]
         assert change_status_calls['exclude_booking_ids'] == [booking_id]
@@ -307,7 +337,9 @@ class TestBookingDeletionAtomicitySuccess:
             [booking_id, other_booking_id],
             [equipment_id, other_equipment_id],
         )
-        assert booking_id not in bookings
+        stored_booking = bookings[booking_id]
+        assert stored_booking.deleted_at is not None
+        assert stored_booking.removed_from_shipment_at == stored_booking.deleted_at
         assert equipments[equipment_id].status == EquipmentStatus.AVAILABLE
         assert other_booking_id in bookings
         stored_other_booking = bookings[other_booking_id]
@@ -316,7 +348,7 @@ class TestBookingDeletionAtomicitySuccess:
         assert equipments[other_equipment_id].status == EquipmentStatus.RENTED
 
         repeated_response = await async_client.delete(f'/api/v1/bookings/{booking_id}')
-        assert repeated_response.status_code == status.HTTP_404_NOT_FOUND
+        assert repeated_response.status_code == status.HTTP_204_NO_CONTENT
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -354,7 +386,9 @@ class TestBookingDeletionAtomicitySuccess:
         bookings, equipments = await load_state(
             engine, [first_id, second_id], [equipment_id]
         )
-        assert first_id not in bookings
+        stored_first = bookings[first_id]
+        assert stored_first.deleted_at is not None
+        assert stored_first.removed_from_shipment_at == stored_first.deleted_at
         assert second_id in bookings
         stored_second = bookings[second_id]
         for field, expected_value in expected_second.items():
@@ -367,8 +401,10 @@ class TestBookingDeletionAtomicitySuccess:
         bookings_after, equipments_after = await load_state(
             engine, [first_id, second_id], [equipment_id]
         )
-        assert first_id not in bookings_after
-        assert second_id not in bookings_after
+        for booking_id in (first_id, second_id):
+            stored = bookings_after[booking_id]
+            assert stored.deleted_at is not None
+            assert stored.removed_from_shipment_at == stored.deleted_at
         assert equipments_after[equipment_id].status == EquipmentStatus.AVAILABLE
 
     @pytest.mark.asyncio
@@ -413,7 +449,9 @@ class TestBookingDeletionAtomicitySuccess:
         assert rollback_spy.await_count == 0
 
         bookings, equipments = await load_state(engine, [booking_id], [equipment_id])
-        assert booking_id not in bookings
+        stored_booking = bookings[booking_id]
+        assert stored_booking.deleted_at is not None
+        assert stored_booking.removed_from_shipment_at == stored_booking.deleted_at
         assert equipments[equipment_id].status == EquipmentStatus.RENTED
 
     @pytest.mark.asyncio

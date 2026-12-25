@@ -14,6 +14,9 @@ from backend.models import (
     DocumentType,
     Equipment,
     EquipmentStatus,
+    Project,
+    Shipment,
+    ShipmentStatus,
 )
 from backend.services import (
     BookingService,
@@ -94,6 +97,26 @@ class TestDocumentService:
         total_amount = float(300.00)
         deposit_amount = float(200.00)  # 20% of replacement cost
 
+        project = Project(
+            name='Test Project',
+            client_id=client.id,
+            start_date=start_date,
+            end_date=end_date,
+        )
+        db_session.add(project)
+        await db_session.flush()
+        shipment = Shipment(
+            project_id=project.id,
+            number=1,
+            name='Отгрузка №1',
+            contact_client_id=client.id,
+            start_date=start_date,
+            end_date=end_date,
+            status=ShipmentStatus.BOOKED,
+        )
+        db_session.add(shipment)
+        await db_session.commit()
+
         return await booking_service.create_booking(
             client_id=client.id,
             equipment_id=equipment.id,
@@ -101,6 +124,8 @@ class TestDocumentService:
             end_date=end_date,
             total_amount=total_amount,
             deposit_amount=deposit_amount,
+            project_id=project.id,
+            shipment_id=shipment.id,
             notes='Test booking',
         )
 

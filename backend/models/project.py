@@ -18,6 +18,7 @@ from backend.models.mixins import SoftDeleteMixin, TimestampMixin
 if TYPE_CHECKING:
     from backend.models.booking import Booking
     from backend.models.client import Client
+    from backend.models.shipment import Shipment
 
 
 class ProjectStatus(str, enum.Enum):
@@ -63,8 +64,8 @@ class Project(TimestampMixin, SoftDeleteMixin, Base):
         name: Project name
         description: Optional project description
         client_id: Reference to client
-        start_date: Project start date
-        end_date: Project end date
+        start_date: Planned project start date (optional)
+        end_date: Planned project end date (optional)
         status: Current project status
         payment_status: Payment status of the project
         notes: Optional project notes
@@ -80,10 +81,12 @@ class Project(TimestampMixin, SoftDeleteMixin, Base):
     client_id: Mapped[int] = mapped_column(
         ForeignKey('clients.id', ondelete='RESTRICT')
     )
-    start_date: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False
+    start_date: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
-    end_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    end_date: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     status: Mapped[ProjectStatus] = mapped_column(
         project_status_enum,
         default=ProjectStatus.DRAFT,
@@ -101,3 +104,4 @@ class Project(TimestampMixin, SoftDeleteMixin, Base):
     # Relationships
     client: Mapped['Client'] = relationship(back_populates='projects')
     bookings: Mapped[List['Booking']] = relationship(back_populates='project')
+    shipments: Mapped[List['Shipment']] = relationship(back_populates='project')

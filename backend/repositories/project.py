@@ -3,11 +3,11 @@
 This module provides repository functionality for Project model.
 """
 
-from datetime import datetime, timezone
-from typing import List, Optional, Tuple, Union, cast
+from datetime import datetime
+from typing import Any, List, Optional, Tuple, Union, cast
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 from sqlalchemy.sql import Select
@@ -19,8 +19,53 @@ from backend.models import (
     Project,
     ProjectPaymentStatus,
     ProjectStatus,
+    Shipment,
 )
 from backend.repositories.base import BaseRepository
+from backend.repositories.locking import lock_project_row
+
+
+def _project_matches_client(client_id: int) -> Any:
+    """Match a project by its main client or a non-deleted shipment contact.
+
+    Uses ``EXISTS`` so a project appears once regardless of how many shipments
+    match the client.
+    """
+    return or_(
+        Project.client_id == client_id,
+        exists(
+            select(Shipment.id).where(
+                Shipment.project_id == Project.id,
+                Shipment.deleted_at.is_(None),
+                Shipment.contact_client_id == client_id,
+            )
+        ).correlate(Project),
+    )
+
+
+def _escape_like(value: str) -> str:
+    """Escape LIKE wildcard characters in a user search term."""
+    return value.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+
+
+def _project_matches_search(search_term: str) -> Any:
+    """Match a project by its name or a non-deleted shipment name.
+
+    Uses ``EXISTS`` so a project appears once regardless of how many shipments
+    match the search term. Wildcard characters in the term are escaped, so the
+    search is a literal case-insensitive substring match.
+    """
+    pattern = f'%{_escape_like(search_term)}%'
+    return or_(
+        Project.name.ilike(pattern, escape='\\'),
+        exists(
+            select(Shipment.id).where(
+                Shipment.project_id == Project.id,
+                Shipment.deleted_at.is_(None),
+                Shipment.name.ilike(pattern, escape='\\'),
+            )
+        ).correlate(Project),
+    )
 
 
 class ProjectRepository(BaseRepository[Project]):
@@ -39,21 +84,27 @@ class ProjectRepository(BaseRepository[Project]):
         """
         super().__init__(session=session, model=self.model)
 
-    async def create(self, instance: Project, commit: bool = True) -> Project:
+    async def create(self, project: Project, commit: bool = False) -> Project:
         """Create new project.
 
         Args:
-            instance: Project to create
-            commit: Accepted for BaseRepository signature compatibility and
-                ignored; the caller owns the transaction.
+            project: Project to create
+            commit: Commit the transaction when True; default is flush-only.
 
         Returns:
             Created project
         """
-        self.session.add(instance)
-        await self.session.flush()
-        await self.session.refresh(instance)
-        return instance
+        try:
+            self.session.add(project)
+            await self.session.flush()
+            await self.session.refresh(project)
+            if commit:
+                await self.session.commit()
+            return project
+        except Exception:
+            if commit:
+                await self.session.rollback()
+            raise
 
     async def get_by_id(self, project_id: Union[int, UUID]) -> Optional[Project]:
         """Get project by ID.
@@ -69,6 +120,13 @@ class ProjectRepository(BaseRepository[Project]):
         )
         result = await self.session.execute(query)
         return result.scalars().first()
+
+    async def get_by_id_for_update(self, project_id: int) -> Optional[Project]:
+        """Lock and return a project row by ID, including soft-deleted rows.
+
+        The caller must check ``deleted_at`` after acquiring the lock.
+        """
+        return await lock_project_row(self.session, project_id)
 
     async def get_by_id_with_bookings(
         self, project_id: Union[int, UUID]
@@ -109,12 +167,14 @@ class ProjectRepository(BaseRepository[Project]):
         Args:
             limit: Maximum number of projects to return
             offset: Number of projects to skip
-            client_id: Filter by client ID
+            client_id: Filter by project main client ID or a non-deleted
+                shipment contact client ID
             status: Filter by project status
             payment_status: Filter by payment status
             start_date: Filter by start date
             end_date: Filter by end date
-            query: Search by project name (case-insensitive)
+            query: Search by project name or non-deleted shipment name
+                (case-insensitive, wildcard characters are literal)
 
         Returns:
             Tuple of list of projects and total count
@@ -124,8 +184,9 @@ class ProjectRepository(BaseRepository[Project]):
 
         # Apply filters
         if client_id is not None:
-            query_obj = query_obj.where(Project.client_id == client_id)
-            count_query = count_query.where(Project.client_id == client_id)
+            client_filter = _project_matches_client(client_id)
+            query_obj = query_obj.where(client_filter)
+            count_query = count_query.where(client_filter)
 
         if status is not None:
             query_obj = query_obj.where(Project.status == status)
@@ -150,12 +211,14 @@ class ProjectRepository(BaseRepository[Project]):
 
         # Add search filter
         if query is not None and query.strip():
-            search_filter = Project.name.ilike(f'%{query.strip()}%')
+            search_filter = _project_matches_search(query.strip())
             query_obj = query_obj.where(search_filter)
             count_query = count_query.where(search_filter)
 
-        # Add client relationship for response
-        query_obj = query_obj.join(Client).add_columns(Client.name.label('client_name'))
+        # Add client name for response
+        query_obj = query_obj.join(Client).add_columns(
+            Client.name.label('client_name'),
+        )
 
         # Apply pagination
         query_obj = query_obj.limit(limit).offset(offset)
@@ -170,7 +233,7 @@ class ProjectRepository(BaseRepository[Project]):
 
         for record in records:
             project = record[0]
-            project.client_name = record.client_name
+            project.client_name = record[1]
             projects.append(project)
 
         total = cast(int, count_result.scalar())
@@ -214,24 +277,33 @@ class ProjectRepository(BaseRepository[Project]):
         """Get a paginatable query for projects with optional filtering.
 
         Args:
-            client_id: Filter by client ID
+            client_id: Filter by project main client ID or a non-deleted
+                shipment contact client ID
             status: Filter by project status
             payment_status: Filter by payment status
             start_date: Filter by start date
             end_date: Filter by end date
             include_deleted: Whether to include deleted projects
-            query: Search by project name (case-insensitive)
+            query: Search by project name or non-deleted shipment name
+                (case-insensitive, wildcard characters are literal)
 
         Returns:
             SQLAlchemy Select query object
         """
-        query_obj = select(Project).join(Client).options(joinedload(Project.client))
+        query_obj = (
+            select(
+                Project,
+                Client.name.label('client_name'),
+            )
+            .join(Client)
+            .options(joinedload(Project.client))
+        )
 
         if not include_deleted:
             query_obj = query_obj.where(Project.deleted_at.is_(None))
 
         if client_id is not None:
-            query_obj = query_obj.where(Project.client_id == client_id)
+            query_obj = query_obj.where(_project_matches_client(client_id))
 
         if status is not None:
             query_obj = query_obj.where(Project.status == status)
@@ -250,29 +322,37 @@ class ProjectRepository(BaseRepository[Project]):
 
         # Add search filter
         if query is not None and query.strip():
-            search_filter = Project.name.ilike(f'%{query.strip()}%')
-            query_obj = query_obj.where(search_filter)
+            query_obj = query_obj.where(_project_matches_search(query.strip()))
 
         query_obj = query_obj.order_by(Project.created_at.desc())
 
         return query_obj
 
-    async def delete(self, id: Union[int, UUID], commit: bool = True) -> bool:
-        """Soft delete project.
+    async def delete(self, project_id: Union[int, UUID], commit: bool = False) -> bool:
+        """Soft delete a live project using the server clock.
+
+        Already deleted projects are left untouched, so an earlier
+        ``deleted_at`` is never overwritten. Default is flush-only so the
+        caller owns the transaction; pass ``commit=True`` to commit here.
 
         Args:
-            id: Project ID
-            commit: Accepted for BaseRepository signature compatibility and
-                ignored; the caller owns the transaction.
+            project_id: Project ID
+            commit: Commit the transaction when True; default is flush-only.
 
         Returns:
-            True if project was deleted, False otherwise
+            True if a live project was marked deleted, False otherwise
         """
-        project = await self.get_by_id(id)
-        if project is None:
-            return False
-
-        # Use soft delete instead of physical deletion
-        project.deleted_at = datetime.now(timezone.utc)
+        stmt = (
+            update(Project)
+            .where(
+                Project.id == project_id,
+                Project.deleted_at.is_(None),
+            )
+            .values(deleted_at=func.now())
+            .execution_options(synchronize_session=False)
+        )
+        result = await self.session.execute(stmt)
         await self.session.flush()
-        return True
+        if commit:
+            await self.session.commit()
+        return bool(getattr(result, 'rowcount', 0))

@@ -3,10 +3,10 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title id="document-title">{{ project.name }}_{{ client.name }}_{{ project.start_date | format_date }}-{{ project.end_date | format_date }}</title>
+    <title id="document-title">{{ project.name }}_{{ shipment.name }}_{{ client.name }}_{{ (shipment.start_date | format_date) or '—' }}-{{ (shipment.end_date | format_date) or '—' }}</title>
     <link rel="stylesheet" href="{{ url_for('static', path='css/print.css') }}">
 </head>
-<body data-project-name="{{ project.name }}" data-client-name="{{ client.name }}" data-start-date="{{ project.start_date }}" data-end-date="{{ project.end_date }}">
+<body data-project-name="{{ project.name }}" data-shipment-name="{{ shipment.name }}" data-client-name="{{ client.name }}" data-start-date="{{ shipment.start_date or '' }}" data-end-date="{{ shipment.end_date or '' }}">
     <div class="print-container">
         <!-- Header -->
         <header class="print-header">
@@ -16,6 +16,7 @@
             </div>
             <div class="header-col header-col-details">
                 <h2 class="project-title">ПРОЕКТ: {{ project.name }}</h2>
+                <h3 class="shipment-title">ОТГРУЗКА: {{ shipment.name }}</h3>
                 <div class="project-details">
                     <div class="detail-row">
                         <span class="detail-label">Клиент:</span>
@@ -27,15 +28,15 @@
                     </div>
                     <div class="detail-row">
                         <span class="detail-label">Период:</span>
-                        <span class="detail-value">{{ project.start_date | format_date }} - {{ project.end_date | format_date }}</span>
+                        <span class="detail-value">{{ (shipment.start_date | format_date) or '—' }} - {{ (shipment.end_date | format_date) or '—' }}</span>
                     </div>
                 </div>
             </div>
             <div class="header-col header-col-description">
-                {% if project.description %}
+                {% if shipment.description %}
                 <div class="description-block">
                     <div class="description-label-block">Описание:</div>
-                    <div class="description-value">{{ project.description }}</div>
+                    <div class="description-value">{{ shipment.description }}</div>
                 </div>
                 {% endif %}
             </div>
@@ -112,10 +113,10 @@
             <div class="summary-info">
                 <p>Всего позиций: <strong>{{ total_items }}</strong></p>
 
-                {% if project.notes %}
+                {% if shipment.notes %}
                 <div class="notes-section">
                     <h4>Примечания:</h4>
-                    <p>{{ project.notes }}</p>
+                    <p>{{ shipment.notes }}</p>
                 </div>
                 {% endif %}
             </div>

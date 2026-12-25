@@ -1,5 +1,5 @@
 import type { StatusTone } from '@/design-system/components/StatusBadge';
-import { ProjectPaymentStatus, ProjectStatus } from '@/types/project';
+import { ProjectPaymentStatus, ProjectStatus, ShipmentStatus } from '@/types/project';
 
 export interface ProjectStatusPresentation {
   label: string;
@@ -21,6 +21,34 @@ export function getProjectStatusPresentation(
       label: status,
       tone: 'neutral',
     }
+  );
+}
+
+export const shipmentStatusPresentation: Record<ShipmentStatus, ProjectStatusPresentation> = {
+  [ShipmentStatus.BOOKED]: { label: 'Бронь', tone: 'neutral' },
+  [ShipmentStatus.ACTIVE]: { label: 'Активен', tone: 'success' },
+  [ShipmentStatus.OVERDUE]: { label: 'Просрочено', tone: 'warning' },
+  [ShipmentStatus.COMPLETED]: { label: 'Завершен', tone: 'info' },
+  [ShipmentStatus.CANCELLED]: { label: 'Отменен', tone: 'neutral' },
+};
+
+export function getShipmentStatusPresentation(
+  status: string,
+): ProjectStatusPresentation {
+  return (
+    shipmentStatusPresentation[status as ShipmentStatus] ?? {
+      label: status,
+      tone: 'neutral',
+    }
+  );
+}
+
+/** Statuses whose dates and positions can still be edited. */
+export function isShipmentMutableStatus(status: ShipmentStatus | string): boolean {
+  return (
+    status === ShipmentStatus.BOOKED ||
+    status === ShipmentStatus.ACTIVE ||
+    status === ShipmentStatus.OVERDUE
   );
 }
 

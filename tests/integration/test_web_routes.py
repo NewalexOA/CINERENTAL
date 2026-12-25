@@ -48,18 +48,18 @@ async def test_project_detail_page_renders(
     assert response.status_code == status.HTTP_200_OK
     assert response.headers['content-type'].startswith('text/html')
     assert test_project.name in response.text
+    # Legacy card print button opened the removed project print route.
+    assert 'printProjectBtn' not in response.text
+    assert f'/projects/{test_project.id}/print' not in response.text
 
 
-async def test_project_print_page_renders(
+async def test_project_print_page_removed(
     async_client: AsyncClient,
     test_project: Project,
 ) -> None:
-    """Test that the printable project form renders."""
+    """Old project-level printable page is removed in story 2."""
     response = await async_client.get(f'/projects/{test_project.id}/print')
-
-    assert response.status_code == status.HTTP_200_OK
-    assert response.headers['content-type'].startswith('text/html')
-    assert test_project.name in response.text
+    assert response.status_code == status.HTTP_404_NOT_FOUND
 
 
 # A missing project id is not covered: its error branch cannot render, which

@@ -24,6 +24,8 @@ from backend.models import (
     Equipment,
     EquipmentStatus,
     PaymentStatus,
+    Project,
+    Shipment,
 )
 from backend.services.booking import BookingService
 from backend.services.category import CategoryService
@@ -51,7 +53,12 @@ class TestBookingProcess:
 
     @async_test
     async def test_booking_status_transitions(
-        self, services: Dict[str, Any], test_client: Client, test_equipment: Equipment
+        self,
+        services: Dict[str, Any],
+        test_client: Client,
+        test_equipment: Equipment,
+        test_project: Project,
+        test_shipment: Shipment,
     ) -> None:
         """Test that booking status transitions work correctly."""
         # Arrange
@@ -69,6 +76,8 @@ class TestBookingProcess:
             end_date=end_date,
             total_amount=total_amount,
             deposit_amount=deposit_amount,
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
         )
 
         # Add required documents
@@ -118,7 +127,12 @@ class TestBookingProcess:
 
     @async_test
     async def test_payment_processing(
-        self, services: Dict[str, Any], test_client: Client, test_equipment: Equipment
+        self,
+        services: Dict[str, Any],
+        test_client: Client,
+        test_equipment: Equipment,
+        test_project: Project,
+        test_shipment: Shipment,
     ) -> None:
         """Test that payment processing works correctly."""
         # Arrange
@@ -136,6 +150,8 @@ class TestBookingProcess:
             end_date=end_date,
             total_amount=total_amount,
             deposit_amount=deposit_amount,
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
         )
 
         # Process deposit paymen
@@ -164,7 +180,12 @@ class TestBookingProcess:
 
     @async_test
     async def test_document_workflow(
-        self, services: Dict[str, Any], test_client: Client, test_equipment: Equipment
+        self,
+        services: Dict[str, Any],
+        test_client: Client,
+        test_equipment: Equipment,
+        test_project: Project,
+        test_shipment: Shipment,
     ) -> None:
         """Test that document workflow works correctly."""
         # Arrange
@@ -182,6 +203,8 @@ class TestBookingProcess:
             end_date=end_date,
             total_amount=total_amount,
             deposit_amount=deposit_amount,
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
         )
 
         # Create contrac
@@ -272,6 +295,8 @@ class TestBookingLifecycle:
         db_session: AsyncSession,
         test_client: Client,
         test_equipment: Equipment,
+        test_project: Project,
+        test_shipment: Shipment,
         booking_service: BookingService,
         equipment_service: EquipmentService,
     ) -> None:
@@ -288,6 +313,8 @@ class TestBookingLifecycle:
             end_date=end_date,
             total_amount=300.0,
             deposit_amount=100.0,
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
             notes='Test booking',
         )
         assert booking.booking_status == BookingStatus.ACTIVE
@@ -317,6 +344,8 @@ class TestBookingLifecycle:
         db_session: AsyncSession,
         test_client: Client,
         test_equipment: Equipment,
+        test_project: Project,
+        test_shipment: Shipment,
         booking_service: BookingService,
         equipment_service: EquipmentService,
     ) -> None:
@@ -345,6 +374,8 @@ class TestBookingLifecycle:
                 end_date=end_date,
                 total_amount=300.0,
                 deposit_amount=100.0,
+                project_id=test_project.id,
+                shipment_id=test_shipment.id,
             )
 
         # Make equipment available
@@ -361,6 +392,8 @@ class TestBookingLifecycle:
             end_date=end_date,
             total_amount=300.0,
             deposit_amount=100.0,
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
         )
         assert booking.booking_status == BookingStatus.ACTIVE
 
@@ -529,6 +562,8 @@ class TestEquipmentBusinessRules:
         services: Dict[str, Any],
         test_client: Client,
         test_equipment: Equipment,
+        test_project: Project,
+        test_shipment: Shipment,
     ) -> None:
         """Test complete equipment lifecycle with business rules."""
         equipment_service = services['equipment']
@@ -571,6 +606,8 @@ class TestEquipmentBusinessRules:
             end_date=end_date,
             total_amount=300.00,
             deposit_amount=200.00,
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
         )
 
         # Cannot retire equipment with active booking
@@ -599,6 +636,8 @@ class TestEquipmentBusinessRules:
         services: Dict[str, Any],
         test_client: Client,
         test_equipment: Equipment,
+        test_project: Project,
+        test_shipment: Shipment,
     ) -> None:
         """Test equipment availability business rules."""
         equipment_service = services['equipment']
@@ -617,6 +656,8 @@ class TestEquipmentBusinessRules:
             end_date=end_date,
             total_amount=300.00,
             deposit_amount=200.00,
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
         )
 
         # Set payment status to PAID to make booking fully active and
@@ -639,6 +680,8 @@ class TestEquipmentBusinessRules:
                 end_date=end_date + timedelta(days=1),
                 total_amount=300.00,
                 deposit_amount=200.00,
+                project_id=test_project.id,
+                shipment_id=test_shipment.id,
             )
 
         # Check availability through service

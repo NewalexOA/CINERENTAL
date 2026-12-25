@@ -784,6 +784,8 @@ async def get_equipment_bookings_paginated(
                     id=booking.id,
                     equipment_id=booking.equipment_id,
                     project_id=booking.project_id,
+                    shipment_id=booking.shipment_id,
+                    contact_client_id=booking.contact_client_id,
                     client_id=booking.client_id,
                     start_date=booking.start_date,
                     end_date=booking.end_date,
@@ -803,6 +805,22 @@ async def get_equipment_bookings_paginated(
                             booking.project, 'name', booking.project_id, 'Project'
                         )
                         if booking.project_id
+                        else None
+                    ),
+                    shipment_name=_extract_safe_name(
+                        booking.shipment,
+                        'name',
+                        booking.shipment_id,
+                        'Shipment',
+                    ),
+                    contact_client_name=(
+                        _extract_safe_name(
+                            booking.contact_client,
+                            'name',
+                            booking.contact_client_id,
+                            'Client',
+                        )
+                        if booking.contact_client_id is not None
                         else None
                     ),
                     quantity=booking.quantity,

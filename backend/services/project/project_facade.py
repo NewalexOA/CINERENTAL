@@ -13,11 +13,11 @@ from backend.repositories import BookingRepository, ClientRepository, ProjectRep
 from backend.services.booking import BookingService
 from backend.services.project.formatters import FormattersOperations
 from backend.services.project.operations import (
-    AcceptanceOperations,
     BookingOperations,
     CrudOperations,
     QueryOperations,
 )
+from backend.services.project.operations.crud_operations import UNSET
 
 
 class ProjectService:
@@ -37,31 +37,25 @@ class ProjectService:
         self.crud_operations = CrudOperations(db_session)
         self.query_operations = QueryOperations(db_session)
         self.booking_operations = BookingOperations(db_session)
-        self.acceptance_operations = AcceptanceOperations(db_session)
         self.formatters_operations = FormattersOperations(db_session)
 
     async def create_project_with_bookings(
         self,
         name: str,
         client_id: int,
-        start_date: datetime,
-        end_date: datetime,
-        bookings: List[Dict[str, Any]],
+        start_date: Optional[datetime] = None,
+        end_date: Optional[datetime] = None,
+        bookings: Optional[List[Dict[str, Any]]] = None,
         description: Optional[str] = None,
         notes: Optional[str] = None,
     ) -> Project:
-        """Create new project with bookings.
-
-        This method creates a project and associated bookings in a single transaction.
-        If the project creation succeeds but some bookings fail, the transaction will
-        still be committed and the method will return the project with the successfully
-        created bookings.
+        """Create new project with optional shipments/bookings atomically.
 
         Args:
             name: Project name
             client_id: Client ID
-            start_date: Start date of project
-            end_date: End date of project
+            start_date: Planned start date of project (optional)
+            end_date: Planned end date of project (optional)
             bookings: List of booking data (equipment_id, start_date, end_date)
             description: Project description
             notes: Additional notes
@@ -73,13 +67,15 @@ class ProjectService:
             ValidationError: If validation fails
             NotFoundError: If client or equipment not found
             DateError: If date validation fails
+            DurationError: If booking duration is out of range
+            AvailabilityError: If equipment is unavailable
         """
         return await self.booking_operations.create_project_with_bookings(
             name=name,
             client_id=client_id,
             start_date=start_date,
             end_date=end_date,
-            bookings=bookings,
+            bookings=bookings or [],
             description=description,
             notes=notes,
         )
@@ -100,12 +96,14 @@ class ProjectService:
         Args:
             limit: Maximum number of projects to return
             offset: Number of projects to skip
-            client_id: Filter by client ID
+            client_id: Filter by project main client ID or a non-deleted
+                shipment contact client ID
             status: Filter by project status
             payment_status: Filter by payment status
             start_date: Filter by start date
             end_date: Filter by end date
-            query: Search by project name (case-insensitive)
+            query: Search by project name or non-deleted shipment name
+                (case-insensitive, wildcard characters are literal)
 
         Returns:
             Tuple of list of projects and total count
@@ -137,13 +135,15 @@ class ProjectService:
         """Get projects list query for pagination.
 
         Args:
-            client_id: Filter by client ID
+            client_id: Filter by project main client ID or a non-deleted
+                shipment contact client ID
             status: Filter by project status
             payment_status: Filter by payment status
             start_date: Filter by start date
             end_date: Filter by end date
             include_deleted: Whether to include deleted projects
-            query: Search by project name (case-insensitive)
+            query: Search by project name or non-deleted shipment name
+                (case-insensitive, wildcard characters are literal)
 
         Returns:
             SQLAlchemy query object
@@ -166,11 +166,11 @@ class ProjectService:
         project_id: int,
         name: Optional[str] = None,
         client_id: Optional[int] = None,
-        start_date: Optional[datetime] = None,
-        end_date: Optional[datetime] = None,
+        start_date: Any = UNSET,
+        end_date: Any = UNSET,
         status: Optional[ProjectStatus] = None,
-        description: Optional[str] = None,
-        notes: Optional[str] = None,
+        description: Any = UNSET,
+        notes: Any = UNSET,
     ) -> Project:
         """Update project.
 
@@ -221,8 +221,8 @@ class ProjectService:
         self,
         name: str,
         client_id: int,
-        start_date: datetime,
-        end_date: datetime,
+        start_date: Optional[datetime] = None,
+        end_date: Optional[datetime] = None,
         description: Optional[str] = None,
         notes: Optional[str] = None,
     ) -> Project:
@@ -269,74 +269,6 @@ class ProjectService:
             NotFoundError: If project not found
         """
         return await self.crud_operations.get_project(project_id, with_bookings)
-
-    async def add_booking_to_project(self, project_id: int, booking_id: int) -> Project:
-        """Add booking to project.
-
-        Args:
-            project_id: Project ID
-            booking_id: Booking ID
-
-        Returns:
-            Updated project
-
-        Raises:
-            NotFoundError: If project or booking not found
-        """
-        return await self.booking_operations.add_booking_to_project(
-            project_id, booking_id
-        )
-
-    async def remove_booking_from_project(
-        self, project_id: int, booking_id: int
-    ) -> Project:
-        """Remove booking from project.
-
-        Args:
-            project_id: Project ID
-            booking_id: Booking ID
-
-        Returns:
-            Updated project
-
-        Raises:
-            NotFoundError: If project or booking not found
-            ValidationError: If booking does not belong to project
-        """
-        return await self.booking_operations.remove_booking_from_project(
-            project_id, booking_id
-        )
-
-    async def apply_acceptance(
-        self,
-        project_id: int,
-        acceptance_date: datetime,
-        accepted_booking_ids: List[int],
-        reverted_booking_ids: List[int],
-        accepted_booking_dates: dict[int, datetime] | None = None,
-    ) -> Project:
-        """Apply equipment acceptance delta to project bookings atomically.
-
-        Args:
-            project_id: Project ID
-            acceptance_date: Date recorded as actual return date
-            accepted_booking_ids: Bookings to mark as accepted
-            reverted_booking_ids: Bookings whose acceptance to revert
-
-        Returns:
-            Project with bookings loaded
-
-        Raises:
-            NotFoundError: If project (or its equipment) not found
-            ValidationError: If the project status or booking set is invalid
-        """
-        return await self.acceptance_operations.apply_acceptance(
-            project_id=project_id,
-            acceptance_date=acceptance_date,
-            accepted_booking_ids=accepted_booking_ids,
-            reverted_booking_ids=reverted_booking_ids,
-            accepted_booking_dates=accepted_booking_dates,
-        )
 
     async def get_project_bookings(self, project_id: int) -> List[dict]:
         """Get bookings for project.

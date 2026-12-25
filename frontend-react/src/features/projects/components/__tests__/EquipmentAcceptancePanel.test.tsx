@@ -7,10 +7,19 @@ import { toast } from 'sonner';
 
 import { EquipmentAcceptancePanel } from '../EquipmentAcceptancePanel';
 import { ApiError } from '../../../../lib/axios';
+import { queryKeys } from '../../../../lib/queryKeys';
 import { Booking, BookingStatus, PaymentStatus } from '../../../../services/bookings';
-import { projectsService } from '../../../../services/projects';
-import { Project, ProjectStatus } from '../../../../types/project';
-import { draftKey, type AcceptanceDraft } from '../../utils/acceptanceDraft';
+import { shipmentsService } from '../../../../services/shipments';
+import { Project, ProjectStatus, ShipmentStatus } from '../../../../types/project';
+import type { ShipmentBooking, ShipmentWithBookings } from '../../../../types/shipment';
+import {
+  draftKey,
+  legacyProjectDraftKey,
+  type AcceptanceDraft,
+} from '../../utils/acceptanceDraft';
+
+const SHIPMENT_ID = 101;
+const OTHER_SHIPMENT_ID = 102;
 
 const todayMock = vi.hoisted(() => ({ value: new Date(2026, 4, 17, 12, 0, 0) }));
 vi.mock('../../utils/positionStatus', async (importOriginal) => {
@@ -118,6 +127,7 @@ function setWideLayout(wide: boolean) {
 function makeBooking(overrides: Partial<Booking> & Pick<Booking, 'id'>): Booking {
   return {
     project_id: 10,
+    shipment_id: 101,
     client_id: 1,
     equipment_id: overrides.id * 100,
     start_date: '2026-05-10T09:00:00Z',
@@ -151,7 +161,32 @@ function makeProject(overrides: Partial<Project> = {}): Project {
   };
 }
 
-function renderPanel(project: Project) {
+function makeShipment(
+  project: Project,
+  id = SHIPMENT_ID,
+  status?: ShipmentStatus,
+): ShipmentWithBookings {
+  return {
+    id,
+    project_id: project.id,
+    number: id === SHIPMENT_ID ? 1 : 2,
+    name: id === SHIPMENT_ID ? 'Отгрузка №1' : 'Отгрузка №2',
+    contact_client_id: project.client_id,
+    contact_client_name: project.client_name ?? '',
+    start_date: project.start_date ?? '2026-05-10T09:00:00Z',
+    end_date: project.end_date ?? '2026-05-17T12:00:00Z',
+    status: status ?? (project.status as unknown as ShipmentStatus),
+    bookings: (project.bookings ?? []).filter(
+      (booking) => booking.shipment_id == null || booking.shipment_id === id,
+    ) as unknown as ShipmentBooking[],
+  };
+}
+
+function renderPanel(
+  project: Project,
+  shipmentId = SHIPMENT_ID,
+  shipmentOverride?: ShipmentWithBookings,
+) {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false },
@@ -161,12 +196,14 @@ function renderPanel(project: Project) {
   const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
   const onDone = vi.fn();
   const onCancel = vi.fn();
+  const shipment = shipmentOverride ?? makeShipment(project, shipmentId);
 
   const renderTree = (nextProject: Project) => (
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
         <EquipmentAcceptancePanel
           project={nextProject}
+          shipment={shipmentOverride ?? makeShipment(nextProject, shipmentId)}
           onDone={onDone}
           onCancel={onCancel}
         />
@@ -180,6 +217,7 @@ function renderPanel(project: Project) {
     ...utils,
     queryClient,
     invalidateSpy,
+    shipment,
     onDone,
     onCancel,
     rerenderWith: (nextProject: Project) => utils.rerender(renderTree(nextProject)),
@@ -190,7 +228,7 @@ function renderPanel(project: Project) {
 const openPanel = () => screen.findByTestId('acceptance-list');
 
 function seedDraft(
-  projectId: number,
+  shipmentId: number,
   overrides: Partial<AcceptanceDraft> = {},
 ): AcceptanceDraft {
   const draft: AcceptanceDraft = {
@@ -200,12 +238,12 @@ function seedDraft(
     updated_at: new Date().toISOString(),
     ...overrides,
   };
-  localStorage.setItem(draftKey(projectId), JSON.stringify(draft));
+  localStorage.setItem(draftKey(shipmentId), JSON.stringify(draft));
   return draft;
 }
 
-function storedDraft(projectId = 10): AcceptanceDraft | null {
-  const raw = localStorage.getItem(draftKey(projectId));
+function storedDraft(shipmentId = SHIPMENT_ID): AcceptanceDraft | null {
+  const raw = localStorage.getItem(draftKey(shipmentId));
   return raw ? (JSON.parse(raw) as AcceptanceDraft) : null;
 }
 
@@ -318,20 +356,130 @@ afterEach(() => {
 });
 
 describe('EquipmentAcceptancePanel', () => {
-  it('renders the panel for ACTIVE and COMPLETED projects and refuses other statuses', async () => {
-    for (const status of [ProjectStatus.ACTIVE, ProjectStatus.COMPLETED]) {
-      const { unmount } = renderPanel(makeProject({ status }));
+  it('renders the panel for BOOKED, ACTIVE, OVERDUE and COMPLETED shipments and refuses CANCELLED', async () => {
+    for (const status of [
+      ShipmentStatus.BOOKED,
+      ShipmentStatus.ACTIVE,
+      ShipmentStatus.OVERDUE,
+      ShipmentStatus.COMPLETED,
+    ]) {
+      const project = makeProject();
+      const shipment = makeShipment(project, SHIPMENT_ID, status);
+      const { unmount } = renderPanel(project, SHIPMENT_ID, shipment);
       await openPanel();
       expect(screen.getByTestId('acceptance-list')).toBeInTheDocument();
       unmount();
     }
 
-    for (const status of [ProjectStatus.DRAFT, ProjectStatus.CANCELLED]) {
-      const { unmount } = renderPanel(makeProject({ status }));
-      expect(screen.queryByTestId('acceptance-list')).not.toBeInTheDocument();
-      expect(screen.getByText('Приёмка недоступна для этого проекта')).toBeInTheDocument();
-      unmount();
-    }
+    const project = makeProject();
+    renderPanel(
+      project,
+      SHIPMENT_ID,
+      makeShipment(project, SHIPMENT_ID, ShipmentStatus.CANCELLED),
+    );
+    expect(screen.queryByTestId('acceptance-list')).not.toBeInTheDocument();
+    expect(screen.getByText('Приёмка недоступна для этой отгрузки')).toBeInTheDocument();
+  });
+
+  it('uses the selected shipment status and positions instead of project fields', async () => {
+    const project = makeProject({
+      status: ProjectStatus.CANCELLED,
+      bookings: [makeBooking({ id: 1, equipment_name: 'Позиция проекта' })],
+    });
+    const shipment: ShipmentWithBookings = {
+      id: SHIPMENT_ID,
+      project_id: project.id,
+      number: 1,
+      name: 'Отгрузка №1',
+      contact_client_id: project.client_id,
+      contact_client_name: 'Черных Максим',
+      start_date: '2026-05-10T09:00:00Z',
+      end_date: '2026-05-17T12:00:00Z',
+      status: ShipmentStatus.ACTIVE,
+      bookings: [
+        {
+          ...makeBooking({ id: 2, equipment_name: 'Позиция отгрузки' }),
+          shipment_id: SHIPMENT_ID,
+        } as unknown as ShipmentBooking,
+      ],
+    };
+
+    renderPanel(project, SHIPMENT_ID, shipment);
+    await openPanel();
+
+    expect(row(2)).toBeInTheDocument();
+    expect(screen.getByText('Позиция отгрузки')).toBeInTheDocument();
+    expect(screen.queryByText('Позиция проекта')).not.toBeInTheDocument();
+  });
+
+  it('migrates the legacy project draft once on opening shipment number 1', async () => {
+    const project = makeProject({
+      bookings: [makeBooking({ id: 1 }), makeBooking({ id: 2 })],
+    });
+    const legacyKey = legacyProjectDraftKey(project.id);
+    const updatedAt = new Date().toISOString();
+    localStorage.setItem(
+      legacyKey,
+      JSON.stringify({
+        acceptance_date: '2026-05-16',
+        accepted_ids: [1, 999],
+        accepted_booking_dates: { 1: '2026-05-15', 999: '2026-05-16' },
+        reverted_ids: [],
+        updated_at: updatedAt,
+      }),
+    );
+
+    renderPanel(project);
+    await openPanel();
+
+    expect(localStorage.getItem(legacyKey)).toBeNull();
+    expect(storedDraft(SHIPMENT_ID)).toEqual({
+      acceptance_date: '2026-05-16',
+      accepted_ids: [1],
+      accepted_booking_dates: { 1: '2026-05-15' },
+      reverted_ids: [],
+      updated_at: updatedAt,
+    });
+    expect(clearMarkButton(1)).toHaveTextContent('Будет принято');
+  });
+
+  it('does not migrate the legacy draft while the shipment is unavailable', async () => {
+    const project = makeProject({
+      status: ProjectStatus.DRAFT,
+      bookings: [makeBooking({ id: 1 })],
+    });
+    const legacyKey = legacyProjectDraftKey(project.id);
+    const raw = JSON.stringify({
+      acceptance_date: '2026-05-16',
+      accepted_ids: [1],
+      reverted_ids: [],
+      updated_at: new Date().toISOString(),
+    });
+    localStorage.setItem(legacyKey, raw);
+
+    renderPanel(project);
+    await screen.findByText('Приёмка недоступна для этой отгрузки');
+
+    expect(localStorage.getItem(legacyKey)).toBe(raw);
+    expect(localStorage.getItem(draftKey(SHIPMENT_ID))).toBeNull();
+  });
+
+  it('does not touch the legacy project draft when opening another shipment', async () => {
+    const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
+    const legacyKey = legacyProjectDraftKey(project.id);
+    const raw = JSON.stringify({
+      acceptance_date: '2026-05-16',
+      accepted_ids: [1],
+      reverted_ids: [],
+      updated_at: '2026-05-16T09:00:00.000Z',
+    });
+    localStorage.setItem(legacyKey, raw);
+
+    renderPanel(project, OTHER_SHIPMENT_ID);
+    await openPanel();
+
+    expect(localStorage.getItem(legacyKey)).toBe(raw);
+    expect(localStorage.getItem(draftKey(OTHER_SHIPMENT_ID))).toBeNull();
   });
 
   it('starts the session from the project end date without an entry date dialog', async () => {
@@ -427,8 +575,8 @@ describe('EquipmentAcceptancePanel', () => {
       bookings: [makeBooking({ id: 1, equipment_name: 'Камера Sony' })],
     });
     const applySpy = vi
-      .spyOn(projectsService, 'applyAcceptance')
-      .mockResolvedValue(project);
+      .spyOn(shipmentsService, 'applyAcceptance')
+      .mockResolvedValue(makeShipment(project));
     const { invalidateSpy, onDone } = renderPanel(project);
     await openPanel();
 
@@ -445,15 +593,68 @@ describe('EquipmentAcceptancePanel', () => {
     fireEvent.click(submitButton());
 
     await waitFor(() =>
-      expect(applySpy).toHaveBeenCalledWith(project.id, {
+      expect(applySpy).toHaveBeenCalledWith(project.id, SHIPMENT_ID, {
         acceptance_date: '2026-05-17',
         accepted_booking_ids: [1],
         reverted_booking_ids: [],
       }),
     );
     await waitFor(() => expect(onDone).toHaveBeenCalled());
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['project', project.id] });
+    const expectedKeys: unknown[] = [
+      queryKeys.project.detail(project.id),
+      queryKeys.projects.all(),
+      queryKeys.shipments.list(project.id),
+      queryKeys.shipment.detail(project.id, SHIPMENT_ID),
+      queryKeys.shipment.bookings(project.id, SHIPMENT_ID),
+      queryKeys.bookings.all(),
+      queryKeys.equipment.history(100),
+      queryKeys.equipment.detail(100),
+    ];
+    for (const queryKey of expectedKeys) {
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey });
+    }
     expect(toast.success).toHaveBeenCalled();
+  });
+
+  it('invalidates equipment caches for cascade-affected positions from the response', async () => {
+    const project = makeProject({
+      bookings: [makeBooking({ id: 1, equipment_name: 'Камера Sony' })],
+    });
+    const shipment = makeShipment(project);
+    const cascadeAffected = makeBooking({
+      id: 2,
+      equipment_id: 200,
+      booking_status: BookingStatus.COMPLETED,
+      actual_return_date: '2026-05-17T00:00:00Z',
+    });
+    const updated = {
+      ...shipment,
+      bookings: [
+        ...(shipment.bookings ?? []),
+        cascadeAffected as unknown as ShipmentBooking,
+      ],
+    };
+    const applySpy = vi
+      .spyOn(shipmentsService, 'applyAcceptance')
+      .mockResolvedValue(updated);
+    const { invalidateSpy } = renderPanel(project);
+    await openPanel();
+
+    fireEvent.click(acceptButton(1));
+    fireEvent.click(submitButton());
+
+    await waitFor(() => expect(applySpy).toHaveBeenCalled());
+    for (const queryKey of [
+      queryKeys.shipments.list(project.id),
+      queryKeys.equipment.history(100),
+      queryKeys.equipment.detail(100),
+      queryKeys.equipment.history(200),
+      queryKeys.equipment.detail(200),
+    ]) {
+      await waitFor(() =>
+        expect(invalidateSpy).toHaveBeenCalledWith({ queryKey }),
+      );
+    }
   });
 
   it('names the action by database state and shows the session mark in the button', async () => {
@@ -542,8 +743,8 @@ describe('EquipmentAcceptancePanel', () => {
       ],
     });
     const applySpy = vi
-      .spyOn(projectsService, 'applyAcceptance')
-      .mockResolvedValue(project);
+      .spyOn(shipmentsService, 'applyAcceptance')
+      .mockResolvedValue(makeShipment(project));
     renderPanel(project);
     await openPanel();
 
@@ -559,7 +760,7 @@ describe('EquipmentAcceptancePanel', () => {
     fireEvent.click(submitButton());
 
     await waitFor(() =>
-      expect(applySpy).toHaveBeenCalledWith(project.id, {
+      expect(applySpy).toHaveBeenCalledWith(project.id, SHIPMENT_ID, {
         acceptance_date: '2026-05-17',
         accepted_booking_ids: [],
         reverted_booking_ids: [2],
@@ -570,8 +771,8 @@ describe('EquipmentAcceptancePanel', () => {
   it('disables the submit button when nothing is marked and never calls the service', async () => {
     const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
     const applySpy = vi
-      .spyOn(projectsService, 'applyAcceptance')
-      .mockResolvedValue(project);
+      .spyOn(shipmentsService, 'applyAcceptance')
+      .mockResolvedValue(makeShipment(project));
     renderPanel(project);
     await openPanel();
 
@@ -605,10 +806,10 @@ describe('EquipmentAcceptancePanel', () => {
     const project = makeProject({
       bookings: [makeBooking({ id: 1 })],
     });
-    vi.spyOn(projectsService, 'applyAcceptance').mockRejectedValue(
+    vi.spyOn(shipmentsService, 'applyAcceptance').mockRejectedValue(
       new Error('Бронь 1 недоступна для отката'),
     );
-    renderPanel(project);
+    const { invalidateSpy } = renderPanel(project);
     await openPanel();
 
     fireEvent.click(acceptButton(1));
@@ -617,6 +818,16 @@ describe('EquipmentAcceptancePanel', () => {
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith('Бронь 1 недоступна для отката'),
     );
+    for (const queryKey of [
+      queryKeys.project.detail(project.id),
+      queryKeys.shipments.list(project.id),
+      queryKeys.shipment.detail(project.id, SHIPMENT_ID),
+      queryKeys.shipment.bookings(project.id, SHIPMENT_ID),
+      queryKeys.equipment.history(100),
+      queryKeys.equipment.detail(100),
+    ]) {
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey });
+    }
     // A failed submit keeps the selection intact so the manager can retry.
     const markedButton = clearMarkButton(1);
     expect(markedButton).toHaveTextContent('Будет принято');
@@ -628,9 +839,9 @@ describe('EquipmentAcceptancePanel', () => {
   it('calls the service again on retry and completes after a successful submit', async () => {
     const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
     const applySpy = vi
-      .spyOn(projectsService, 'applyAcceptance')
+      .spyOn(shipmentsService, 'applyAcceptance')
       .mockRejectedValueOnce(new Error('Сервер недоступен'))
-      .mockResolvedValueOnce(project);
+      .mockResolvedValueOnce(makeShipment(project));
     const { onDone } = renderPanel(project);
     await openPanel();
 
@@ -674,12 +885,12 @@ describe('EquipmentAcceptancePanel', () => {
     expect(row(2)).toBeInTheDocument();
   });
 
-  it('shows the empty-project message when the project has no bookings', async () => {
+  it('shows the empty-shipment message when the shipment has no bookings', async () => {
     const project = makeProject({ bookings: [] });
     renderPanel(project);
     await openPanel();
 
-    expect(screen.getByText('В проекте нет позиций')).toBeInTheDocument();
+    expect(screen.getByText('В отгрузке нет позиций')).toBeInTheDocument();
     expect(screen.queryByText('Позиции не найдены')).not.toBeInTheDocument();
     expect(screen.getByTestId('acceptance-list')).toBeInTheDocument();
   });
@@ -804,8 +1015,8 @@ describe('EquipmentAcceptancePanel', () => {
       ],
     });
     const applySpy = vi
-      .spyOn(projectsService, 'applyAcceptance')
-      .mockResolvedValue(project);
+      .spyOn(shipmentsService, 'applyAcceptance')
+      .mockResolvedValue(makeShipment(project));
     renderPanel(project);
     await openPanel();
 
@@ -827,7 +1038,7 @@ describe('EquipmentAcceptancePanel', () => {
     fireEvent.click(submitButton());
 
     await waitFor(() =>
-      expect(applySpy).toHaveBeenCalledWith(project.id, {
+      expect(applySpy).toHaveBeenCalledWith(project.id, SHIPMENT_ID, {
         acceptance_date: '2026-05-20',
         accepted_booking_ids: [1],
         reverted_booking_ids: [],
@@ -859,7 +1070,7 @@ describe('EquipmentAcceptancePanel', () => {
 
     it('retains the dates of click and scan marks across a reload and submits once', async () => {
       const project = twoRows();
-      const apply = vi.spyOn(projectsService, 'applyAcceptance').mockResolvedValue(project);
+      const apply = vi.spyOn(shipmentsService, 'applyAcceptance').mockResolvedValue(makeShipment(project));
       const first = renderPanel(project);
       await openPanel();
       fireEvent.click(acceptButton(1));
@@ -881,7 +1092,7 @@ describe('EquipmentAcceptancePanel', () => {
       }
       fireEvent.click(submitButton());
       await waitFor(() => expect(apply).toHaveBeenCalledTimes(1));
-      expect(apply).toHaveBeenCalledWith(project.id, {
+      expect(apply).toHaveBeenCalledWith(project.id, SHIPMENT_ID, {
         acceptance_date: '2026-05-20',
         accepted_booking_ids: [1, 2],
         accepted_booking_dates: { 1: '2026-05-17', 2: '2026-05-20' },
@@ -1105,18 +1316,18 @@ describe('EquipmentAcceptancePanel', () => {
       scan('FOREIGN-1');
 
       await waitFor(() =>
-        expect(toast.error).toHaveBeenCalledWith('Позиция не из этого проекта'),
+        expect(toast.error).toHaveBeenCalledWith('Позиция не из этой отгрузки'),
       );
       expect(equipmentApiMock.getByBarcode).toHaveBeenCalledWith('FOREIGN-1');
       expect(feedbackMock.triggerFeedback).toHaveBeenLastCalledWith('not_found');
 
       const foreign = screen.getByTestId('acceptance-preview-foreign');
-      expect(foreign).toHaveTextContent('Не из этого проекта');
+      expect(foreign).toHaveTextContent('Не из этой отгрузки');
       expect(foreign).toHaveTextContent('Чужая камера');
       expect(foreign).toHaveTextContent('SN-99');
       expect(foreign).toHaveTextContent('Верхняя ручка (2x); площадка; кабели');
       expect(screen.getByTestId('acceptance-scan-note')).toHaveTextContent(
-        'Оборудование есть в системе, но не забронировано в этом проекте.',
+        'Оборудование есть в системе, но не забронировано в этой отгрузке.',
       );
 
       expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*0$/);
@@ -1214,7 +1425,7 @@ describe('EquipmentAcceptancePanel', () => {
     });
 
     it('starts the global hook on mount and stops it while submitting', async () => {
-      vi.spyOn(projectsService, 'applyAcceptance').mockReturnValue(never<Project>());
+      vi.spyOn(shipmentsService, 'applyAcceptance').mockReturnValue(never<ShipmentWithBookings>());
       renderPanel(twoRows());
       await openPanel();
 
@@ -1259,7 +1470,7 @@ describe('EquipmentAcceptancePanel', () => {
       await globalScan('FOREIGN-1');
 
       await waitFor(() =>
-        expect(toast.error).toHaveBeenLastCalledWith('Позиция не из этого проекта'),
+        expect(toast.error).toHaveBeenLastCalledWith('Позиция не из этой отгрузки'),
       );
       expect(screen.getByTestId('acceptance-preview-foreign')).toBeInTheDocument();
       expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*0$/);
@@ -1359,7 +1570,7 @@ describe('EquipmentAcceptancePanel', () => {
     });
 
     it('ignores a scan while the acceptance is being submitted', async () => {
-      vi.spyOn(projectsService, 'applyAcceptance').mockReturnValue(never<Project>());
+      vi.spyOn(shipmentsService, 'applyAcceptance').mockReturnValue(never<ShipmentWithBookings>());
       renderPanel(twoRows());
       await openPanel();
 
@@ -1537,7 +1748,7 @@ describe('EquipmentAcceptancePanel', () => {
       const project = makeProject({
         bookings: [makeBooking({ id: 1 }), makeBooking({ id: 2 })],
       });
-      seedDraft(10, { acceptance_date: '2026-05-16', accepted_ids: [1] });
+      seedDraft(SHIPMENT_ID, { acceptance_date: '2026-05-16', accepted_ids: [1] });
       renderPanel(project);
 
       await openPanel();
@@ -1555,7 +1766,7 @@ describe('EquipmentAcceptancePanel', () => {
     it('renders a stale draft as an inline banner, and restoring it keeps updated_at', async () => {
       const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
       const updatedAt = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
-      const seeded = seedDraft(10, {
+      const seeded = seedDraft(SHIPMENT_ID, {
         acceptance_date: '2026-05-16',
         accepted_ids: [1],
         updated_at: updatedAt,
@@ -1584,7 +1795,7 @@ describe('EquipmentAcceptancePanel', () => {
 
     it('starts over from a stale draft: deletes it and keeps the default session', async () => {
       const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
-      seedDraft(10, {
+      seedDraft(SHIPMENT_ID, {
         accepted_ids: [1],
         updated_at: new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString(),
       });
@@ -1595,7 +1806,7 @@ describe('EquipmentAcceptancePanel', () => {
 
       fireEvent.click(screen.getByRole('button', { name: 'Начать заново' }));
 
-      await waitFor(() => expect(localStorage.getItem(draftKey(10))).toBeNull());
+      await waitFor(() => expect(localStorage.getItem(draftKey(SHIPMENT_ID))).toBeNull());
       expect(screen.queryByTestId('acceptance-stale-banner')).not.toBeInTheDocument();
       expect(screen.getByTestId('acceptance-date-chip')).toHaveTextContent('17.05.2026');
       expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*0$/);
@@ -1644,7 +1855,7 @@ describe('EquipmentAcceptancePanel', () => {
 
     it('drops draft ids that are no longer bookings of the project', async () => {
       const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
-      const seeded = seedDraft(10, { accepted_ids: [1, 999] });
+      const seeded = seedDraft(SHIPMENT_ID, { accepted_ids: [1, 999] });
       renderPanel(project);
 
       await openPanel();
@@ -1682,7 +1893,7 @@ describe('EquipmentAcceptancePanel', () => {
       const project = makeProject({
         bookings: [makeBooking({ id: 1 }), makeBooking({ id: 2 })],
       });
-      const seeded = seedDraft(10, { acceptance_date: '2026-05-16', accepted_ids: [1, 2] });
+      const seeded = seedDraft(SHIPMENT_ID, { acceptance_date: '2026-05-16', accepted_ids: [1, 2] });
       expect(seeded.accepted_booking_dates).toBeUndefined();
 
       renderPanel(project);
@@ -1705,7 +1916,7 @@ describe('EquipmentAcceptancePanel', () => {
         makeBooking({ id: 1 }), makeBooking({ id: 2, actual_return_date: day }),
         makeBooking({ id: 3 }), makeBooking({ id: 4 }),
       ] });
-      seedDraft(10, { accepted_ids: [1, 3, 4], reverted_ids: [2] });
+      seedDraft(SHIPMENT_ID, { accepted_ids: [1, 3, 4], reverted_ids: [2] });
       const { rerenderWith } = renderPanel(project);
       await openPanel();
       rerenderWith({ ...project, bookings: [
@@ -1724,7 +1935,7 @@ describe('EquipmentAcceptancePanel', () => {
           makeBooking({ id: 2, booking_status: BookingStatus.CANCELLED }),
         ],
       });
-      seedDraft(10, { accepted_ids: [1], reverted_ids: [2] });
+      seedDraft(SHIPMENT_ID, { accepted_ids: [1], reverted_ids: [2] });
       renderPanel(project);
 
       await openPanel();
@@ -1749,9 +1960,9 @@ describe('EquipmentAcceptancePanel', () => {
         ],
       });
       const applySpy = vi
-        .spyOn(projectsService, 'applyAcceptance')
-        .mockResolvedValue(project);
-      seedDraft(10, { acceptance_date: '2026-05-16', accepted_ids: [2] });
+        .spyOn(shipmentsService, 'applyAcceptance')
+        .mockResolvedValue(makeShipment(project));
+      seedDraft(SHIPMENT_ID, { acceptance_date: '2026-05-16', accepted_ids: [2] });
       renderPanel(project);
 
       await openPanel();
@@ -1777,9 +1988,9 @@ describe('EquipmentAcceptancePanel', () => {
         bookings: [makeBooking({ id: 1 })],
       });
       const applySpy = vi
-        .spyOn(projectsService, 'applyAcceptance')
-        .mockResolvedValue(project);
-      seedDraft(10, { acceptance_date: '2026-05-16', reverted_ids: [1] });
+        .spyOn(shipmentsService, 'applyAcceptance')
+        .mockResolvedValue(makeShipment(project));
+      seedDraft(SHIPMENT_ID, { acceptance_date: '2026-05-16', reverted_ids: [1] });
       renderPanel(project);
 
       await openPanel();
@@ -1809,8 +2020,8 @@ describe('EquipmentAcceptancePanel', () => {
         ],
       });
       const applySpy = vi
-        .spyOn(projectsService, 'applyAcceptance')
-        .mockResolvedValue(project);
+        .spyOn(shipmentsService, 'applyAcceptance')
+        .mockResolvedValue(makeShipment(project));
       const first = renderPanel(project);
       await openPanel();
 
@@ -1831,7 +2042,7 @@ describe('EquipmentAcceptancePanel', () => {
       fireEvent.click(submitButton());
 
       await waitFor(() =>
-        expect(applySpy).toHaveBeenCalledWith(project.id, {
+        expect(applySpy).toHaveBeenCalledWith(project.id, SHIPMENT_ID, {
           acceptance_date: '2026-05-17',
           accepted_booking_ids: [],
           reverted_booking_ids: [2],
@@ -1839,7 +2050,7 @@ describe('EquipmentAcceptancePanel', () => {
       );
     });
 
-    it('removes the draft when the project becomes inapplicable while the page is open', async () => {
+    it('removes the draft when the shipment becomes inapplicable while the page is open', async () => {
       const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
       const { rerenderWith, onCancel } = renderPanel(project);
       await openPanel();
@@ -1849,7 +2060,7 @@ describe('EquipmentAcceptancePanel', () => {
 
       rerenderWith({ ...project, status: ProjectStatus.CANCELLED });
 
-      await waitFor(() => expect(localStorage.getItem(draftKey(10))).toBeNull());
+      await waitFor(() => expect(localStorage.getItem(draftKey(SHIPMENT_ID))).toBeNull());
       expect(screen.queryByTestId('acceptance-list')).not.toBeInTheDocument();
       expect(onCancel).toHaveBeenCalled();
     });
@@ -1857,53 +2068,53 @@ describe('EquipmentAcceptancePanel', () => {
     it('clears a draft whose date cannot be read and keeps the default session', async () => {
       const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
       // Passes the shape check but has no Moscow calendar day (year 0).
-      seedDraft(10, { acceptance_date: '0000-01-01', accepted_ids: [1] });
+      seedDraft(SHIPMENT_ID, { acceptance_date: '0000-01-01', accepted_ids: [1] });
       renderPanel(project);
 
       await openPanel();
 
       expect(screen.queryByTestId('acceptance-stale-banner')).not.toBeInTheDocument();
-      expect(localStorage.getItem(draftKey(10))).toBeNull();
+      expect(localStorage.getItem(draftKey(SHIPMENT_ID))).toBeNull();
       expect(screen.getByTestId('acceptance-date-chip')).toHaveTextContent('17.05.2026');
       expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*0$/);
     });
 
     it('treats an empty draft as no draft', async () => {
       const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
-      seedDraft(10, {});
+      seedDraft(SHIPMENT_ID, {});
       renderPanel(project);
 
       await openPanel();
 
-      expect(localStorage.getItem(draftKey(10))).toBeNull();
+      expect(localStorage.getItem(draftKey(SHIPMENT_ID))).toBeNull();
       expect(screen.queryByTestId('acceptance-stale-banner')).not.toBeInTheDocument();
       expect(screen.getByTestId('acceptance-date-chip')).toHaveTextContent('17.05.2026');
     });
 
     it('removes a corrupted draft and keeps the default session', async () => {
       const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
-      localStorage.setItem(draftKey(10), '{not json');
+      localStorage.setItem(draftKey(SHIPMENT_ID), '{not json');
       renderPanel(project);
 
       await openPanel();
 
-      expect(localStorage.getItem(draftKey(10))).toBeNull();
+      expect(localStorage.getItem(draftKey(SHIPMENT_ID))).toBeNull();
       expect(screen.getByTestId('acceptance-date-chip')).toHaveTextContent('17.05.2026');
     });
 
-    it('keeps independent drafts for different projects', async () => {
-      seedDraft(10, { accepted_ids: [1] });
+    it('keeps independent drafts for different shipments', async () => {
+      seedDraft(SHIPMENT_ID, { accepted_ids: [1] });
       const otherProject = makeProject({
         id: 11,
         bookings: [makeBooking({ id: 1 })],
       });
-      renderPanel(otherProject);
+      renderPanel(otherProject, OTHER_SHIPMENT_ID);
 
       await openPanel();
 
       expect(screen.queryByTestId('acceptance-stale-banner')).not.toBeInTheDocument();
-      expect(storedDraft(10)?.accepted_ids).toEqual([1]);
-      expect(storedDraft(11)).toBeNull();
+      expect(storedDraft(SHIPMENT_ID)?.accepted_ids).toEqual([1]);
+      expect(storedDraft(OTHER_SHIPMENT_ID)).toBeNull();
       expect(screen.getByTestId('acceptance-date-chip')).toHaveTextContent('17.05.2026');
     });
 
@@ -1911,7 +2122,7 @@ describe('EquipmentAcceptancePanel', () => {
       const project = makeProject({
         bookings: [makeBooking({ id: 1 }), makeBooking({ id: 2 })],
       });
-      const seeded = seedDraft(10, {
+      const seeded = seedDraft(SHIPMENT_ID, {
         accepted_ids: [1],
         updated_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
       });
@@ -1931,7 +2142,7 @@ describe('EquipmentAcceptancePanel', () => {
 
     it('clears the draft and the marks on a confirmed reset, keeping the page open', async () => {
       const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
-      seedDraft(10, { accepted_ids: [1] });
+      seedDraft(SHIPMENT_ID, { accepted_ids: [1] });
       renderPanel(project);
 
       await openPanel();
@@ -1949,7 +2160,7 @@ describe('EquipmentAcceptancePanel', () => {
 
       fireEvent.click(screen.getByRole('button', { name: 'Сбросить' }));
 
-      await waitFor(() => expect(localStorage.getItem(draftKey(10))).toBeNull());
+      await waitFor(() => expect(localStorage.getItem(draftKey(SHIPMENT_ID))).toBeNull());
       expect(screen.getByTestId('acceptance-list')).toBeInTheDocument();
       expect(acceptedCountCell()).toHaveTextContent(/К приёмке\s*0$/);
       expect(acceptButton(1)).toHaveAttribute('aria-pressed', 'false');
@@ -1994,7 +2205,7 @@ describe('EquipmentAcceptancePanel', () => {
       await screen.findByText('Сбросить отметки?');
       fireEvent.click(screen.getByRole('button', { name: 'Сбросить' }));
 
-      await waitFor(() => expect(localStorage.getItem(draftKey(10))).toBeNull());
+      await waitFor(() => expect(localStorage.getItem(draftKey(SHIPMENT_ID))).toBeNull());
       expect(searchInput()).toHaveValue('');
       expect(row(1)).toBeInTheDocument();
       expect(row(2)).toBeInTheDocument();
@@ -2003,9 +2214,9 @@ describe('EquipmentAcceptancePanel', () => {
     it('removes the draft on a successful submit and keeps it when the submit fails', async () => {
       const project = makeProject({ bookings: [makeBooking({ id: 1 })] });
       const applySpy = vi
-        .spyOn(projectsService, 'applyAcceptance')
+        .spyOn(shipmentsService, 'applyAcceptance')
         .mockRejectedValueOnce(new Error('Сервер недоступен'))
-        .mockResolvedValueOnce(project);
+        .mockResolvedValueOnce(makeShipment(project));
       const { onDone } = renderPanel(project);
       await openPanel();
 
@@ -2019,7 +2230,7 @@ describe('EquipmentAcceptancePanel', () => {
       await waitFor(() => expect(submit).toBeEnabled());
       fireEvent.click(submit);
 
-      await waitFor(() => expect(localStorage.getItem(draftKey(10))).toBeNull());
+      await waitFor(() => expect(localStorage.getItem(draftKey(SHIPMENT_ID))).toBeNull());
       await waitFor(() => expect(onDone).toHaveBeenCalled());
       expect(applySpy).toHaveBeenCalledTimes(2);
     });
@@ -2129,7 +2340,7 @@ describe('EquipmentAcceptancePanel', () => {
       expect(submitButton()).toBeEnabled();
     });
 
-    it('forecasts the revert result for a completed project', async () => {
+    it('forecasts the revert result for a completed shipment', async () => {
       const project = makeProject({
         status: ProjectStatus.COMPLETED,
         bookings: [
@@ -2190,8 +2401,8 @@ describe('EquipmentAcceptancePanel', () => {
         bookings: [makeBooking({ id: 1, equipment_name: 'Камера Sony' })],
       });
       const applySpy = vi
-        .spyOn(projectsService, 'applyAcceptance')
-        .mockResolvedValue(project);
+        .spyOn(shipmentsService, 'applyAcceptance')
+        .mockResolvedValue(makeShipment(project));
       renderPanel(project);
       await openPanel();
 
@@ -2215,7 +2426,7 @@ describe('EquipmentAcceptancePanel', () => {
       fireEvent.click(submitButton());
 
       await waitFor(() =>
-        expect(applySpy).toHaveBeenCalledWith(project.id, {
+        expect(applySpy).toHaveBeenCalledWith(project.id, SHIPMENT_ID, {
           acceptance_date: '2026-05-17',
           accepted_booking_ids: [1],
           reverted_booking_ids: [],

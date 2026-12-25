@@ -1,10 +1,17 @@
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { projectsService } from '../../../services/projects';
+import { shipmentsService } from '../../../services/shipments';
 import { clientsService } from '../../../services/clients';
-import { bookingsService, BookingUpdate } from '../../../services/bookings';
-import { ProjectStatus, ProjectCreate } from '../../../types/project';
+import {
+  Project,
+  ProjectStatus,
+  ProjectUpdate,
+} from '../../../types/project';
 import { PaymentStatusChanger } from '../components/PaymentStatusChanger';
+import { ClientCombobox, ClientOption } from '../components/ClientCombobox';
+import { InlineEditableText } from '../components/InlineEditableText';
+import { InlinePeriodPicker } from '../components/InlinePeriodPicker';
 import { Button } from '../../../components/ui/button';
 import {
   Table,
@@ -22,24 +29,56 @@ import {
   SelectValue
 } from '../../../components/ui/select';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '../../../components/ui/dialog';
-import { Textarea } from '../../../components/ui/textarea';
-import { Input } from '../../../components/ui/input';
-import { Label } from '../../../components/ui/label';
-import { comparePrintOrder } from '../utils/bookingOrder';
-import { getPositionStatus } from '../utils/positionStatus';
-import { projectStatusPresentation } from '../utils/statusPresentation';
+import { formatPeriod } from '../utils/addEquipmentSummary';
+import { getShipmentStatusPresentation, projectStatusPresentation } from '../utils/statusPresentation';
 import { StatusBadge } from '../../../design-system/components/StatusBadge';
 import { PageHeader } from '../../../design-system/components/PageHeader';
-import { ArrowLeft, Trash2, Plus, User, Printer, Minus, Save, Edit, AlertTriangle, Check } from 'lucide-react';
-import { useState, useEffect, useMemo } from 'react';
+import { ArrowLeft, Trash2, Plus, User, AlertTriangle } from 'lucide-react';
+import { useState, useMemo, useRef } from 'react';
 import { toast } from 'sonner';
-import { DateRange } from 'react-day-picker';
-import { format, isSameMinute, isValid, parseISO } from 'date-fns';
+import { format, isValid, parseISO } from 'date-fns';
 import { DATE_FORMAT, TIME_FORMAT } from '../../../lib/date-formats';
-import { DateTimeRangePicker } from '../../../components/ui/date-range-picker';
+import { queryKeys } from '@/lib/queryKeys';
 
-/** The unsaved notes of one project, kept in the query cache while the page lives. */
-const noteDraftKey = (projectId: number) => ['project-note-draft', projectId] as const;
+type ProjectField = 'name' | 'client' | 'period' | 'description' | 'status' | 'notes';
+
+const PROJECT_SAVE_ERROR = 'Ошибка при обновлении проекта';
+
+function projectSaveErrorMessage(error: unknown): string {
+  return error instanceof Error && error.message ? error.message : PROJECT_SAVE_ERROR;
+}
+
+function validateProjectPeriod(
+  start: string | null,
+  end: string | null,
+): string | null {
+  if (!start || !end) return 'Некорректный формат даты';
+  const from = parseISO(start);
+  const to = parseISO(end);
+  if (!isValid(from) || !isValid(to)) return 'Некорректный формат даты';
+  if (from >= to) return 'Дата окончания должна быть позже даты начала';
+  return null;
+}
+
+function PeriodValue({ start, end }: { start: string; end: string }) {
+  return (
+    <>
+      <time dateTime={start} className="flex items-baseline gap-x-1">
+        <b className="font-semibold text-foreground">
+          {format(parseISO(start), DATE_FORMAT)}
+        </b>
+        <span>{format(parseISO(start), TIME_FORMAT)}</span>
+      </time>
+      <span aria-hidden="true">–</span>
+      <time dateTime={end} className="flex items-baseline gap-x-1">
+        <b className="font-semibold text-foreground">
+          {format(parseISO(end), DATE_FORMAT)}
+        </b>
+        <span>{format(parseISO(end), TIME_FORMAT)}</span>
+      </time>
+    </>
+  );
+}
 
 export default function ProjectDetailsPage() {
   const { id } = useParams<{ id: string }>();
@@ -47,265 +86,227 @@ export default function ProjectDetailsPage() {
   const queryClient = useQueryClient();
   const projectId = Number(id);
 
-  const [isEditProjectOpen, setIsEditProjectOpen] = useState(false);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
-  const [notes, setNotes] = useState("");
-  const [isSubmitting, setIsSubmitting] = useState(false);
-
-  // The note draft must survive leaving and returning to the page: without an
-  // infinite gc time the cache entry is dropped as soon as it has no observers.
-  // Set once per project instead of on every keystroke.
-  useEffect(() => {
-    if (!projectId) return;
-    queryClient.setQueryDefaults(noteDraftKey(projectId), { gcTime: Infinity });
-  }, [projectId, queryClient]);
-
-  // Edit Form State
-  const [editForm, setEditForm] = useState({
-    name: '',
-    client_id: '',
-    start_date: '',
-    end_date: '',
-    description: ''
-  });
+  const [contactOpen, setContactOpen] = useState(false);
+  const [savingFields, setSavingFields] = useState<Set<ProjectField>>(() => new Set());
+  const patchQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   const { data: project, isLoading, error } = useQuery({
-    queryKey: ['project', projectId],
+    queryKey: queryKeys.project.detail(projectId),
     queryFn: () => projectsService.getById(projectId),
     enabled: !!projectId,
   });
 
-  const { data: clients } = useQuery({
-    queryKey: ['clients'],
+  const {
+    data: clients,
+    isLoading: isClientsLoading,
+    isError: isClientsError,
+  } = useQuery({
+    queryKey: queryKeys.clients.all(),
     queryFn: clientsService.getAll,
-    enabled: isEditProjectOpen
+    enabled: contactOpen,
   });
 
-  // Sync state when project loads
-  useEffect(() => {
-    if (project) {
-      setNotes(queryClient.getQueryData<string>(noteDraftKey(project.id)) ?? project.notes ?? '');
-      setEditForm({
-        name: project.name,
-        client_id: String(project.client_id),
-        start_date: project.start_date,
-        end_date: project.end_date,
-        description: project.description || ''
-      });
-    }
-  }, [project, queryClient]);
-
-  // Stable display order (backend returns bookings unordered), matching the
-  // print form key for key: category ancestry, then serial number, then name.
-  // Also prevents the list from jumping when a booking is updated.
-  const sortedBookings = useMemo(
-    () => [...(project?.bookings ?? [])].sort(comparePrintOrder),
-    [project?.bookings]
+  const sortedShipments = useMemo(
+    () => [...(project?.shipments ?? [])].sort((a, b) => a.number - b.number),
+    [project?.shipments]
   );
 
-  // Mutations
-  const updateProjectMutation = useMutation({
-    mutationFn: (data: Partial<ProjectCreate>) => projectsService.update(projectId, { id: projectId, ...data }),
-  });
+  const isSaving = (field: ProjectField) => savingFields.has(field);
+
+  const markSaving = (field: ProjectField, pending: boolean) => {
+    setSavingFields((current) => {
+      const next = new Set(current);
+      if (pending) next.add(field);
+      else next.delete(field);
+      return next;
+    });
+  };
+
+  /** Field updates are serialized so a later save never overwrites an earlier one. */
+  const saveProjectFields = (
+    payload: ProjectUpdate,
+    successMessage?: string,
+  ): Promise<void> => {
+    const run = patchQueueRef.current.then(async () => {
+      const updated = await projectsService.update(projectId, payload);
+      queryClient.setQueryData<Project>(queryKeys.project.detail(projectId), (current) =>
+        current ? { ...current, ...updated } : updated,
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.project.detail(projectId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.projects.all() }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.clients.projects() }),
+      ]);
+      if (successMessage) {
+        toast.success(successMessage, { duration: 2000 });
+      }
+    });
+    patchQueueRef.current = run.catch(() => undefined);
+    return run;
+  };
 
   const deleteProjectMutation = useMutation({
-    mutationFn: () => projectsService.delete(projectId),
-    onSuccess: () => {
+    mutationFn: async () => {
+      const equipmentIds = new Set<number>();
+      for (const booking of project?.bookings ?? []) {
+        if (booking.equipment_id) equipmentIds.add(booking.equipment_id);
+      }
+      // Positions of completed/cancelled shipments are hidden from
+      // project.bookings, so collect them from every shipment card before the
+      // project disappears.
+      await Promise.all(
+        sortedShipments.map(async (shipment) => {
+          try {
+            const detail = await shipmentsService.getById(projectId, shipment.id);
+            for (const booking of detail.bookings ?? []) {
+              if (booking.equipment_id) equipmentIds.add(booking.equipment_id);
+            }
+          } catch (error) {
+            console.error(error);
+          }
+        }),
+      );
+      await projectsService.delete(projectId);
+      return equipmentIds;
+    },
+    onSuccess: async (equipmentIds) => {
+      // The project and its shipments are deleted: drop their cache entries
+      // instead of refetching them.
+      queryClient.removeQueries({ queryKey: queryKeys.project.detail(projectId) });
+      queryClient.removeQueries({ queryKey: queryKeys.shipments.list(projectId) });
+      queryClient.removeQueries({ queryKey: queryKeys.shipment.detail(projectId) });
+      queryClient.removeQueries({
+        queryKey: queryKeys.shipment.bookingsAll(projectId),
+      });
+      setIsDeleteDialogOpen(false);
       toast.success('Проект удален', { duration: 2000 });
       navigate('/projects');
-    },
-    onError: (err) => {
-      toast.error('Ошибка при удалении проекта');
-      console.error(err);
-    }
-  });
-
-  const deleteBookingMutation = useMutation({
-    mutationFn: (bookingId: number) => bookingsService.delete(bookingId),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['project', projectId] });
-      toast.success('Бронирование удалено', { duration: 2000 });
-    },
-    onError: (err) => {
-      toast.error('Ошибка при обновлении бронирования');
-      console.error(err);
-    }
-  });
-
-  const updateBookingMutation = useMutation({
-    mutationFn: ({ id, data }: { id: number; data: BookingUpdate }) => bookingsService.update(id, data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['project', projectId] });
-      toast.success('Бронирование обновлено', { duration: 2000 });
-    },
-    onError: (err) => {
-      toast.error('Ошибка при обновлении бронирования');
-      console.error(err);
-    }
-  });
-
-  const handleDateUpdate = (bookingId: number, range: DateRange | undefined) => {
-    if (!range?.from || !range?.to) return;
-
-    // The picker re-commits the current value on blur (even without a change),
-    // so skip the request when dates are effectively unchanged — avoids a
-    // redundant PUT, availability re-check, and toast on every field blur.
-    const booking = project?.bookings?.find(b => b.id === bookingId);
-    if (
-      booking &&
-      isSameMinute(range.from, parseISO(booking.start_date)) &&
-      isSameMinute(range.to, parseISO(booking.end_date))
-    ) {
-      return;
-    }
-
-    updateBookingMutation.mutate({
-      id: bookingId,
-      data: {
-        start_date: range.from.toISOString(),
-        end_date: range.to.toISOString()
-      }
-    });
-  };
-
-  const handleQuantityChange = (bookingId: number, currentQuantity: number, change: 1 | -1) => {
-    const newQuantity = currentQuantity + change;
-    if (newQuantity > 0) {
-      updateBookingMutation.mutate({ id: bookingId, data: { quantity: newQuantity } });
-    } else {
-      if (confirm('Удалить эту позицию?')) {
-        deleteBookingMutation.mutate(bookingId);
-      }
-    }
-  };
-
-  const handleSaveNotes = () => {
-    updateProjectMutation.mutate({ notes: notes }, {
-      onSuccess: () => {
-        queryClient.invalidateQueries({ queryKey: ['project', projectId] });
-        if (queryClient.getQueryData(noteDraftKey(projectId)) === notes) {
-          queryClient.removeQueries({ queryKey: noteDraftKey(projectId), exact: true });
-        }
-        toast.success('Заметки сохранены', { duration: 2000 });
-      },
-      onError: () => toast.error('Ошибка сохранения заметок'),
-    });
-  };
-
-  const handleEditSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!project || isSubmitting) return;
-
-    setIsSubmitting(true);
-
-    // Validate dates
-    const parsedOldStart = parseISO(project.start_date);
-    const parsedOldEnd = parseISO(project.end_date);
-    const parsedNewStart = parseISO(editForm.start_date);
-    const parsedNewEnd = parseISO(editForm.end_date);
-
-    if (!isValid(parsedOldStart) || !isValid(parsedOldEnd) ||
-        !isValid(parsedNewStart) || !isValid(parsedNewEnd)) {
-      toast.error('Некорректный формат даты');
-      setIsSubmitting(false);
-      return;
-    }
-
-    const datesChanged =
-      !isSameMinute(parsedNewStart, parsedOldStart) ||
-      !isSameMinute(parsedNewEnd, parsedOldEnd);
-
-    try {
-      // 1. Update project
-      await updateProjectMutation.mutateAsync({
-        name: editForm.name,
-        // Guard against Number('') === 0 wiping client_id if the field is empty
-        client_id: editForm.client_id ? Number(editForm.client_id) : project.client_id,
-        start_date: editForm.start_date,
-        end_date: editForm.end_date,
-        description: editForm.description,
-      });
-
-      // 2. Cascade booking dates if project dates changed
-      if (datesChanged && project.bookings?.length) {
-        const matching = project.bookings.filter(b =>
-          isSameMinute(parseISO(b.start_date), parsedOldStart) &&
-          isSameMinute(parseISO(b.end_date), parsedOldEnd)
+      const invalidations = [
+        queryClient.invalidateQueries({ queryKey: queryKeys.projects.all() }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.bookings.all() }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.clients.projects() }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.clients.all() }),
+      ];
+      for (const equipmentId of equipmentIds) {
+        invalidations.push(
+          queryClient.invalidateQueries({
+            queryKey: queryKeys.equipment.history(equipmentId),
+          }),
         );
-        const customDatesCount = project.bookings.length - matching.length;
-
-        let updatedCount = 0;
-        const failedItems: { name: string; barcode: string }[] = [];
-
-        // Sequential loop — one PUT /bookings/{id} per matching booking
-        for (const b of matching) {
-          try {
-            await bookingsService.update(b.id, {
-              start_date: editForm.start_date,
-              end_date: editForm.end_date,
-            });
-            updatedCount += 1;
-          } catch (err) {
-            failedItems.push({
-              name: b.equipment_name || `Позиция #${b.equipment_id}`,
-              barcode: b.barcode || '—',
-            });
-            console.error(`Failed to cascade booking ${b.id}:`, err);
-          }
-        }
-
-        const failedCount = failedItems.length;
-
-        // Results (mirrors legacy showBookingUpdateResults)
-        if (failedCount > 0) {
-          // Persistent toast (no auto-dismiss) listing the conflicting items
-          // so the manager can review each one. Closed manually.
-          toast.error(
-            updatedCount > 0
-              ? `Обновлено ${updatedCount}, конфликт дат у ${failedCount}. Проверьте вручную:`
-              : `Конфликт дат: не удалось обновить ${failedCount} позиций. Проверьте вручную:`,
-            {
-              description: (
-                <ul className="mt-1 list-disc pl-4 space-y-0.5">
-                  {failedItems.map((it, i) => (
-                    <li key={`${it.barcode}-${i}`}>
-                      {it.name} — <span className="font-mono select-all">{it.barcode}</span>
-                    </li>
-                  ))}
-                </ul>
-              ),
-              duration: Infinity,
-              closeButton: true,
-            }
-          );
-        }
-        if (updatedCount > 0 && customDatesCount === 0 && failedCount === 0) {
-          toast.success(`Обновлены даты для ${updatedCount} позиций`, { duration: 2000 });
-        } else if (updatedCount > 0 && customDatesCount > 0 && failedCount === 0) {
-          toast.warning(
-            `Обновлено: ${updatedCount}. Индивидуальные даты: ${customDatesCount}`
-          );
-        } else if (updatedCount === 0 && customDatesCount > 0 && failedCount === 0) {
-          toast.info(`${customDatesCount} позиций имеют индивидуальные даты`);
-        }
-      } else {
-        toast.success('Проект обновлен', { duration: 2000 });
+        // Prefix key covers equipment detail, history and timeline.
+        invalidations.push(
+          queryClient.invalidateQueries({
+            queryKey: queryKeys.equipment.detail(equipmentId),
+          }),
+        );
       }
+      await Promise.all(invalidations);
+    },
+    onError: (err) => {
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Ошибка при удалении проекта';
+      toast.error(message);
+      console.error(err);
+    }
+  });
 
-      // Always refresh from server so the UI reflects true post-update state
-      queryClient.invalidateQueries({ queryKey: ['project', projectId] });
-      setIsEditProjectOpen(false);
+  const handleSaveName = async (nextName: string) => {
+    if (isSaving('name')) return;
+    markSaving('name', true);
+    try {
+      await saveProjectFields({ name: nextName }, 'Проект обновлен');
     } catch (err) {
-      // Project update failed — keep dialog open, form preserved
-      toast.error('Ошибка при обновлении проекта');
+      toast.error(projectSaveErrorMessage(err));
+      console.error(err);
+      throw err;
+    } finally {
+      markSaving('name', false);
+    }
+  };
+
+  const handleSaveDescription = async (nextDescription: string) => {
+    if (isSaving('description')) return;
+    markSaving('description', true);
+    try {
+      await saveProjectFields({ description: nextDescription }, 'Проект обновлен');
+    } catch (err) {
+      toast.error(projectSaveErrorMessage(err));
+      console.error(err);
+      throw err;
+    } finally {
+      markSaving('description', false);
+    }
+  };
+
+  const handleSelectClient = async (client: ClientOption) => {
+    setContactOpen(false);
+    if (!project || isSaving('client') || client.id === project.client_id) return;
+    markSaving('client', true);
+    try {
+      await saveProjectFields({ client_id: client.id }, 'Проект обновлен');
+    } catch (err) {
+      toast.error(projectSaveErrorMessage(err));
       console.error(err);
     } finally {
-      setIsSubmitting(false);
+      markSaving('client', false);
+    }
+  };
+
+  const handleSavePeriod = async (start: string | null, end: string | null) => {
+    if (isSaving('period')) return;
+    markSaving('period', true);
+    try {
+      await saveProjectFields(
+        { start_date: start, end_date: end },
+        'Проект обновлен',
+      );
+    } catch (err) {
+      toast.error(projectSaveErrorMessage(err));
+      console.error(err);
+      throw err;
+    } finally {
+      markSaving('period', false);
+    }
+  };
+
+  const handleStatusChange = async (value: string) => {
+    if (!project || isSaving('status') || value === project.status) return;
+    markSaving('status', true);
+    try {
+      await saveProjectFields(
+        { status: value as ProjectStatus },
+        'Статус обновлен',
+      );
+    } catch (err) {
+      toast.error('Ошибка обновления статуса');
+      console.error(err);
+    } finally {
+      markSaving('status', false);
+    }
+  };
+
+  const handleSaveNotes = async (nextNotes: string) => {
+    if (isSaving('notes')) return;
+    markSaving('notes', true);
+    try {
+      await saveProjectFields({ notes: nextNotes });
+      toast.success('Заметки сохранены', { duration: 2000 });
+    } catch (err) {
+      toast.error('Ошибка сохранения заметок');
+      console.error(err);
+      throw err;
+    } finally {
+      markSaving('notes', false);
     }
   };
 
   if (isLoading) return <div className="p-8 text-center text-muted-foreground">Загрузка проекта...</div>;
   if (error || !project) return <div className="p-8 text-center text-destructive">Ошибка загрузки проекта</div>;
+
+  const hasPlan = Boolean(project.start_date && project.end_date);
 
   return (
     <div className="h-full flex flex-col space-y-4 overflow-hidden">
@@ -315,29 +316,28 @@ export default function ProjectDetailsPage() {
           <ArrowLeft className="mr-1 h-3 w-3" /> Назад к списку
         </Button>
         <PageHeader
-          title={project.name}
+          titleText={project.name}
+          title={
+            <InlineEditableText
+              value={project.name}
+              onSave={handleSaveName}
+              label="Название проекта"
+              required
+              requiredMessage="Введите название проекта"
+              onInvalid={(message) => toast.error(message)}
+              disabled={isSaving('name')}
+              displayClassName="block max-w-full truncate text-xl font-semibold tracking-tight text-foreground"
+              inputClassName="h-8 w-[320px] max-w-full text-lg font-semibold"
+              testId="project-name"
+              savingTestId="project-name-saving"
+            />
+          }
           actions={
             <>
-              <Button variant="outline" size="sm" className="h-7 px-2 text-xs @5xl:px-3" aria-label="Редактировать проект" onClick={() => setIsEditProjectOpen(true)}>
-                <Edit className="h-3 w-3 @5xl:mr-1" />
-                <span className="hidden @5xl:inline">Редактировать</span>
-              </Button>
-              <Button variant="outline" size="sm" className="h-7 px-2 text-xs @5xl:px-3" aria-label="Печать проекта" onClick={() => window.open(`http://localhost:8000/projects/${projectId}/print`, '_blank')}>
-                <Printer className="h-3 w-3 @5xl:mr-1" />
-                <span className="hidden @5xl:inline">Печать</span>
-              </Button>
               <Select
                 value={project.status}
-                onValueChange={(val) => updateProjectMutation.mutate(
-                  { status: val as ProjectStatus },
-                  {
-                    onSuccess: () => {
-                      queryClient.invalidateQueries({ queryKey: ['project', projectId] });
-                      toast.success('Статус обновлен', { duration: 2000 });
-                    },
-                    onError: () => toast.error('Ошибка обновления статуса'),
-                  }
-                )}
+                onValueChange={(val) => void handleStatusChange(val)}
+                disabled={isSaving('status')}
               >
                 <SelectTrigger className="w-[130px] h-7 text-xs" aria-label="Статус проекта">
                   <SelectValue />
@@ -348,7 +348,14 @@ export default function ProjectDetailsPage() {
                   ))}
                 </SelectContent>
               </Select>
-              <Button variant="destructive" size="icon" className="ml-2 h-7 w-7" onClick={() => setIsDeleteDialogOpen(true)} aria-label="Удалить проект">
+              <Button
+                variant="destructive"
+                size="icon"
+                className="ml-2 h-7 w-7"
+                onClick={() => setIsDeleteDialogOpen(true)}
+                aria-label="Удалить проект"
+                disabled={savingFields.size > 0}
+              >
                 <Trash2 className="h-3 w-3" />
               </Button>
             </>
@@ -358,30 +365,53 @@ export default function ProjectDetailsPage() {
           <span className="flex items-center gap-1.5">
             <User className="h-3 w-3 shrink-0" aria-hidden="true" />
             Клиент:{' '}
-            <span className="font-medium text-foreground">
-              {project.client_name ? (
-                <Link to={`/clients/${project.client_id}`} title={project.client_name} className="hover:underline hover:text-primary transition-colors">
-                  {project.client_name}
-                </Link>
-              ) : 'Нет клиента'}
-            </span>
+            <ClientCombobox
+              open={contactOpen}
+              onOpenChange={setContactOpen}
+              clients={clients}
+              selectedId={project.client_id}
+              selectedName={project.client_name}
+              onSelect={(client) => void handleSelectClient(client)}
+              loading={isClientsLoading}
+              error={isClientsError}
+              disabled={isSaving('client')}
+              triggerLabel="Клиент"
+              placeholder="Нет клиента"
+              testId="project-client"
+            />
           </span>
-          <span className="flex items-baseline gap-x-1 whitespace-nowrap">
-            Период:
-            <time dateTime={project.start_date} className="flex items-baseline gap-x-1">
-              <b className="font-semibold text-foreground">
-                {format(parseISO(project.start_date), DATE_FORMAT)}
-              </b>
-              <span>{format(parseISO(project.start_date), TIME_FORMAT)}</span>
-            </time>
-            <span aria-hidden="true">–</span>
-            <time dateTime={project.end_date} className="flex items-baseline gap-x-1">
-              <b className="font-semibold text-foreground">
-                {format(parseISO(project.end_date), DATE_FORMAT)}
-              </b>
-              <span>{format(parseISO(project.end_date), TIME_FORMAT)}</span>
-            </time>
-          </span>
+          {hasPlan ? (
+            <InlinePeriodPicker
+              label="Период проекта"
+              start={project.start_date}
+              end={project.end_date}
+              onSave={handleSavePeriod}
+              validate={validateProjectPeriod}
+              allowClear
+              disabled={isSaving('period')}
+              testId="project-plan-period"
+              triggerClassName="font-normal text-muted-foreground"
+              savingTestId="project-period-saving"
+            >
+              <span>Плановый период:</span>
+              <PeriodValue start={project.start_date!} end={project.end_date!} />
+            </InlinePeriodPicker>
+          ) : (
+            <InlinePeriodPicker
+              label="Период проекта"
+              start={null}
+              end={null}
+              onSave={handleSavePeriod}
+              validate={validateProjectPeriod}
+              allowClear
+              disabled={isSaving('period')}
+              triggerClassName="font-normal text-muted-foreground"
+              savingTestId="project-period-saving"
+            >
+              <span>Период:</span>
+              <span>—</span>
+            </InlinePeriodPicker>
+          )}
           {project.payment_status && (
             <PaymentStatusChanger
               projectId={projectId}
@@ -389,232 +419,160 @@ export default function ProjectDetailsPage() {
             />
           )}
         </div>
-        {project.description && (
-          <p className="max-w-3xl whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
-            {project.description}
-          </p>
-        )}
+      </div>
+
+      {/* Description */}
+      <div
+        className="bg-card border rounded-md p-3 shadow-sm shrink-0"
+        data-testid="project-description-card"
+      >
+        <h3 className="font-semibold mb-2 text-sm">Описание проекта</h3>
+        <InlineEditableText
+          value={project.description ?? ''}
+          onSave={handleSaveDescription}
+          label="Описание"
+          placeholder="Описание проекта"
+          emptyText="Добавить описание"
+          multiline
+          disabled={isSaving('description')}
+          className="w-full"
+          displayClassName="block w-full whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground"
+          inputClassName="min-h-[60px] w-full text-xs"
+          testId="project-description"
+          savingTestId="project-description-saving"
+        />
       </div>
 
       {/* Notes */}
-      <div className="bg-card border rounded-md p-3 shadow-sm shrink-0">
+      <div
+        className="bg-card border rounded-md p-3 shadow-sm shrink-0"
+        data-testid="project-notes-card"
+      >
         <h3 className="font-semibold mb-2 text-sm">Заметки</h3>
-        <div className="flex flex-col gap-2">
-          <Textarea
-            value={notes}
-            onChange={(e) => {
-              setNotes(e.target.value);
-              queryClient.setQueryData(noteDraftKey(projectId), e.target.value);
-            }}
-            placeholder="Добавьте заметки к проекту..."
-            className="resize-none min-h-[60px] text-xs"
-          />
-          <Button size="sm" variant="secondary" onClick={handleSaveNotes} className="self-end h-6 text-xs" disabled={notes === project.notes}>
-            <Save className="mr-1 h-3 w-3"/>
-            Сохранить заметки
-          </Button>
-        </div>
+        <InlineEditableText
+          value={project.notes ?? ''}
+          onSave={handleSaveNotes}
+          label="Заметки"
+          placeholder="Добавьте заметки к проекту..."
+          emptyText="Добавить заметки"
+          multiline
+          disabled={isSaving('notes')}
+          className="w-full"
+          displayClassName="block w-full whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground"
+          inputClassName="min-h-[60px] w-full text-xs"
+          testId="project-notes"
+          savingTestId="project-notes-saving"
+        />
       </div>
 
-      {/* Equipment List */}
-      <div className="bg-card border rounded-md shadow-sm flex-1 flex flex-col min-h-[300px] overflow-hidden">
+      {/* Shipments */}
+      <div className="bg-card border rounded-md shadow-sm flex-1 flex flex-col min-h-[240px] overflow-hidden" data-testid="project-shipments">
         <div className="p-2 border-b flex justify-between items-center shrink-0 bg-muted/20">
           <h2 className="text-sm font-semibold flex items-center gap-2">
-            Оборудование
+            Отгрузки
             <span className="bg-secondary text-secondary-foreground px-1.5 py-0.5 rounded-full text-[0.625rem]">
-              {project.bookings?.length || 0}
+              {sortedShipments.length}
             </span>
           </h2>
-          <div className="flex items-center gap-2">
-            {(project.status === ProjectStatus.ACTIVE || project.status === ProjectStatus.COMPLETED) && (
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-6 text-xs"
-                data-testid="acceptance-open"
-                onClick={() => navigate(`/projects/${project.id}/acceptance`)}
-              >
-                <Check className="mr-1 h-3 w-3" /> Принять
-              </Button>
-            )}
-            <Button
-              size="sm"
-              className="h-6 text-xs"
-              data-testid="add-equipment-open"
-              onClick={() => navigate(`/projects/${project.id}/add-equipment`)}
-            >
-              <Plus className="mr-1 h-3 w-3" /> Добавить
-            </Button>
-          </div>
+          <Button
+            size="sm"
+            className="h-6 text-xs"
+            data-testid="create-shipment-open"
+            onClick={() => navigate(`/projects/${project.id}/shipments/new`)}
+          >
+            <Plus className="mr-1 h-3 w-3" /> Создать отгрузку
+          </Button>
         </div>
-
         <div className="flex-1 overflow-auto">
-          <Table className="text-xs">
-            <TableHeader>
-              <TableRow className="h-8">
-                <TableHead className="h-8 py-0">Оборудование</TableHead>
-                <TableHead className="h-8 py-0">Категория</TableHead>
-                <TableHead className="h-8 py-0 w-[240px]">Период</TableHead>
-                <TableHead className="h-8 py-0 w-[170px]">Статус позиции</TableHead>
-                <TableHead className="h-8 py-0 w-[100px] text-center">Кол-во</TableHead>
-                <TableHead className="h-8 py-0 w-[40px]"></TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {sortedBookings.length === 0 ? (
-                <TableRow><TableCell colSpan={6} className="h-24 text-center text-muted-foreground">Нет оборудования</TableCell></TableRow>
-              ) : sortedBookings.map((booking) => {
-                const isDifferentDates =
-                  !isSameMinute(parseISO(booking.start_date), parseISO(project.start_date)) ||
-                  !isSameMinute(parseISO(booking.end_date), parseISO(project.end_date));
-                const positionStatus = getPositionStatus(
-                  project.status,
-                  booking.booking_status,
-                  booking.actual_return_date,
-                );
-
-                return (
-                  <TableRow key={booking.id} className="h-8">
-                    <TableCell className="py-1 font-medium">
-                      <div className="flex flex-col">
-                        <Link to={`/equipment/${booking.equipment_id}`} className="hover:underline text-foreground hover:text-primary transition-colors">
-                          {booking.equipment_name || `Item #${booking.equipment_id}`}
+          {sortedShipments.length > 0 ? (
+            <Table className="text-xs">
+              <TableHeader>
+                <TableRow className="h-8">
+                  <TableHead className="h-8 py-0">Название</TableHead>
+                  <TableHead className="h-8 py-0">Контакт</TableHead>
+                  <TableHead className="h-8 py-0">Период</TableHead>
+                  <TableHead className="h-8 py-0">Статус</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {sortedShipments.map((shipment) => {
+                  const presentation = getShipmentStatusPresentation(shipment.status);
+                  return (
+                    <TableRow
+                      key={shipment.id}
+                      className="h-8 cursor-pointer"
+                      data-testid={`shipment-row-${shipment.number}`}
+                      onClick={() => navigate(`/projects/${project.id}/shipments/${shipment.id}`)}
+                    >
+                      <TableCell className="py-1 font-medium">
+                        <Link
+                          to={`/projects/${project.id}/shipments/${shipment.id}`}
+                          className="hover:underline hover:text-primary transition-colors"
+                          onClick={(event) => event.stopPropagation()}
+                        >
+                          {shipment.name}
                         </Link>
-                        <span className="text-[0.625rem] text-muted-foreground font-mono">{booking.barcode}</span>
-                      </div>
-                    </TableCell>
-                    <TableCell className="py-1 text-muted-foreground text-[0.625rem]">
-                      {booking.category_name || '-'}
-                    </TableCell>
-                    <TableCell className="py-1">
-                      <DateTimeRangePicker
-                        date={{
-                          from: parseISO(booking.start_date),
-                          to: parseISO(booking.end_date)
-                        }}
-                        setDate={(range) => handleDateUpdate(booking.id, range)}
-                        className={`h-7 ${isDifferentDates ? 'text-warning font-medium' : ''}`}
-                      />
-                    </TableCell>
-                    <TableCell className="py-1">
-                      <StatusBadge tone={positionStatus.tone}>
-                        {positionStatus.label}
-                      </StatusBadge>
-                    </TableCell>
-                    <TableCell className="py-1 text-center">
-                      {!booking.serial_number ? (
-                        <div className="flex items-center justify-center gap-1 border rounded-md p-0.5 w-fit mx-auto">
-                          <Button variant="ghost" size="icon" className="h-6 w-6" onClick={() => handleQuantityChange(booking.id, booking.quantity, -1)}>
-                            <Minus className="h-3 w-3" />
-                          </Button>
-                          <span className="w-5 text-center text-[0.625rem]">{booking.quantity}</span>
-                          <Button variant="ghost" size="icon" className="h-6 w-6" onClick={() => handleQuantityChange(booking.id, booking.quantity, 1)}>
-                            <Plus className="h-3 w-3" />
-                          </Button>
-                        </div>
-                      ) : (
-                        <span className="font-mono text-[0.625rem]">{booking.quantity}</span>
-                      )}
-                    </TableCell>
-                    <TableCell className="py-1">
-                      <Button variant="ghost" size="icon" className="h-6 w-6 text-destructive hover:text-destructive hover:bg-destructive/10" onClick={() => {
-                        if (confirm('Удалить эту позицию?')) deleteBookingMutation.mutate(booking.id);
-                      }}>
-                        <Trash2 className="h-3 w-3" />
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
+                      </TableCell>
+                      <TableCell className="py-1">{shipment.contact_client_name || '—'}</TableCell>
+                      <TableCell className="py-1">
+                        {formatPeriod(shipment.start_date, shipment.end_date)}
+                      </TableCell>
+                      <TableCell className="py-1">
+                        <StatusBadge tone={presentation.tone}>
+                          {presentation.label}
+                        </StatusBadge>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          ) : (
+            <div className="p-4 text-center text-xs text-muted-foreground">Отгрузок пока нет</div>
+          )}
         </div>
       </div>
 
-      {/* Edit Project Dialog */}
-      <Dialog open={isEditProjectOpen} onOpenChange={(o) => { if (!isSubmitting) setIsEditProjectOpen(o); }}>
-        <DialogContent className="sm:max-w-[500px]">
-          <DialogHeader>
-            <DialogTitle>Редактировать проект</DialogTitle>
-          </DialogHeader>
-          <form onSubmit={handleEditSubmit} className="space-y-4 py-4">
-            <div className="space-y-2">
-              <Label htmlFor="edit-name">Название проекта</Label>
-              <Input
-                id="edit-name"
-                value={editForm.name}
-                onChange={(e) => setEditForm({...editForm, name: e.target.value})}
-                required
-              />
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="edit-client">Клиент</Label>
-              <Select
-                value={editForm.client_id}
-                onValueChange={(val) => setEditForm({...editForm, client_id: val})}
-              >
-                <SelectTrigger id="edit-client">
-                  <SelectValue placeholder="Выберите клиента" />
-                </SelectTrigger>
-                <SelectContent>
-                  {clients?.map((client) => (
-                    <SelectItem key={client.id} value={String(client.id)}>{client.name}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="space-y-2">
-              <Label>Период проекта</Label>
-              <DateTimeRangePicker
-                date={{
-                  from: editForm.start_date ? parseISO(editForm.start_date) : undefined,
-                  to: editForm.end_date ? parseISO(editForm.end_date) : undefined
-                }}
-                setDate={(range) => {
-                  setEditForm({
-                    ...editForm,
-                    start_date: range?.from ? range.from.toISOString() : editForm.start_date,
-                    end_date: range?.to ? range.to.toISOString() : editForm.end_date
-                  });
-                }}
-              />
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="edit-desc">Описание</Label>
-              <Textarea
-                id="edit-desc"
-                value={editForm.description}
-                onChange={(e) => setEditForm({...editForm, description: e.target.value})}
-              />
-            </div>
-
-            <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setIsEditProjectOpen(false)} disabled={isSubmitting}>Отмена</Button>
-              <Button type="submit" disabled={isSubmitting}>
-                {isSubmitting ? 'Сохранение...' : 'Сохранить'}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
-
       {/* Delete Confirmation Dialog */}
-      <Dialog open={isDeleteDialogOpen} onOpenChange={setIsDeleteDialogOpen}>
+      <Dialog
+        open={isDeleteDialogOpen}
+        onOpenChange={(open) => {
+          if (deleteProjectMutation.isPending) return;
+          setIsDeleteDialogOpen(open);
+        }}
+      >
         <DialogContent>
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-destructive">
               <AlertTriangle className="h-5 w-5" /> Удалить проект?
             </DialogTitle>
-            <DialogDescription>
-              Вы уверены, что хотите удалить проект "{project.name}"? Это действие необратимо и приведет к удалению всех связанных бронирований.
+            <DialogDescription className="text-xs text-muted-foreground">
+              Вы уверены, что хотите удалить проект "{project.name}"?{' '}
+              <span data-testid="delete-project-shipments-count">
+                {sortedShipments.length === 0
+                  ? 'Отгрузок нет — будет скрыт только проект.'
+                  : `Будут удалены отгрузки: ${sortedShipments.length} (включая завершённые и отменённые).`}
+              </span>{' '}
+              Проект, отгрузки и позиции сохранятся в базе, но станут недоступны
+              в интерфейсе.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setIsDeleteDialogOpen(false)}>Отмена</Button>
-            <Button variant="destructive" onClick={() => deleteProjectMutation.mutate()}>Удалить</Button>
+            <Button
+              variant="outline"
+              onClick={() => setIsDeleteDialogOpen(false)}
+              disabled={deleteProjectMutation.isPending}
+            >
+              Отмена
+            </Button>
+            <Button
+              variant="destructive"
+              data-testid="confirm-delete-project"
+              onClick={() => deleteProjectMutation.mutate()}
+              disabled={deleteProjectMutation.isPending}
+            >
+              {deleteProjectMutation.isPending ? 'Удаление...' : 'Удалить'}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

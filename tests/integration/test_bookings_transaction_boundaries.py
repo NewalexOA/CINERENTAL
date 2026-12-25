@@ -18,6 +18,8 @@ from backend.models import (
     Equipment,
     EquipmentStatus,
     PaymentStatus,
+    Project,
+    Shipment,
 )
 from backend.repositories.booking import BookingRepository
 from backend.services.booking import BookingService
@@ -38,18 +40,26 @@ BOOKING_RESPONSE_FIELDS = {
     'equipment_name',
     'client_name',
     'project_name',
+    'shipment_id',
+    'shipment_name',
+    'contact_client_id',
+    'contact_client_name',
 }
 
 
 def _create_booking_payload(
     test_client: Client,
     test_equipment: Equipment,
+    test_project: Project,
+    test_shipment: Shipment,
 ) -> dict:
     """Build a valid POST /api/v1/bookings/ payload."""
     start_date = datetime.now(timezone.utc) + timedelta(days=1)
     return {
         'client_id': test_client.id,
         'equipment_id': test_equipment.id,
+        'project_id': test_project.id,
+        'shipment_id': test_shipment.id,
         'start_date': start_date.isoformat(),
         'end_date': (start_date + timedelta(days=3)).isoformat(),
         'total_amount': 300.00,
@@ -60,6 +70,8 @@ async def _create_pending_booking(
     db_session: AsyncSession,
     test_client: Client,
     test_equipment: Equipment,
+    test_project: Project,
+    test_shipment: Shipment,
     booking_status: BookingStatus = BookingStatus.PENDING,
     payment_status: PaymentStatus = PaymentStatus.PENDING,
 ) -> Booking:
@@ -68,6 +80,9 @@ async def _create_pending_booking(
     booking = Booking(
         client_id=test_client.id,
         equipment_id=test_equipment.id,
+        project_id=test_project.id,
+        shipment_id=test_shipment.id,
+        contact_client_id=test_client.id,
         start_date=start_date,
         end_date=start_date + timedelta(days=2),
         booking_status=booking_status,
@@ -126,6 +141,8 @@ async def test_create_booking_commits_once_and_persists(
     engine: AsyncEngine,
     test_client: Client,
     test_equipment: Equipment,
+    test_project: Project,
+    test_shipment: Shipment,
 ) -> None:
     """POST /bookings/ succeeds with one boundary commit and persists a row."""
     client_id = test_client.id
@@ -139,7 +156,9 @@ async def test_create_booking_commits_once_and_persists(
     ):
         response = await async_client.post(
             '/api/v1/bookings/',
-            json=_create_booking_payload(test_client, test_equipment),
+            json=_create_booking_payload(
+                test_client, test_equipment, test_project, test_shipment
+            ),
         )
 
     assert response.status_code == status.HTTP_201_CREATED
@@ -166,6 +185,8 @@ async def test_create_booking_relation_load_error_rolls_back_created_booking(
     engine: AsyncEngine,
     test_client: Client,
     test_equipment: Equipment,
+    test_project: Project,
+    test_shipment: Shipment,
 ) -> None:
     """POST /bookings/ rolls back when relation loading fails after create."""
     client_id = test_client.id
@@ -184,7 +205,9 @@ async def test_create_booking_relation_load_error_rolls_back_created_booking(
     ):
         response = await async_client.post(
             '/api/v1/bookings/',
-            json=_create_booking_payload(test_client, test_equipment),
+            json=_create_booking_payload(
+                test_client, test_equipment, test_project, test_shipment
+            ),
         )
 
     assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
@@ -201,13 +224,17 @@ async def test_create_booking_response_error_rolls_back_created_booking(
     engine: AsyncEngine,
     test_client: Client,
     test_equipment: Equipment,
+    test_project: Project,
+    test_shipment: Shipment,
 ) -> None:
     """POST /bookings/ rolls back when endpoint response building fails."""
     client_id = test_client.id
     equipment_id = test_equipment.id
     commit_spy = AsyncMock(wraps=db_session.commit)
     rollback_spy = AsyncMock(wraps=db_session.rollback)
-    payload = _create_booking_payload(test_client, test_equipment)
+    payload = _create_booking_payload(
+        test_client, test_equipment, test_project, test_shipment
+    )
 
     with (
         patch.object(db_session, 'commit', commit_spy),
@@ -236,18 +263,24 @@ async def test_create_booking_unavailable_equipment_returns_409_without_writes(
     engine: AsyncEngine,
     test_client: Client,
     test_equipment: Equipment,
+    test_project: Project,
+    test_shipment: Shipment,
 ) -> None:
     """POST /bookings/ unavailable equipment returns 409 without writes."""
     blocking = await _create_pending_booking(
         db_session,
         test_client,
         test_equipment,
+        test_project,
+        test_shipment,
         booking_status=BookingStatus.CONFIRMED,
     )
     blocking_id = blocking.id
     client_id = test_client.id
     equipment_id = test_equipment.id
-    payload = _create_booking_payload(test_client, test_equipment)
+    payload = _create_booking_payload(
+        test_client, test_equipment, test_project, test_shipment
+    )
     commit_spy = AsyncMock(wraps=db_session.commit)
     rollback_spy = AsyncMock(wraps=db_session.rollback)
 
@@ -271,9 +304,13 @@ async def test_patch_booking_commits_once_and_persists_quantity(
     engine: AsyncEngine,
     test_client: Client,
     test_equipment: Equipment,
+    test_project: Project,
+    test_shipment: Shipment,
 ) -> None:
     """PATCH /bookings/{id} succeeds with one boundary commit."""
-    booking = await _create_pending_booking(db_session, test_client, test_equipment)
+    booking = await _create_pending_booking(
+        db_session, test_client, test_equipment, test_project, test_shipment
+    )
     booking_id = booking.id
     commit_spy = AsyncMock(wraps=db_session.commit)
     rollback_spy = AsyncMock(wraps=db_session.rollback)
@@ -307,9 +344,13 @@ async def test_patch_booking_validation_error_rolls_back(
     engine: AsyncEngine,
     test_client: Client,
     test_equipment: Equipment,
+    test_project: Project,
+    test_shipment: Shipment,
 ) -> None:
     """PATCH /bookings/{id} with quantity=0 returns 400 without committing."""
-    booking = await _create_pending_booking(db_session, test_client, test_equipment)
+    booking = await _create_pending_booking(
+        db_session, test_client, test_equipment, test_project, test_shipment
+    )
     booking_id = booking.id
     commit_spy = AsyncMock(wraps=db_session.commit)
     rollback_spy = AsyncMock(wraps=db_session.rollback)
@@ -339,9 +380,13 @@ async def test_patch_booking_payment_commits_once_and_persists_status(
     engine: AsyncEngine,
     test_client: Client,
     test_equipment: Equipment,
+    test_project: Project,
+    test_shipment: Shipment,
 ) -> None:
     """PATCH /bookings/{id}/payment succeeds with one boundary commit."""
-    booking = await _create_pending_booking(db_session, test_client, test_equipment)
+    booking = await _create_pending_booking(
+        db_session, test_client, test_equipment, test_project, test_shipment
+    )
     booking_id = booking.id
     commit_spy = AsyncMock(wraps=db_session.commit)
     rollback_spy = AsyncMock(wraps=db_session.rollback)
@@ -374,9 +419,13 @@ async def test_patch_booking_status_commits_once_and_updates_equipment(
     engine: AsyncEngine,
     test_client: Client,
     test_equipment: Equipment,
+    test_project: Project,
+    test_shipment: Shipment,
 ) -> None:
     """PATCH /bookings/{id}/status succeeds with one boundary commit."""
-    booking = await _create_pending_booking(db_session, test_client, test_equipment)
+    booking = await _create_pending_booking(
+        db_session, test_client, test_equipment, test_project, test_shipment
+    )
     booking_id = booking.id
     equipment_id = test_equipment.id
     commit_spy = AsyncMock(wraps=db_session.commit)
@@ -413,9 +462,13 @@ async def test_patch_booking_status_failure_rolls_back_booking_and_equipment(
     engine: AsyncEngine,
     test_client: Client,
     test_equipment: Equipment,
+    test_project: Project,
+    test_shipment: Shipment,
 ) -> None:
     """PATCH /bookings/{id}/status rolls back equipment on booking update error."""
-    booking = await _create_pending_booking(db_session, test_client, test_equipment)
+    booking = await _create_pending_booking(
+        db_session, test_client, test_equipment, test_project, test_shipment
+    )
     booking_id = booking.id
     equipment_id = test_equipment.id
     commit_spy = AsyncMock(wraps=db_session.commit)
@@ -453,9 +506,13 @@ async def test_patch_booking_status_invalid_transition_returns_400_and_rolls_bac
     engine: AsyncEngine,
     test_client: Client,
     test_equipment: Equipment,
+    test_project: Project,
+    test_shipment: Shipment,
 ) -> None:
     """PATCH /bookings/{id}/status invalid transition returns 400 with rollback."""
-    booking = await _create_pending_booking(db_session, test_client, test_equipment)
+    booking = await _create_pending_booking(
+        db_session, test_client, test_equipment, test_project, test_shipment
+    )
     booking_id = booking.id
     equipment_id = test_equipment.id
     test_equipment.status = EquipmentStatus.MAINTENANCE
@@ -516,12 +573,16 @@ async def test_patch_booking_payment_invalid_transition_returns_400_and_rolls_ba
     engine: AsyncEngine,
     test_client: Client,
     test_equipment: Equipment,
+    test_project: Project,
+    test_shipment: Shipment,
 ) -> None:
     """PATCH /bookings/{id}/payment invalid transition returns 400 with rollback."""
     booking = await _create_pending_booking(
         db_session,
         test_client,
         test_equipment,
+        test_project,
+        test_shipment,
         payment_status=PaymentStatus.REFUNDED,
     )
     booking_id = booking.id

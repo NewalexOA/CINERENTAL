@@ -12,6 +12,7 @@ from backend.repositories.equipment import EquipmentRepository
 from backend.repositories.global_barcode import GlobalBarcodeSequenceRepository
 from backend.repositories.project import ProjectRepository
 from backend.repositories.scan_session import ScanSessionRepository
+from backend.repositories.shipment import ShipmentRepository
 
 __all__ = [
     'BaseRepository',
@@ -23,4 +24,5 @@ __all__ = [
     'GlobalBarcodeSequenceRepository',
     'ProjectRepository',
     'ScanSessionRepository',
+    'ShipmentRepository',
 ]

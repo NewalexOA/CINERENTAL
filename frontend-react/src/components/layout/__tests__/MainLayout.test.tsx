@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -59,5 +59,17 @@ describe('MainLayout', () => {
     expect(await screen.findByText('content')).toBeInTheDocument();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(screen.queryByTestId('app-version')).not.toBeInTheDocument();
+  });
+
+  it('does not show the Scanner navigation item', () => {
+    getMock.mockResolvedValue({ status: 'Service is running', version: 'v1.0.0' });
+
+    renderLayout();
+
+    const navQueries = within(screen.getByRole('navigation'));
+    expect(
+      navQueries.getAllByRole('link').map((link) => link.getAttribute('aria-label')),
+    ).toEqual(['Оборудование', 'Категории', 'Клиенты', 'Проекты']);
+    expect(navQueries.queryByRole('link', { name: 'Сканер' })).not.toBeInTheDocument();
   });
 });

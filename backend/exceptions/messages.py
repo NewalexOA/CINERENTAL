@@ -12,11 +12,6 @@ class ProjectErrorMessages:
     PROJECT_NOT_FOUND = 'Проект с ID {} не найден'
     CLIENT_NOT_FOUND = 'Клиент с ID {} не найден'
     BOOKING_NOT_FOUND = 'Бронирование с ID {} не найдено'
-    BOOKING_NOT_IN_PROJECT = 'Бронирование {} не принадлежит проекту {}'
-    INVALID_PROJECT_STATUS_FOR_ACCEPTANCE = (
-        'Приёмка недоступна для проекта с ID {} в статусе {}: '
-        'допустимы только ACTIVE и COMPLETED'
-    )
     CANCELLED_BOOKING_NOT_ACCEPTABLE = (
         'Бронирование {} отменено и не может участвовать в приёмке'
     )
@@ -26,6 +21,19 @@ class ProjectErrorMessages:
     BOOKING_NOT_AVAILABLE_FOR_REVERT = (
         'Бронирование {} нельзя вернуть в ACTIVE: '
         'оборудование занято на период брони'
+    )
+    SHIPMENT_NOT_FOUND = 'Отгрузка с ID {} не найдена'
+    BOOKING_NOT_IN_SHIPMENT = 'Бронирование {} не принадлежит отгрузке {}'
+    REMOVED_BOOKING_NOT_ACCEPTABLE = (
+        'Позиция {} удалена из отгрузки и не может участвовать в приёмке'
+    )
+    INVALID_SHIPMENT_STATUS_FOR_ACCEPTANCE = (
+        'Приёмка недоступна для отгрузки с ID {} в статусе {}: '
+        'допустимы только BOOKED, ACTIVE, OVERDUE и COMPLETED'
+    )
+    SHIPMENT_STATUS_FORBIDDEN = (
+        'Операция запрещена для отгрузки с ID {} в статусе {} '
+        '(shipment_status_forbidden)'
     )
 
     # Booking validation errors

@@ -18,6 +18,9 @@ from backend.models import (
     Equipment,
     EquipmentStatus,
     PaymentStatus,
+    Project,
+    Shipment,
+    ShipmentStatus,
 )
 from backend.services.booking import BookingService
 
@@ -52,9 +55,31 @@ async def _create_booking(
     quantity: int = 1,
 ) -> Booking:
     """Create a booking with explicit dates and status."""
+    project = Project(
+        name=f'Release project {uuid4().hex[:8]}',
+        client_id=client.id,
+        start_date=start_date,
+        end_date=end_date,
+    )
+    db_session.add(project)
+    await db_session.flush()
+    shipment = Shipment(
+        project_id=project.id,
+        number=1,
+        name='Отгрузка №1',
+        contact_client_id=client.id,
+        start_date=start_date,
+        end_date=end_date,
+        status=ShipmentStatus.BOOKED,
+    )
+    db_session.add(shipment)
+    await db_session.flush()
     booking = Booking(
         client_id=client.id,
+        contact_client_id=client.id,
         equipment_id=equipment.id,
+        project_id=project.id,
+        shipment_id=shipment.id,
         start_date=start_date,
         end_date=end_date,
         quantity=quantity,
@@ -119,13 +144,13 @@ async def test_concurrent_completions_release_equipment(
 
 
 @pytest.mark.asyncio
-async def test_put_activation_conflicting_with_overdue_returns_400(
+async def test_status_activation_conflicting_with_overdue_returns_400(
     async_client: AsyncClient,
     db_session: AsyncSession,
     test_client: Client,
     test_category: Category,
 ) -> None:
-    """PUT activation yields 400 while an overlapping OVERDUE booking exists."""
+    """Status activation yields 400 while an overlapping OVERDUE booking exists."""
     equipment = await _create_equipment(
         db_session, test_category, EquipmentStatus.RENTED
     )
@@ -147,8 +172,8 @@ async def test_put_activation_conflicting_with_overdue_returns_400(
         now + timedelta(days=3),
     )
 
-    response = await async_client.put(
-        f'/api/v1/bookings/{pending.id}',
+    response = await async_client.patch(
+        f'/api/v1/bookings/{pending.id}/status',
         json={'booking_status': BookingStatus.ACTIVE.value},
     )
 
@@ -164,7 +189,7 @@ async def test_rejected_put_keeps_stored_dates_and_quantity(
     test_client: Client,
     test_category: Category,
 ) -> None:
-    """A rejected PUT leaves dates, quantity and status as stored."""
+    """A PUT whose new dates overlap OVERDUE returns 409 and keeps stored data."""
     equipment = await _create_equipment(
         db_session, test_category, EquipmentStatus.RENTED
     )
@@ -194,11 +219,10 @@ async def test_rejected_put_keeps_stored_dates_and_quantity(
         json={
             'end_date': (now + timedelta(days=5)).isoformat(),
             'quantity': 2,
-            'booking_status': BookingStatus.ACTIVE.value,
         },
     )
 
-    assert response.status_code == status.HTTP_400_BAD_REQUEST, response.text
+    assert response.status_code == status.HTTP_409_CONFLICT, response.text
     await db_session.refresh(pending)
     assert pending.booking_status == BookingStatus.PENDING
     assert pending.quantity == 1

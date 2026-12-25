@@ -26,9 +26,20 @@ from backend.api.v1.decorators import (
 from backend.core.database import get_db
 from backend.exceptions import AvailabilityError, NotFoundError
 from backend.exceptions.state_exceptions import StateError
-from backend.exceptions.validation_exceptions import ValidationError
-from backend.models import Booking, BookingStatus, Equipment, PaymentStatus
-from backend.schemas import BookingCreate, BookingPatch, BookingResponse, BookingUpdate
+from backend.exceptions.validation_exceptions import (
+    DateError,
+    DurationError,
+    ValidationError,
+)
+from backend.models import Booking, BookingStatus, PaymentStatus
+from backend.repositories.locking import lock_equipment_rows
+from backend.schemas import (
+    BatchBookingCreate,
+    BookingCreate,
+    BookingPatch,
+    BookingResponse,
+    BookingUpdate,
+)
 from backend.services import BookingService, ClientService
 
 bookings_router: APIRouter = APIRouter()
@@ -60,6 +71,19 @@ def _extract_safe_name(
     return f'{fallback_prefix} {fallback_id}'
 
 
+def _loaded_relation(obj: Any, rel_name: str) -> Any:
+    """Return a relationship value only when it is already loaded.
+
+    Reading an unloaded SQLAlchemy relationship in an async context triggers a
+    lazy query and raises ``MissingGreenlet``.  ``__dict__`` contains only
+    attributes that were loaded by the query (``joinedload``) or assigned.
+    """
+    state = getattr(obj, '__dict__', None)
+    if isinstance(state, dict):
+        return state.get(rel_name)
+    return None
+
+
 async def _booking_to_response(
     booking_obj: Any, db: Optional[AsyncSession] = None
 ) -> BookingResponse:
@@ -72,23 +96,22 @@ async def _booking_to_response(
     Returns:
         BookingResponse schema
     """
-    equipment_name = ''
-    if hasattr(booking_obj, 'equipment'):
-        if booking_obj.equipment is not None:
-            if hasattr(booking_obj.equipment, 'name'):
-                equipment_name = booking_obj.equipment.name
-            else:
-                equipment_name = f'Equipment {booking_obj.equipment_id}'
+    equipment = _loaded_relation(booking_obj, 'equipment')
+    equipment_name = _extract_safe_name(
+        equipment, 'name', getattr(booking_obj, 'equipment_id', 0), 'Equipment'
+    )
 
     # Get client name
     client_name = ''
 
     # Check if we can get client name from client object
-    if hasattr(booking_obj, 'client') and booking_obj.client is not None:
+    client = _loaded_relation(booking_obj, 'client')
+    if client is not None:
         logger.debug('Client object found for booking {}', booking_obj.id)
-        if hasattr(booking_obj.client, 'name'):
-            client_name = booking_obj.client.name
-            logger.debug('Client name from client object: {}', client_name)
+        client_name = _extract_safe_name(
+            client, 'name', getattr(booking_obj, 'client_id', 0), 'Client'
+        )
+        logger.debug('Client name from client object: {}', client_name)
 
     # If name not found, check for explicit client_name
     if (
@@ -120,27 +143,45 @@ async def _booking_to_response(
         client_name = f'Client {client_id}'
         logger.debug('Using fallback client name: {}', client_name)
 
-    project_name = None
-    if hasattr(booking_obj, 'project') and booking_obj.project is not None:
-        if hasattr(booking_obj.project, 'name'):
-            project_name = booking_obj.project.name
-            # Log project found
-            log_msg = 'Found project for booking {}: {}'
-            logger.debug(log_msg, booking_obj.id, project_name)
-        else:
-            project_name = f'Project {booking_obj.project_id}'
-            logger.debug(
-                'Found project without name for booking {}: {}',
-                booking_obj.id,
-                project_name,
-            )
+    project = _loaded_relation(booking_obj, 'project')
+    project_name: Optional[str] = None
+    if project is not None:
+        project_name = _extract_safe_name(
+            project, 'name', getattr(booking_obj, 'project_id', 0) or 0, 'Project'
+        )
+        logger.debug('Found project for booking {}: {}', booking_obj.id, project_name)
+    elif getattr(booking_obj, 'project_name', None):
+        project_name = booking_obj.project_name
     else:
         logger.debug('No project found for booking {}', booking_obj.id)
+
+    shipment = _loaded_relation(booking_obj, 'shipment')
+    shipment_name: Optional[str] = None
+    if shipment is not None:
+        shipment_name = _extract_safe_name(
+            shipment, 'name', getattr(booking_obj, 'shipment_id', 0) or 0, 'Shipment'
+        )
+    elif getattr(booking_obj, 'shipment_name', None):
+        shipment_name = booking_obj.shipment_name
+
+    contact_client = _loaded_relation(booking_obj, 'contact_client')
+    contact_client_name: Optional[str] = None
+    if contact_client is not None:
+        contact_client_name = _extract_safe_name(
+            contact_client,
+            'name',
+            getattr(booking_obj, 'contact_client_id', 0) or 0,
+            'Client',
+        )
+    elif getattr(booking_obj, 'contact_client_name', None):
+        contact_client_name = booking_obj.contact_client_name
 
     return BookingResponse(
         id=booking_obj.id,
         equipment_id=booking_obj.equipment_id,
         project_id=booking_obj.project_id,
+        shipment_id=booking_obj.shipment_id,
+        contact_client_id=booking_obj.contact_client_id,
         client_id=booking_obj.client_id,
         start_date=booking_obj.start_date,
         end_date=booking_obj.end_date,
@@ -156,6 +197,8 @@ async def _booking_to_response(
         equipment_name=equipment_name,
         client_name=client_name,
         project_name=project_name,
+        shipment_name=shipment_name,
+        contact_client_name=contact_client_name,
         quantity=booking_obj.quantity,
     )
 
@@ -192,9 +235,10 @@ async def create_booking(
             end_date=booking.end_date,
             total_amount=float(booking.total_amount),
             deposit_amount=float(booking.total_amount) * 0.2,
+            project_id=booking.project_id,
+            shipment_id=booking.shipment_id,
             quantity=booking.quantity,
             notes=None,
-            project_id=booking.project_id,
             commit=False,
         )
 
@@ -209,13 +253,19 @@ async def create_booking(
         logger.debug('Booking created successfully: ID {}', booking_obj.id)
 
         return response
+    except NotFoundError as e:
+        logger.error('Not found error: {}', str(e))
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(e),
+        )
     except AvailabilityError as e:
         logger.error('Availability error: {}', str(e))
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(e),
         )
-    except ValidationError as e:
+    except (ValidationError, DateError, DurationError) as e:
         logger.error('Validation error: {}', str(e))
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -283,6 +333,8 @@ async def get_bookings(
                     id=booking.id,
                     equipment_id=booking.equipment_id,
                     project_id=booking.project_id,
+                    shipment_id=booking.shipment_id,
+                    contact_client_id=booking.contact_client_id,
                     client_id=booking.client_id,
                     start_date=booking.start_date,
                     end_date=booking.end_date,
@@ -302,6 +354,22 @@ async def get_bookings(
                             booking.project, 'name', booking.project_id, 'Project'
                         )
                         if booking.project_id
+                        else None
+                    ),
+                    shipment_name=_extract_safe_name(
+                        booking.shipment,
+                        'name',
+                        booking.shipment_id,
+                        'Shipment',
+                    ),
+                    contact_client_name=(
+                        _extract_safe_name(
+                            booking.contact_client,
+                            'name',
+                            booking.contact_client_id,
+                            'Client',
+                        )
+                        if booking.contact_client_id is not None
                         else None
                     ),
                     quantity=booking.quantity,
@@ -377,44 +445,42 @@ async def update_booking(
     )
     booking_service = BookingService(db)
     try:
-        # Resolve the booking's equipment with a column-only read, without
-        # loading the booking entity. The booking itself must be loaded only
-        # after the equipment lock is held: a booking preloaded before the
-        # wait keeps the stale value in the identity map, so a parallel
-        # committed update is neither seen nor written back (lost update).
-        # The read intentionally ignores deleted_at, matching get_booking.
         if booking_id <= 0:
             # Keep get_booking's precondition: a non-positive ID is a bad
             # request, not a missing booking.
             raise ValidationError('Booking ID must be positive')
-        equipment_id = await db.scalar(
-            select(Booking.equipment_id).where(Booking.id == booking_id)
-        )
-        if equipment_id is None:
+        current_ids = (
+            await db.execute(
+                select(Booking.project_id, Booking.shipment_id).where(
+                    Booking.id == booking_id
+                )
+            )
+        ).first()
+        if current_ids is None:
             raise NotFoundError(
                 f'Booking with ID {booking_id} not found',
                 details={'booking_id': booking_id},
             )
+        if (
+            booking_update.project_id is not None
+            and booking_update.project_id != current_ids.project_id
+        ):
+            raise ValidationError(
+                'Booking does not belong to the specified project',
+                details={'booking_id': booking_id},
+            )
+        if (
+            booking_update.shipment_id is not None
+            and booking_update.shipment_id != current_ids.shipment_id
+        ):
+            raise ValidationError(
+                'Booking does not belong to the specified shipment',
+                details={'booking_id': booking_id},
+            )
 
-        # Lock the equipment row before the first booking write. Project
-        # acceptance locks equipment rows first and writes bookings second;
-        # taking the locks in the same order keeps a concurrent acceptance
-        # and this update from deadlocking on the equipment and booking rows.
-        # The lock is held until the single commit at the end of the request.
-        await db.execute(
-            select(Equipment.id).where(Equipment.id == equipment_id).with_for_update()
-        )
-
-        # Load the booking only once the lock is held, so the row read sees
-        # every write committed while this request was waiting for the lock.
-        current = await booking_service.get_booking(booking_id)
-        if booking_update.booking_status == BookingStatus.ACTIVE:
-            booking_service.validate_activation(current)
-
-        # Update booking. Dates, quantity, status, equipment status and
-        # payment status form one transaction: nothing is committed until
-        # every step has passed, so a rejected status change leaves the
-        # stored booking untouched.
+        # Update booking dates/quantity only. Status and payment status have
+        # dedicated endpoints; project and shipment are immutable. The service
+        # operation takes locks in AD-7 order before mutating the booking.
         booking_obj = await booking_service.update_booking(
             booking_id=booking_id,
             start_date=booking_update.start_date,
@@ -423,21 +489,6 @@ async def update_booking(
             notes=None,
             commit=False,
         )
-
-        if booking_update.booking_status is not None:
-            logger.debug('Updating booking status to {}', booking_update.booking_status)
-            await booking_service.change_status(
-                booking_id=booking_id,
-                new_status=booking_update.booking_status,
-                commit=False,
-            )
-        if booking_update.payment_status is not None:
-            logger.debug('Updating payment status to {}', booking_update.payment_status)
-            await booking_service.change_payment_status(
-                booking_id=booking_id,
-                status=booking_update.payment_status,
-                commit=False,
-            )
 
         # Commit transaction after booking update
         logger.debug('Committing transaction after booking update')
@@ -449,6 +500,15 @@ async def update_booking(
         logger.debug('Booking {} updated successfully', booking_id)
 
         return response
+    except (ValidationError, DateError, DurationError) as e:
+        await db.rollback()
+        logger.error(
+            'Validation error updating booking {}. Error: {}', booking_id, str(e)
+        )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e),
+        )
     except StateError as e:
         await db.rollback()
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
@@ -466,15 +526,6 @@ async def update_booking(
         )
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=str(e),
-        )
-    except ValidationError as e:
-        await db.rollback()
-        logger.error(
-            'Validation error updating booking {}. Error: {}', booking_id, str(e)
-        )
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e),
         )
     except Exception as e:
@@ -514,6 +565,11 @@ async def delete_booking(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f'Booking with ID {booking_id} not found',
+        )
+    except ValidationError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e),
         )
     except Exception as e:
         raise HTTPException(
@@ -580,7 +636,7 @@ async def update_booking_status(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f'Booking with ID {booking_id} not found',
         )
-    except StateError as e:
+    except (StateError, ValidationError) as e:
         logger.error(
             'Invalid status transition. Booking ID: {}, Error: {}', booking_id, str(e)
         )
@@ -729,10 +785,11 @@ async def patch_booking(
     )
     booking_service = BookingService(db)
     try:
+        data = booking_update.model_dump(exclude_unset=True)
         booking_obj = await booking_service.update_booking(
             booking_id=booking_id,
             commit=False,
-            **booking_update.model_dump(exclude_unset=True),
+            **data,
         )
 
         if not booking_obj:
@@ -751,6 +808,10 @@ async def patch_booking(
         logger.error('Validation error updating booking {}: {}', booking_id, str(e))
         await db.rollback()
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except AvailabilityError as e:
+        logger.error('Availability error updating booking {}: {}', booking_id, str(e))
+        await db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except StateError as e:
         logger.error('State error updating booking {}: {}', booking_id, str(e))
         await db.rollback()
@@ -775,29 +836,34 @@ async def patch_booking(
     status_code=status.HTTP_201_CREATED,
 )
 async def create_bookings_batch(
-    bookings_data: list[BookingCreate],
+    bookings_data: list[BatchBookingCreate],
     db: Annotated[AsyncSession, Depends(get_db)],
-    project_id: Optional[int] = Query(
-        None, description='Project ID to assign to all bookings'
-    ),
+    project_id: int = Query(..., description='Project ID for all bookings'),
+    shipment_id: int = Query(..., description='Shipment ID for all bookings'),
 ) -> dict:
-    """Create multiple bookings from cart in a single transaction.
+    """Create multiple bookings for one project shipment.
+
+    The project/shipment context is validated once before the loop and rejects
+    the whole request on error.  Individual position failures are collected so
+    successfully created positions remain.
 
     Args:
         bookings_data: List of booking data from cart
         db: Database session
-        project_id: Optional project ID to assign to all bookings
+        project_id: Required project ID for all bookings
+        shipment_id: Required shipment ID of the same project
 
     Returns:
         Dict with created bookings and any errors
 
     Raises:
-        HTTPException: If critical validation fails
+        HTTPException: If context or critical validation fails
     """
     logger.info(
-        'Creating batch bookings: {} items, project_id: {}',
+        'Creating batch bookings: {} items, project_id: {}, shipment_id: {}',
         len(bookings_data),
         project_id,
+        shipment_id,
     )
 
     if not bookings_data:
@@ -816,15 +882,50 @@ async def create_bookings_batch(
     failed_bookings = []
 
     try:
-        # Start transaction
+        # Validate and lock project/shipment context before processing any
+        # position. A forbidden shipment status rejects the whole request.
+        try:
+            await booking_service.resolve_project_and_shipment(
+                project_id,
+                shipment_id,
+                lock=True,
+                require_writable=True,
+            )
+        except NotFoundError as e:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+        except ValidationError as e:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+        # Element-level context fields, when sent, must match the query context
+        for booking_data in bookings_data:
+            if (
+                booking_data.project_id is not None
+                and booking_data.project_id != project_id
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail='Booking project_id does not match the query project_id',
+                )
+            if (
+                booking_data.shipment_id is not None
+                and booking_data.shipment_id != shipment_id
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail='Booking shipment_id does not match the query shipment_id',
+                )
+
+        # AD-7: pre-lock all candidate equipment rows in ascending id order
+        # before the per-position savepoints so reversed payload orders cannot
+        # deadlock each other.
+        await lock_equipment_rows(
+            db, [booking_data.equipment_id for booking_data in bookings_data]
+        )
+
         logger.debug('Starting batch booking transaction')
 
         for i, booking_data in enumerate(bookings_data):
             try:
-                # Assign project_id if provided
-                if project_id:
-                    booking_data.project_id = project_id
-
                 logger.debug(
                     'Creating booking {}/{}: {}',
                     i + 1,
@@ -832,19 +933,25 @@ async def create_bookings_batch(
                     booking_data.model_dump(),
                 )
 
-                booking_obj = await booking_service.create_booking(
-                    client_id=booking_data.client_id,
-                    equipment_id=booking_data.equipment_id,
-                    start_date=booking_data.start_date,
-                    end_date=booking_data.end_date,
-                    total_amount=float(booking_data.total_amount),
-                    deposit_amount=float(booking_data.total_amount) * 0.2,
-                    quantity=booking_data.quantity,
-                    notes=None,
-                    project_id=booking_data.project_id,
-                )
+                # Each position runs in a savepoint: a database failure of one
+                # item rolls back only that item and keeps the outer
+                # transaction usable for the remaining positions.
+                async with db.begin_nested():
+                    booking_obj = await booking_service.create_booking(
+                        client_id=booking_data.client_id,
+                        equipment_id=booking_data.equipment_id,
+                        start_date=booking_data.start_date,
+                        end_date=booking_data.end_date,
+                        total_amount=float(booking_data.total_amount),
+                        deposit_amount=float(booking_data.total_amount) * 0.2,
+                        project_id=project_id,
+                        shipment_id=shipment_id,
+                        quantity=booking_data.quantity,
+                        notes=None,
+                        commit=False,
+                    )
 
-                booking_response = await _booking_to_response(booking_obj, db)
+                    booking_response = await _booking_to_response(booking_obj, db)
                 created_bookings.append(booking_response)
                 logger.debug(
                     'Successfully created booking {}: {}',
@@ -852,7 +959,12 @@ async def create_bookings_batch(
                     booking_obj.equipment_id,
                 )
 
-            except (ValidationError, AvailabilityError, StateError) as e:
+            except (
+                ValidationError,
+                AvailabilityError,
+                StateError,
+                NotFoundError,
+            ) as e:
                 error_detail = {
                     'equipment_id': booking_data.equipment_id,
                     'error': str(e),

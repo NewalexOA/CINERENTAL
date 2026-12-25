@@ -2,6 +2,7 @@ import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { equipmentService } from '../../../services/equipment';
 import { categoriesService } from '../../../services/categories';
+import { queryKeys } from '@/lib/queryKeys';
 import { Button } from '../../../components/ui/button';
 import { ArrowLeft, QrCode, Tag, DollarSign, Calendar, Save, Pencil, Trash2, Copy, RotateCw, Printer, Search, ChevronLeft, ChevronRight } from 'lucide-react';
 import { Input } from '../../../components/ui/input';
@@ -39,7 +40,7 @@ export default function EquipmentDetailsPage() {
   const [isPrintOpen, setIsPrintOpen] = useState(false);
 
   const { data: equipment, isLoading, error } = useQuery({
-    queryKey: ['equipment', equipmentId],
+    queryKey: queryKeys.equipment.detail(equipmentId),
     queryFn: () => equipmentService.getById(equipmentId),
     enabled: !!equipmentId
   });
@@ -50,14 +51,19 @@ export default function EquipmentDetailsPage() {
   const [bookingPage, setBookingPage] = useState(1);
   const bookingsPerPage = 10;
 
-  const { data: bookings } = useQuery({
-    queryKey: ['equipment-bookings', equipmentId],
+  const {
+    data: bookings,
+    isLoading: bookingsLoading,
+    error: bookingsError,
+    refetch: refetchBookings,
+  } = useQuery({
+    queryKey: queryKeys.equipment.history(equipmentId),
     queryFn: () => equipmentService.getBookings(equipmentId),
     enabled: !!equipmentId
   });
 
   const { data: categories } = useQuery({
-    queryKey: ['categories'],
+    queryKey: queryKeys.categories.all(),
     queryFn: categoriesService.getAll
   });
 
@@ -71,7 +77,7 @@ export default function EquipmentDetailsPage() {
   const updateNotesMutation = useMutation({
     mutationFn: (notes: string) => equipmentService.updateNotes(equipmentId, notes),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['equipment', equipmentId] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.equipment.detail(equipmentId) });
       toast.success('Заметки сохранены');
     },
     onError: () => {
@@ -86,7 +92,7 @@ export default function EquipmentDetailsPage() {
   const updateMutation = useMutation({
     mutationFn: (data: EquipmentCreate) => equipmentService.update(equipmentId, { ...data, id: equipmentId }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['equipment'] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.equipment.all() });
       setIsEditOpen(false);
       toast.success('Оборудование обновлено');
     },
@@ -117,7 +123,9 @@ export default function EquipmentDetailsPage() {
   const regenerateBarcodeMutation = useMutation({
     mutationFn: () => equipmentService.regenerateBarcode(equipmentId),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['equipment', equipmentId] });
+      // The old barcode lookup key can be cached in the scanner; clear all
+      // equipment caches so neither detail nor barcode lookups stay stale.
+      queryClient.invalidateQueries({ queryKey: queryKeys.equipment.all() });
       toast.success('Штрихкод регенерирован');
     },
     onError: () => {
@@ -155,8 +163,10 @@ export default function EquipmentDetailsPage() {
       .filter((b) => {
         if (searchLower) {
           const matchesProject = (b.project_name || '').toLowerCase().includes(searchLower);
+          const matchesShipment = (b.shipment_name || '').toLowerCase().includes(searchLower);
           const matchesClient = (b.client_name || '').toLowerCase().includes(searchLower);
-          if (!matchesProject && !matchesClient) return false;
+          const matchesContact = (b.contact_client_name || '').toLowerCase().includes(searchLower);
+          if (!matchesProject && !matchesShipment && !matchesClient && !matchesContact) return false;
         }
         if (bookingDateRange?.from) {
           const bEnd = parseISO(b.end_date);
@@ -281,7 +291,7 @@ export default function EquipmentDetailsPage() {
                 <Input
                   value={bookingSearch}
                   onChange={(e) => setBookingSearch(e.target.value)}
-                  placeholder="Проект или клиент..."
+                  placeholder="Проект, отгрузка или контакт..."
                   className="h-7 pl-7 text-xs"
                 />
               </div>
@@ -294,12 +304,30 @@ export default function EquipmentDetailsPage() {
             </div>
           </div>
           <div className="flex-1 overflow-auto max-h-[400px]">
-            {paginatedBookings.length > 0 ? (
+            {bookingsLoading ? (
+              <div className="p-4 text-center text-muted-foreground text-sm">Загрузка истории...</div>
+            ) : bookingsError ? (
+              <div className="p-4 text-center text-sm space-y-2">
+                <p className="text-destructive">
+                  Не удалось загрузить историю бронирований
+                </p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7 text-xs"
+                  onClick={() => refetchBookings()}
+                >
+                  Повторить
+                </Button>
+              </div>
+            ) : paginatedBookings.length > 0 ? (
               <Table className="text-xs">
                 <TableHeader>
                   <TableRow className="h-8">
                     <TableHead className="h-8 py-0">Проект</TableHead>
+                    <TableHead className="h-8 py-0">Отгрузка</TableHead>
                     <TableHead className="h-8 py-0">Клиент</TableHead>
+                    <TableHead className="h-8 py-0">Контакт</TableHead>
                     <TableHead className="h-8 py-0">Даты</TableHead>
                     <TableHead className="h-8 py-0">Статус</TableHead>
                   </TableRow>
@@ -308,18 +336,25 @@ export default function EquipmentDetailsPage() {
                   {paginatedBookings.map((booking) => (
                     <TableRow key={booking.id} className="h-8 hover:bg-muted/50">
                       <TableCell className="py-1 font-medium">
-                        {booking.project_name ? (
-                          <Link to={`/projects/${booking.project_id}`} className="hover:underline text-foreground hover:text-primary transition-colors">
-                            {booking.project_name}
-                          </Link>
-                        ) : (
-                          `Проект #${booking.project_id}`
-                        )}
+                        <Link to={`/projects/${booking.project_id}`} className="hover:underline text-foreground hover:text-primary transition-colors">
+                          {booking.project_name?.trim() ? booking.project_name : `Проект #${booking.project_id}`}
+                        </Link>
+                      </TableCell>
+                      <TableCell className="py-1 font-medium">
+                        <Link
+                          to={`/projects/${booking.project_id}/shipments/${booking.shipment_id}`}
+                          className="hover:underline text-foreground hover:text-primary transition-colors"
+                        >
+                          {booking.shipment_name?.trim() ? booking.shipment_name : `Отгрузка #${booking.shipment_id}`}
+                        </Link>
                       </TableCell>
                       <TableCell className="py-1">
                         <Link to={`/clients/${booking.client_id}`} className="hover:underline text-muted-foreground hover:text-primary transition-colors text-[0.625rem]">
                           {booking.client_name}
                         </Link>
+                      </TableCell>
+                      <TableCell className="py-1 text-[0.625rem] text-muted-foreground">
+                        {booking.contact_client_name?.trim() ? booking.contact_client_name : '—'}
                       </TableCell>
                       <TableCell className="py-1 text-[0.625rem] text-muted-foreground">
                         <div className="flex items-center gap-1">
