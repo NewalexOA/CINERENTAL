@@ -488,6 +488,10 @@ export default function ShipmentPage() {
   return (
     <div className="h-full flex flex-col space-y-4 overflow-hidden">
       <div className="flex flex-col gap-2 shrink-0">
+        <div
+          className="flex flex-col gap-2 rounded-lg border border-border border-l-4 border-l-muted-foreground bg-muted p-3"
+          data-testid="shipment-header-panel"
+        >
         <Button
           variant="ghost"
           size="sm"
@@ -619,6 +623,7 @@ export default function ShipmentPage() {
             </InlinePeriodPicker>
           </span>
           <StatusBadge tone={presentation.tone}>{presentation.label}</StatusBadge>
+        </div>
         </div>
         <InlineEditableText
           value={shipment.description ?? ''}

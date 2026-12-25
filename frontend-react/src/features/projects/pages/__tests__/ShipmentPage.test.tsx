@@ -215,6 +215,30 @@ describe('ShipmentPage', () => {
     expect(screen.getByTestId('shipment-notes')).toHaveTextContent('Заметки отгрузки');
   });
 
+  it('wraps the shipment header in the tonal panel with a left accent stripe', async () => {
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    const panel = screen.getByTestId('shipment-header-panel');
+    expect(panel).toHaveClass(
+      'rounded-lg',
+      'border',
+      'border-border',
+      'border-l-4',
+      'border-l-muted-foreground',
+      'bg-muted',
+      'p-3',
+    );
+    expect(panel).toContainElement(screen.getByTestId('shipment-back'));
+    expect(panel).toContainElement(screen.getByTestId('shipment-name'));
+    expect(panel).toContainElement(screen.getByTestId('print-shipment'));
+    expect(panel).toContainElement(screen.getByTestId('shipment-contact'));
+    expect(panel).toContainElement(screen.getByTestId('shipment-period'));
+    expect(panel).toHaveTextContent('Проект: Шахты');
+    expect(panel).toHaveTextContent('Активен');
+    expect(panel).not.toContainElement(screen.getByTestId('shipment-description'));
+    expect(panel).not.toContainElement(screen.getByTestId('shipment-notes'));
+  });
+
   it('does not render the «Редактировать» button or an edit dialog', async () => {
     renderPage();
     await screen.findByText('Отгрузка №1');

@@ -132,6 +132,17 @@ describe('ProjectDetailsPage inline name editing', () => {
     });
   });
 
+  it('keeps the project header flat without a tonal panel or accent stripe', async () => {
+    const { container } = renderPage();
+    await screen.findByText('Проект RENTAL');
+    const header = screen.getByTestId('project-name').closest('header');
+    expect(header).not.toBeNull();
+    expect(header).toHaveClass('@container');
+    expect(header?.className).not.toMatch(/bg-muted|border-border|border-l-4/);
+    expect(container.querySelector('.border-l-4')).toBeNull();
+    expect(container.querySelector('[data-testid="shipment-header-panel"]')).toBeNull();
+  });
+
   it('skips the save for unchanged and empty values and restores the previous name', async () => {
     const { updateSpy } = renderPage();
     await screen.findByText('Проект RENTAL');
