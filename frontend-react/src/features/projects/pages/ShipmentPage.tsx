@@ -1,14 +1,21 @@
-import { useMemo, useRef, useState } from 'react';
+import { ChangeEvent, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import {
   ArrowLeft,
   Ban,
   Check,
   Plus,
   Printer,
+  Search,
   Trash2,
   User,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '../../../components/ui/button';
@@ -20,6 +27,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from '../../../components/ui/dialog';
+import { Input } from '../../../components/ui/input';
+import { PaginationControls } from '../../../components/ui/pagination-controls';
 import { format, isValid, parseISO } from 'date-fns';
 import {
   Table,
@@ -39,11 +48,11 @@ import { ClientStatus } from '../../../types/client';
 import { ShipmentStatus } from '../../../types/project';
 import {
   ShipmentBooking,
+  ShipmentBookingSearchParams,
   ShipmentDateConflict,
   ShipmentUpdate,
   ShipmentWithBookings,
 } from '../../../types/shipment';
-import { comparePrintOrder } from '../utils/bookingOrder';
 import { formatPeriod } from '../utils/addEquipmentSummary';
 import { DATE_TIME_FORMAT } from '../../../lib/date-formats';
 import { queryKeys } from '@/lib/queryKeys';
@@ -59,6 +68,8 @@ import { InlinePeriodPicker } from '../components/InlinePeriodPicker';
 type ShipmentField = 'name' | 'contact' | 'period' | 'description' | 'notes';
 
 const SHIPMENT_SAVE_ERROR = 'Ошибка обновления отгрузки';
+const EQUIPMENT_PAGE_SIZE = 20;
+const EQUIPMENT_SEARCH_MIN_LENGTH = 3;
 
 function shipmentSaveErrorMessage(error: unknown): string {
   return error instanceof Error && error.message ? error.message : SHIPMENT_SAVE_ERROR;
@@ -119,6 +130,9 @@ export default function ShipmentPage() {
   );
   const [contactOpen, setContactOpen] = useState(false);
   const [savingFields, setSavingFields] = useState<Set<ShipmentField>>(() => new Set());
+  const [equipmentPage, setEquipmentPage] = useState(1);
+  const [equipmentPageSize, setEquipmentPageSize] = useState(EQUIPMENT_PAGE_SIZE);
+  const [equipmentSearch, setEquipmentSearch] = useState('');
   const patchQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   const {
@@ -161,10 +175,48 @@ export default function ShipmentPage() {
     });
   };
 
-  const sortedBookings = useMemo(
-    () => [...(shipment?.bookings ?? [])].sort(comparePrintOrder),
-    [shipment?.bookings],
-  );
+  const trimmedEquipmentSearch = equipmentSearch.trim();
+  const activeEquipmentQuery =
+    trimmedEquipmentSearch.length >= EQUIPMENT_SEARCH_MIN_LENGTH
+      ? trimmedEquipmentSearch
+      : undefined;
+
+  const {
+    data: bookingsPage,
+    isLoading: isBookingsLoading,
+    isFetching: isBookingsFetching,
+    error: bookingsError,
+  } = useQuery({
+    queryKey: queryKeys.shipment.bookings(projectId, numericShipmentId, {
+      page: equipmentPage,
+      size: equipmentPageSize,
+      query: activeEquipmentQuery,
+    }),
+    queryFn: () => {
+      const params: ShipmentBookingSearchParams = {
+        page: equipmentPage,
+        size: equipmentPageSize,
+      };
+      if (activeEquipmentQuery) params.query = activeEquipmentQuery;
+      return shipmentsService.getBookingsPaginated(
+        projectId,
+        numericShipmentId,
+        params,
+      );
+    },
+    enabled: isValidIds,
+    placeholderData: keepPreviousData,
+  });
+
+  const handleEquipmentSearchChange = (event: ChangeEvent<HTMLInputElement>) => {
+    setEquipmentSearch(event.target.value);
+    setEquipmentPage(1);
+  };
+
+  const handleClearEquipmentSearch = () => {
+    setEquipmentSearch('');
+    setEquipmentPage(1);
+  };
 
   const invalidateShipmentRelatedCaches = async (
     equipmentIds: Set<number>,
@@ -429,6 +481,9 @@ export default function ShipmentPage() {
     (shipment.contact_client_id
       ? `Клиент #${shipment.contact_client_id}`
       : undefined);
+  const equipmentBookings = bookingsPage?.items ?? [];
+  const equipmentTotal = bookingsPage?.total ?? shipment.bookings.length;
+  const hasActiveEquipmentQuery = activeEquipmentQuery !== undefined;
 
   return (
     <div className="h-full flex flex-col space-y-4 overflow-hidden">
@@ -594,13 +649,52 @@ export default function ShipmentPage() {
       </div>
 
       <div className="bg-card border rounded-md shadow-sm flex-1 flex flex-col min-h-[300px] overflow-hidden">
-        <div className="p-2 border-b flex justify-between items-center shrink-0 bg-muted/20">
-          <h2 className="text-sm font-semibold flex items-center gap-2">
+        <div
+          className="p-2 border-b flex items-center gap-2 shrink-0 bg-muted/20"
+          data-testid="shipment-equipment-header"
+        >
+          <h2 className="text-sm font-semibold flex items-center gap-2 shrink-0">
             Оборудование
-            <span className="bg-secondary text-secondary-foreground px-1.5 py-0.5 rounded-full text-[0.625rem]">
-              {sortedBookings.length}
+            <span
+              className="bg-secondary text-secondary-foreground px-1.5 py-0.5 rounded-full text-[0.625rem]"
+              data-testid="shipment-equipment-count"
+            >
+              {equipmentTotal}
             </span>
           </h2>
+          <div className="relative w-full max-w-[280px]">
+            <Search
+              aria-hidden="true"
+              className="absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-muted-foreground"
+            />
+            <label htmlFor="shipment-equipment-search" className="sr-only">
+              Поиск оборудования в отгрузке
+            </label>
+            <Input
+              id="shipment-equipment-search"
+              data-testid="shipment-equipment-search"
+              name="query"
+              type="text"
+              placeholder="Поиск: название, описание, штрих-код, S/N"
+              className="h-7 pl-7 pr-7 text-xs"
+              value={equipmentSearch}
+              autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              onChange={handleEquipmentSearchChange}
+            />
+            {equipmentSearch && (
+              <button
+                type="button"
+                aria-label="Очистить поиск"
+                data-testid="shipment-equipment-search-clear"
+                className="absolute right-1.5 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+                onClick={handleClearEquipmentSearch}
+              >
+                <X className="h-3 w-3" aria-hidden="true" />
+              </button>
+            )}
+          </div>
         </div>
         <div className="flex-1 overflow-auto">
           <Table className="text-xs">
@@ -615,14 +709,38 @@ export default function ShipmentPage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {sortedBookings.length === 0 ? (
+              {isBookingsLoading && !bookingsPage ? (
                 <TableRow>
-                  <TableCell colSpan={6} className="h-24 text-center text-muted-foreground">
-                    Нет оборудования
+                  <TableCell
+                    colSpan={6}
+                    className="h-24 text-center text-muted-foreground"
+                    data-testid="shipment-equipment-loading"
+                  >
+                    Загрузка оборудования...
+                  </TableCell>
+                </TableRow>
+              ) : bookingsError ? (
+                <TableRow>
+                  <TableCell
+                    colSpan={6}
+                    className="h-24 text-center text-destructive"
+                    data-testid="shipment-equipment-error"
+                  >
+                    Ошибка загрузки оборудования
+                  </TableCell>
+                </TableRow>
+              ) : equipmentBookings.length === 0 ? (
+                <TableRow>
+                  <TableCell
+                    colSpan={6}
+                    className="h-24 text-center text-muted-foreground"
+                    data-testid="shipment-equipment-empty"
+                  >
+                    {hasActiveEquipmentQuery ? 'Ничего не найдено' : 'Нет оборудования'}
                   </TableCell>
                 </TableRow>
               ) : (
-                sortedBookings.map((booking) => {
+                equipmentBookings.map((booking) => {
                   const positionStatus = getPositionStatus(
                     shipment.status,
                     booking.booking_status,
@@ -680,6 +798,18 @@ export default function ShipmentPage() {
             </TableBody>
           </Table>
         </div>
+        <PaginationControls
+          currentPage={equipmentPage}
+          totalPages={bookingsPage?.pages ?? 1}
+          pageSize={equipmentPageSize}
+          totalItems={equipmentTotal}
+          onPageChange={setEquipmentPage}
+          onPageSizeChange={(size) => {
+            setEquipmentPageSize(size);
+            setEquipmentPage(1);
+          }}
+          disabled={isBookingsLoading || isBookingsFetching}
+        />
       </div>
 
       <Dialog open={isConflictsOpen} onOpenChange={setIsConflictsOpen}>

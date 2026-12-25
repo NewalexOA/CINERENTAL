@@ -37,12 +37,14 @@ async def _make_equipment(
     category: Category,
     name: str,
     serial_number: str | None = None,
+    description: str | None = None,
+    barcode: str | None = None,
 ) -> Equipment:
-    barcode = f'BC-{uuid4().hex[:12]}'
     equipment = Equipment(
         name=name,
+        description=description,
         category_id=category.id,
-        barcode=barcode,
+        barcode=barcode or f'BC-{uuid4().hex[:12]}',
         serial_number=serial_number or f'SN-{uuid4().hex[:8]}',
         replacement_cost=1000,
         status=EquipmentStatus.AVAILABLE,
@@ -659,6 +661,220 @@ async def test_shipment_paginated_search_category_and_removed_exclusion(
         f"/api/v1/projects/{project['id']}/shipments/{shipment_id}"
     )
     assert [item['equipment_id'] for item in detail.json()['bookings']] == [beta.id]
+
+
+@pytest.mark.asyncio
+async def test_shipment_paginated_search_all_fields_case_insensitive_trim_and_scope(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+) -> None:
+    """Search matches name, description, barcode and serial by substring."""
+    project = await _create_empty_project(async_client, test_client.id, with_plan=False)
+    name_equipment = await _make_equipment(
+        db_session,
+        test_category,
+        'Уникальное Название Камеры',
+        description='Прочее описание',
+    )
+    description_equipment = await _make_equipment(
+        db_session,
+        test_category,
+        'Камера описания',
+        description='Специальное Описание Для Поиска',
+    )
+    barcode_equipment = await _make_equipment(
+        db_session,
+        test_category,
+        'Камера штрихкода',
+        barcode='BC-UNIQUE-98765',
+    )
+    serial_equipment = await _make_equipment(
+        db_session,
+        test_category,
+        'Камера серийника',
+        serial_number='SN-UNIQUE-54321',
+    )
+    start, end = _future(24), _future(48)
+    created = await _create_shipment(
+        async_client,
+        project['id'],
+        [
+            {
+                'equipment_id': item.id,
+                'start_date': start.isoformat(),
+                'end_date': end.isoformat(),
+            }
+            for item in (
+                name_equipment,
+                description_equipment,
+                barcode_equipment,
+                serial_equipment,
+            )
+        ],
+    )
+    assert created.status_code == 201, created.text
+    shipment_id = created.json()['id']
+    base = (
+        f"/api/v1/projects/{project['id']}/shipments/{shipment_id}"
+        '/bookings/paginated'
+    )
+
+    async def search(params: dict[str, Any]) -> dict[str, Any]:
+        response = await async_client.get(base, params=params)
+        assert response.status_code == 200, response.text
+        return dict(response.json())
+
+    by_name = await search({'query': 'уникальное название'})
+    assert by_name['total'] == 1
+    assert by_name['items'][0]['equipment_id'] == name_equipment.id
+
+    by_description = await search({'query': '  ОПИСАНИЕ ДЛЯ ПОИСКА  '})
+    assert by_description['total'] == 1
+    assert by_description['items'][0]['equipment_id'] == description_equipment.id
+    assert (
+        by_description['items'][0]['equipment_description']
+        == 'Специальное Описание Для Поиска'
+    )
+
+    by_barcode = await search({'query': 'unique-987'})
+    assert by_barcode['total'] == 1
+    assert by_barcode['items'][0]['equipment_id'] == barcode_equipment.id
+
+    by_serial = await search({'query': 'sn-unique-543'})
+    assert by_serial['total'] == 1
+    assert by_serial['items'][0]['equipment_id'] == serial_equipment.id
+
+    # Query shorter than 3 characters after trimming is ignored.
+    for short_query in ('  ', '', '  ка  ', 'zz', '  zz '):
+        short_page = await search({'query': short_query})
+        assert short_page['total'] == 4, short_query
+
+    # A 3-character query after trimming is applied.
+    no_match = await search({'query': 'zzz'})
+    assert no_match['total'] == 0
+
+    # Search is limited to the selected shipment of the project.
+    other_equipment = await _make_equipment(
+        db_session, test_category, 'Уникальное Название Другого'
+    )
+    other = await _create_shipment(
+        async_client,
+        project['id'],
+        [
+            {
+                'equipment_id': other_equipment.id,
+                'start_date': start.isoformat(),
+                'end_date': end.isoformat(),
+            }
+        ],
+    )
+    assert other.status_code == 201, other.text
+    scoped = await search({'query': 'уникальное название'})
+    assert scoped['total'] == 1
+    assert scoped['items'][0]['equipment_id'] == name_equipment.id
+
+
+@pytest.mark.asyncio
+async def test_shipment_paginated_search_pagination_completed_and_removed(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+) -> None:
+    """Search paginates matching positions and respects visibility AD-14."""
+    project = await _create_empty_project(async_client, test_client.id, with_plan=False)
+    equipment = [
+        await _make_equipment(db_session, test_category, f'Pagination Camera {index}')
+        for index in range(5)
+    ]
+    other_equipment = await _make_equipment(
+        db_session, test_category, 'Unrelated Stand'
+    )
+    start, end = _future(24), _future(48)
+    created = await _create_shipment(
+        async_client,
+        project['id'],
+        [
+            {
+                'equipment_id': item.id,
+                'start_date': start.isoformat(),
+                'end_date': end.isoformat(),
+            }
+            for item in [*equipment, other_equipment]
+        ],
+    )
+    assert created.status_code == 201, created.text
+    shipment_id = created.json()['id']
+    base = (
+        f"/api/v1/projects/{project['id']}/shipments/{shipment_id}"
+        '/bookings/paginated'
+    )
+    booking_by_equipment = {
+        booking['equipment_id']: booking for booking in created.json()['bookings']
+    }
+
+    async def fetch(**params: Any) -> dict[str, Any]:
+        response = await async_client.get(base, params=params)
+        assert response.status_code == 200, response.text
+        return dict(response.json())
+
+    first_page = await fetch(query='pagination camera', page=1, size=2)
+    assert first_page['total'] == 5
+    assert first_page['pages'] == 3
+    assert len(first_page['items']) == 2
+
+    second_page = await fetch(query='pagination camera', page=2, size=2)
+    assert second_page['total'] == 5
+    assert len(second_page['items']) == 2
+
+    third_page = await fetch(query='pagination camera', page=3, size=2)
+    assert third_page['total'] == 5
+    assert len(third_page['items']) == 1
+
+    seen_ids = {
+        item['id']
+        for page in (first_page, second_page, third_page)
+        for item in page['items']
+    }
+    expected_ids = {booking_by_equipment[item.id]['id'] for item in equipment}
+    assert seen_ids == expected_ids
+    assert booking_by_equipment[other_equipment.id]['id'] not in seen_ids
+
+    # Completed and closed positions stay in the shipment listing.
+    completed_booking = await db_session.get(
+        Booking, booking_by_equipment[equipment[0].id]['id']
+    )
+    cancelled_booking = await db_session.get(
+        Booking, booking_by_equipment[equipment[1].id]['id']
+    )
+    assert completed_booking is not None and cancelled_booking is not None
+    now = datetime.now(timezone.utc)
+    completed_booking.booking_status = BookingStatus.COMPLETED
+    completed_booking.deleted_at = now
+    cancelled_booking.booking_status = BookingStatus.CANCELLED
+    cancelled_booking.deleted_at = now
+    await db_session.commit()
+
+    with_completed = await fetch(query='pagination camera', page=1, size=10)
+    assert with_completed['total'] == 5
+    statuses = {item['id']: item['booking_status'] for item in with_completed['items']}
+    assert statuses[booking_by_equipment[equipment[0].id]['id']] == 'COMPLETED'
+    assert statuses[booking_by_equipment[equipment[1].id]['id']] == 'CANCELLED'
+
+    # A position removed from the shipment is excluded from search results.
+    removed_booking = await db_session.get(
+        Booking, booking_by_equipment[equipment[2].id]['id']
+    )
+    assert removed_booking is not None
+    removed_booking.removed_from_shipment_at = now
+    await db_session.commit()
+
+    after_removal = await fetch(query='pagination camera', page=1, size=10)
+    assert after_removal['total'] == 4
+    removed_id = booking_by_equipment[equipment[2].id]['id']
+    assert removed_id not in {item['id'] for item in after_removal['items']}
 
 
 @pytest.mark.asyncio

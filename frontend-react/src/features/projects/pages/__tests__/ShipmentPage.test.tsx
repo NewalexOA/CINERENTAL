@@ -13,7 +13,7 @@ import { projectsService } from '../../../../services/projects';
 import { shipmentsService } from '../../../../services/shipments';
 import { ClientStatus } from '../../../../types/client';
 import { ProjectStatus, ShipmentStatus } from '../../../../types/project';
-import { ShipmentWithBookings } from '../../../../types/shipment';
+import { ShipmentBooking, ShipmentWithBookings } from '../../../../types/shipment';
 
 vi.mock('sonner', () => ({
   toast: {
@@ -137,6 +137,36 @@ beforeEach(() => {
   };
   vi.spyOn(shipmentsService, 'getById').mockImplementation(
     async () => currentShipment,
+  );
+  vi.spyOn(shipmentsService, 'getBookingsPaginated').mockImplementation(
+    async (_projectId, _shipmentId, params = {}) => {
+      const page = params.page ?? 1;
+      const size = params.size ?? 20;
+      const term = (params.query ?? '').trim().toLowerCase();
+      let items: ShipmentBooking[] = currentShipment.bookings;
+      if (term.length >= 3) {
+        items = items.filter((booking) =>
+          [
+            booking.equipment_name,
+            booking.equipment_description,
+            booking.barcode,
+            booking.serial_number,
+          ].some(
+            (value) => typeof value === 'string' && value.toLowerCase().includes(term),
+          ),
+        );
+      }
+      const total = items.length;
+      const pages = Math.max(1, Math.ceil(total / size));
+      const start = (page - 1) * size;
+      return {
+        items: items.slice(start, start + size),
+        total,
+        page,
+        size,
+        pages,
+      };
+    },
   );
   vi.spyOn(shipmentsService, 'update').mockImplementation(
     async (_projectId, _shipmentId, data) => {
@@ -975,5 +1005,172 @@ describe('ShipmentPage deletion', () => {
       expect(screen.getByTestId('delete-shipment-open')).toBeInTheDocument();
       unmount();
     }
+  });
+});
+
+describe('ShipmentPage equipment search and pagination', () => {
+  const paginated = () => vi.mocked(shipmentsService.getBookingsPaginated);
+
+  it('renders the search field in the equipment header right after «Оборудование <n>»', async () => {
+    renderPage();
+    await screen.findByText('Камера Sony');
+
+    const header = screen.getByTestId('shipment-equipment-header');
+    const heading = within(header).getByRole('heading', { name: /Оборудование/ });
+    const searchBox = within(header).getByTestId('shipment-equipment-search');
+    expect(within(header).getByTestId('shipment-equipment-count')).toHaveTextContent('2');
+    expect(heading).toHaveTextContent('Оборудование');
+    expect(heading.nextElementSibling).toBe(searchBox.parentElement);
+  });
+
+  it('requests the server only from 3 trimmed characters and keeps shorter input unfiltered', async () => {
+    renderPage();
+    await screen.findByText('Камера Sony');
+    await screen.findByText('Штатив');
+    const spy = paginated();
+    spy.mockClear();
+    const input = screen.getByTestId('shipment-equipment-search');
+
+    fireEvent.change(input, { target: { value: '  Ка  ' } });
+    expect(spy).not.toHaveBeenCalled();
+    expect(screen.getByText('Штатив')).toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: '  Кам  ' } });
+    await waitFor(() =>
+      expect(spy).toHaveBeenCalledWith(10, 101, {
+        page: 1,
+        size: 20,
+        query: 'Кам',
+      }),
+    );
+    await waitFor(() => expect(screen.queryByText('Штатив')).not.toBeInTheDocument());
+    expect(screen.getByText('Камера Sony')).toBeInTheDocument();
+
+    spy.mockClear();
+    fireEvent.change(input, { target: { value: '   ' } });
+    expect(await screen.findByText('Штатив')).toBeInTheDocument();
+    for (const call of spy.mock.calls) {
+      expect((call[2] as { query?: string }).query).toBeUndefined();
+    }
+  });
+
+  it('paginates request results and resets page to 1 when the query changes', async () => {
+    const firstBooking = { ...shipmentFixture.bookings[0] };
+    const secondBooking = { ...shipmentFixture.bookings[1] };
+    paginated().mockImplementation(async (_projectId, _shipmentId, params = {}) => {
+      const page = params.page ?? 1;
+      const size = params.size ?? 20;
+      const term = (params.query ?? '').trim();
+      if (term) {
+        return {
+          items: [page === 1 ? firstBooking : secondBooking],
+          total: 25,
+          page,
+          size,
+          pages: 2,
+        };
+      }
+      return {
+        items: [page === 1 ? firstBooking : secondBooking],
+        total: 45,
+        page,
+        size,
+        pages: 3,
+      };
+    });
+
+    renderPage();
+    await screen.findByText('Камера Sony');
+    expect(screen.getByText('Стр. 1 из 3')).toBeInTheDocument();
+
+    const nextButton = () => {
+      const pageText = screen.getByText(/Стр\. \d+ из \d+/);
+      const buttons = within(pageText.parentElement as HTMLElement).getAllByRole('button');
+      return buttons[buttons.length - 1];
+    };
+
+    fireEvent.click(nextButton());
+    await waitFor(() =>
+      expect(paginated()).toHaveBeenCalledWith(10, 101, { page: 2, size: 20 }),
+    );
+    expect(await screen.findByText('Штатив')).toBeInTheDocument();
+    expect(screen.getByText('Стр. 2 из 3')).toBeInTheDocument();
+
+    const input = screen.getByTestId('shipment-equipment-search');
+    fireEvent.change(input, { target: { value: 'Кам' } });
+    await waitFor(() =>
+      expect(paginated()).toHaveBeenCalledWith(10, 101, {
+        page: 1,
+        size: 20,
+        query: 'Кам',
+      }),
+    );
+    expect(await screen.findByText('Стр. 1 из 2')).toBeInTheDocument();
+    expect(screen.getByText('Камера Sony')).toBeInTheDocument();
+    expect(screen.queryByText('Штатив')).not.toBeInTheDocument();
+
+    fireEvent.click(nextButton());
+    await waitFor(() =>
+      expect(paginated()).toHaveBeenCalledWith(10, 101, {
+        page: 2,
+        size: 20,
+        query: 'Кам',
+      }),
+    );
+    expect(await screen.findByText('Стр. 2 из 2')).toBeInTheDocument();
+    expect(await screen.findByText('Штатив')).toBeInTheDocument();
+  });
+
+  it('clears the query from the field and returns to the full first page', async () => {
+    renderPage();
+    await screen.findByText('Камера Sony');
+    const input = screen.getByTestId('shipment-equipment-search');
+    fireEvent.change(input, { target: { value: 'Кам' } });
+    await waitFor(() => expect(screen.queryByText('Штатив')).not.toBeInTheDocument());
+
+    paginated().mockClear();
+    fireEvent.click(screen.getByTestId('shipment-equipment-search-clear'));
+
+    expect(input).toHaveValue('');
+    await waitFor(() =>
+      expect(paginated()).toHaveBeenCalledWith(10, 101, { page: 1, size: 20 }),
+    );
+    expect(await screen.findByText('Штатив')).toBeInTheDocument();
+    expect(screen.queryByTestId('shipment-equipment-search-clear')).not.toBeInTheDocument();
+  });
+
+  it('shows «Ничего не найдено» for an empty search result and «Нет оборудования» otherwise', async () => {
+    renderPage();
+    await screen.findByText('Камера Sony');
+    const input = screen.getByTestId('shipment-equipment-search');
+    fireEvent.change(input, { target: { value: 'нет такого' } });
+    expect(await screen.findByText('Ничего не найдено')).toBeInTheDocument();
+    expect(screen.getByTestId('shipment-equipment-count')).toHaveTextContent('0');
+  });
+
+  it('shows «Нет оборудования» when the shipment has no positions', async () => {
+    currentShipment = { ...currentShipment, bookings: [] };
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    expect(await screen.findByText('Нет оборудования')).toBeInTheDocument();
+    expect(screen.queryByText('Ничего не найдено')).not.toBeInTheDocument();
+  });
+
+  it('keeps loading and error states of the equipment table', async () => {
+    const pending = deferred<Awaited<ReturnType<typeof shipmentsService.getBookingsPaginated>>>();
+    paginated().mockReturnValueOnce(pending.promise);
+    const { unmount } = renderPage();
+    await screen.findByText('Отгрузка №1');
+    expect(await screen.findByTestId('shipment-equipment-loading')).toHaveTextContent(
+      'Загрузка оборудования...',
+    );
+    unmount();
+
+    paginated().mockRejectedValueOnce(new Error('Сервер недоступен'));
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    expect(await screen.findByTestId('shipment-equipment-error')).toHaveTextContent(
+      'Ошибка загрузки оборудования',
+    );
   });
 });

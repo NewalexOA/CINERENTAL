@@ -70,6 +70,7 @@ export interface ShipmentBooking {
   contact_client_name?: string | null;
   equipment_id: number;
   equipment_name: string;
+  equipment_description?: string | null;
   serial_number?: string;
   barcode?: string;
   category_name?: string;

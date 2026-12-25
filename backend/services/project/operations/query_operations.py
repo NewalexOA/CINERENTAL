@@ -290,7 +290,7 @@ class QueryOperations:
         Args:
             project_id: Project ID
             shipment_id: Shipment ID
-            query: Search query (name, serial_number, barcode)
+            query: Search query (name, description, serial_number, barcode)
             category_id: Filter by category
             date_filter: 'all', 'different' or 'matching'
 
@@ -344,6 +344,7 @@ class QueryOperations:
                 contact_client.name.label('contact_client_name'),
                 Booking.equipment_id,
                 Equipment.name.label('equipment_name'),
+                Equipment.description.label('equipment_description'),
                 Equipment.serial_number,
                 Equipment.barcode,
                 Category.name.label('category_name'),
@@ -375,6 +376,7 @@ class QueryOperations:
             base_query = base_query.where(
                 or_(
                     func.lower(Equipment.name).like(search_term, escape='\\'),
+                    func.lower(Equipment.description).like(search_term, escape='\\'),
                     func.lower(Equipment.serial_number).like(search_term, escape='\\'),
                     func.lower(Equipment.barcode).like(search_term, escape='\\'),
                 )

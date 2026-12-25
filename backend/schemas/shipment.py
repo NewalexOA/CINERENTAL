@@ -195,3 +195,4 @@ class ShipmentBookingResponse(ProjectBookingResponse):
     shipment_name: str = ''
     contact_client_id: Optional[int] = None
     contact_client_name: Optional[str] = None
+    equipment_description: Optional[str] = Field(None, title='Equipment Description')

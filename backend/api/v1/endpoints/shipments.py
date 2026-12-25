@@ -279,6 +279,7 @@ def _shipment_booking_response(item: Any) -> ShipmentBookingResponse:
         contact_client_name=item.contact_client_name,
         equipment_id=item.equipment_id,
         equipment_name=item.equipment_name,
+        equipment_description=item.equipment_description,
         serial_number=item.serial_number,
         barcode=item.barcode,
         category_name=item.category_name,
@@ -312,7 +313,10 @@ async def get_shipment_bookings_paginated(
     db: Annotated[AsyncSession, Depends(get_db)],
     params: Params = Depends(),
     query: Optional[str] = Query(
-        None, description='Search by equipment name, serial number, or barcode'
+        None,
+        description=(
+            'Search by equipment name, description, serial number, or barcode'
+        ),
     ),
     category_id: Optional[int] = Query(None, description='Filter by category ID'),
     date_filter: DateFilterType = Query(
