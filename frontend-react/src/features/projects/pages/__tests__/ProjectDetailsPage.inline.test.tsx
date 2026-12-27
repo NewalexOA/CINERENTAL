@@ -369,6 +369,68 @@ describe('ProjectDetailsPage inline notes editing', () => {
     fireEvent.click(screen.getByTestId('project-notes'));
     expect(screen.getByLabelText('Заметки')).toHaveValue('Несохранённый черновик');
   });
+
+  it('drops the notes draft on Escape so reopen and return show the saved value', async () => {
+    const first = renderPage(makeProject({ notes: 'Сохранённые заметки' }));
+    await screen.findByText('Сохранённые заметки');
+    fireEvent.click(screen.getByTestId('project-notes'));
+    const notes = screen.getByLabelText('Заметки');
+    fireEvent.change(notes, { target: { value: 'Отменённый черновик' } });
+    expect(
+      first.queryClient.getQueryData(queryKeys.project.noteDraft(10)),
+    ).toBe('Отменённый черновик');
+
+    fireEvent.keyDown(notes, { key: 'Escape' });
+    expect(await screen.findByText('Сохранённые заметки')).toBeInTheDocument();
+    expect(
+      first.queryClient.getQueryData(queryKeys.project.noteDraft(10)),
+    ).toBeUndefined();
+
+    fireEvent.click(screen.getByTestId('project-notes'));
+    expect(screen.getByLabelText('Заметки')).toHaveValue('Сохранённые заметки');
+    fireEvent.keyDown(screen.getByLabelText('Заметки'), { key: 'Escape' });
+
+    const queryClient = first.queryClient;
+    first.unmount();
+    vi.restoreAllMocks();
+    renderPage(makeProject({ notes: 'Сохранённые заметки' }), queryClient);
+    await screen.findByText('Сохранённые заметки');
+    fireEvent.click(screen.getByTestId('project-notes'));
+    expect(screen.getByLabelText('Заметки')).toHaveValue('Сохранённые заметки');
+  });
+
+  it('clears the notes draft after a successful save and keeps it through projects invalidation', async () => {
+    const first = renderPage(makeProject({ notes: 'Старые заметки' }));
+    await screen.findByText('Старые заметки');
+    fireEvent.click(screen.getByTestId('project-notes'));
+    const notes = screen.getByLabelText('Заметки');
+    fireEvent.change(notes, { target: { value: 'Новые заметки' } });
+    await first.queryClient.invalidateQueries({
+      queryKey: queryKeys.projects.all(),
+    });
+    expect(
+      first.queryClient.getQueryState(queryKeys.project.noteDraft(10))?.isInvalidated,
+    ).toBe(false);
+    expect(
+      first.queryClient.getQueryData(queryKeys.project.noteDraft(10)),
+    ).toBe('Новые заметки');
+
+    fireEvent.blur(notes);
+    await waitFor(() =>
+      expect(first.updateSpy).toHaveBeenCalledWith(10, { notes: 'Новые заметки' }),
+    );
+    await waitFor(() =>
+      expect(
+        first.queryClient.getQueryData(queryKeys.project.noteDraft(10)),
+      ).toBeUndefined(),
+    );
+    first.unmount();
+    vi.restoreAllMocks();
+    renderPage(makeProject({ notes: 'Новые заметки' }), first.queryClient);
+    await screen.findByText('Новые заметки');
+    fireEvent.click(screen.getByTestId('project-notes'));
+    expect(screen.getByLabelText('Заметки')).toHaveValue('Новые заметки');
+  });
 });
 
 describe('ProjectDetailsPage inline client selection', () => {

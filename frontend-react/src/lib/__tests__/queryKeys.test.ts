@@ -18,8 +18,8 @@ describe('queryKeys', () => {
 
     expect(queryKeys.project.detail(10)).toEqual(['projects', 'detail', 10]);
     expect(queryKeys.project.noteDraft(10)).toEqual([
-      'projects',
       'note-draft',
+      'project',
       10,
     ]);
 
@@ -75,7 +75,8 @@ describe('queryKeys', () => {
     ).toBe(true);
     expect(
       isPrefix(queryKeys.projects.all(), queryKeys.project.noteDraft(10)),
-    ).toBe(true);
+    ).toBe(false);
+    expect(isPrefix(['note-draft'], queryKeys.project.noteDraft(10))).toBe(true);
 
     expect(
       isPrefix(queryKeys.shipments.all(), queryKeys.shipments.list(10)),

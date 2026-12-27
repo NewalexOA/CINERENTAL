@@ -73,7 +73,13 @@ import { InlineEditableText } from '../components/InlineEditableText';
 import { InlinePeriodPicker } from '../components/InlinePeriodPicker';
 import { validateShipmentHeaderPeriod } from '../utils/shipmentHeader';
 
-type ShipmentField = 'name' | 'contact' | 'period' | 'description' | 'notes';
+type ShipmentField =
+  | 'name'
+  | 'contact'
+  | 'period'
+  | 'description'
+  | 'notes'
+  | 'position';
 
 const SHIPMENT_SAVE_ERROR = 'Ошибка обновления отгрузки';
 const EQUIPMENT_PAGE_SIZE = 20;
@@ -131,6 +137,7 @@ export default function ShipmentPage() {
   );
   const [contactOpen, setContactOpen] = useState(false);
   const [savingFields, setSavingFields] = useState<Set<ShipmentField>>(() => new Set());
+  const positionSaveCountRef = useRef(0);
   const [equipmentPage, setEquipmentPage] = useState(1);
   const [equipmentPageSize, setEquipmentPageSize] = useState(EQUIPMENT_PAGE_SIZE);
   const [equipmentSearch, setEquipmentSearch] = useState('');
@@ -175,6 +182,20 @@ export default function ShipmentPage() {
       else next.delete(field);
       return next;
     });
+  };
+
+  const beginPositionSave = () => {
+    positionSaveCountRef.current += 1;
+    if (positionSaveCountRef.current === 1) {
+      markSaving('position', true);
+    }
+  };
+
+  const endPositionSave = () => {
+    positionSaveCountRef.current = Math.max(0, positionSaveCountRef.current - 1);
+    if (positionSaveCountRef.current === 0) {
+      markSaving('position', false);
+    }
   };
 
   const trimmedEquipmentSearch = equipmentSearch.trim();
@@ -223,7 +244,8 @@ export default function ShipmentPage() {
   });
 
   useEffect(() => {
-    const totalPages = bookingsPage?.pages ?? 1;
+    // fastapi-pagination returns pages=0 for an empty result while page is ge=1.
+    const totalPages = Math.max(1, bookingsPage?.pages ?? 1);
     if (equipmentPage > totalPages) {
       setEquipmentPage(totalPages);
     }
@@ -358,7 +380,10 @@ export default function ShipmentPage() {
   });
 
   const deleteShipmentMutation = useMutation({
-    mutationFn: () => shipmentsService.delete(projectId, numericShipmentId),
+    mutationFn: () =>
+      runSerializedShipmentMutation(() =>
+        shipmentsService.delete(projectId, numericShipmentId),
+      ),
     onSuccess: async () => {
       const equipmentIds = new Set<number>();
       // Shipment detail includes completed/closed positions of this shipment.
@@ -400,10 +425,18 @@ export default function ShipmentPage() {
       startDate: string;
       endDate: string;
     }) =>
-      bookingsService.update(bookingId, {
-        start_date: startDate,
-        end_date: endDate,
-      }),
+      runSerializedShipmentMutation(() =>
+        bookingsService.update(bookingId, {
+          start_date: startDate,
+          end_date: endDate,
+        }),
+      ),
+    onMutate: () => {
+      beginPositionSave();
+    },
+    onSettled: () => {
+      endPositionSave();
+    },
     onSuccess: async (updated, variables) => {
       const nextStart = updated?.start_date ?? variables.startDate;
       const nextEnd = updated?.end_date ?? variables.endDate;
@@ -490,7 +523,14 @@ export default function ShipmentPage() {
   };
 
   const deletePositionMutation = useMutation({
-    mutationFn: (booking: ShipmentBooking) => bookingsService.delete(booking.id),
+    mutationFn: (booking: ShipmentBooking) =>
+      runSerializedShipmentMutation(() => bookingsService.delete(booking.id)),
+    onMutate: () => {
+      beginPositionSave();
+    },
+    onSettled: () => {
+      endPositionSave();
+    },
     onSuccess: async (_result, booking) => {
       queryClient.setQueryData(
         queryKeys.shipment.detail(projectId, numericShipmentId),
@@ -963,7 +1003,7 @@ export default function ShipmentPage() {
                             handleSavePositionPeriod(booking, start, end)
                           }
                           validate={validatePositionPeriod}
-                          disabled={!canEditPositionDates}
+                          disabled={!canEditPositionDates || isSaving('position')}
                           title={positionPeriodDisabledReason}
                           testId={`position-period-${booking.id}`}
                           savingTestId={`position-period-saving-${booking.id}`}
@@ -989,6 +1029,7 @@ export default function ShipmentPage() {
                             aria-label={`Удалить позицию ${booking.equipment_name || booking.id}`}
                             title={`Удалить позицию ${booking.equipment_name || booking.id}`}
                             data-testid={`delete-position-${booking.id}`}
+                            disabled={isSaving('position')}
                             onClick={() => setPositionToDelete(booking)}
                           >
                             <Trash2 className="h-3 w-3" aria-hidden="true" />
@@ -1004,7 +1045,7 @@ export default function ShipmentPage() {
         </div>
         <PaginationControls
           currentPage={equipmentPage}
-          totalPages={bookingsPage?.pages ?? 1}
+          totalPages={Math.max(1, bookingsPage?.pages ?? 1)}
           pageSize={equipmentPageSize}
           totalItems={equipmentTotal}
           onPageChange={setEquipmentPage}
@@ -1136,7 +1177,7 @@ export default function ShipmentPage() {
               variant="destructive"
               data-testid="confirm-delete-shipment"
               onClick={() => deleteShipmentMutation.mutate()}
-              disabled={deleteShipmentMutation.isPending}
+              disabled={deleteShipmentMutation.isPending || savingFields.size > 0}
             >
               {deleteShipmentMutation.isPending ? 'Удаление...' : 'Удалить'}
             </Button>
@@ -1181,7 +1222,9 @@ export default function ShipmentPage() {
                   deletePositionMutation.mutate(positionToDelete);
                 }
               }}
-              disabled={deletePositionMutation.isPending}
+              disabled={
+                deletePositionMutation.isPending || savingFields.size > 0
+              }
             >
               {deletePositionMutation.isPending ? 'Удаление...' : 'Удалить'}
             </Button>

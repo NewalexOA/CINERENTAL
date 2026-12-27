@@ -32,7 +32,7 @@ from backend.repositories.locking import (
     lock_project_row,
     lock_shipment_row,
 )
-from backend.services.shipment_status import compute_shipment_status
+from backend.services.shipment_status import recalculate_shipment_status
 
 
 class AcceptanceOperations:
@@ -288,32 +288,18 @@ class AcceptanceOperations:
         """
         if shipment.status == ShipmentStatus.CANCELLED:
             return False
-        result = await self.db_session.execute(
-            select(Booking)
-            .where(
-                Booking.shipment_id == shipment.id,
-                Booking.removed_from_shipment_at.is_(None),
-            )
-            .order_by(Booking.id.asc())
-            .execution_options(populate_existing=True)
-        )
-        live_bookings = list(result.scalars().all())
-        new_status = compute_shipment_status(shipment, live_bookings)
-        if new_status == shipment.status:
-            return False
-
         old_status = shipment.status
-        shipment.status = new_status
+        changed = await recalculate_shipment_status(self.db_session, shipment)
+        if not changed:
+            return False
+        new_status = shipment.status
         if new_status == ShipmentStatus.COMPLETED:
-            await self.booking_repository.apply_completion_cascade(shipment.id)
-            await self.db_session.flush()
             logger.info(
                 'Shipment auto-completed (project ID: {}, shipment ID: {})',
                 shipment.project_id,
                 shipment.id,
             )
         elif old_status == ShipmentStatus.COMPLETED:
-            await self.db_session.flush()
             logger.info(
                 'Shipment reopened after acceptance revert '
                 '(project ID: {}, shipment ID: {})',
@@ -321,7 +307,6 @@ class AcceptanceOperations:
                 shipment.id,
             )
         else:
-            await self.db_session.flush()
             logger.info(
                 'Shipment status changed to {} (project ID: {}, shipment ID: {})',
                 new_status.value,

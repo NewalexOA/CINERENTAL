@@ -22,7 +22,7 @@ from backend.exceptions import (
     NotFoundError,
     ValidationError,
 )
-from backend.models import Client, Project, Shipment, ShipmentStatus
+from backend.models import BookingStatus, Client, Project, Shipment, ShipmentStatus
 from backend.repositories import (
     BookingRepository,
     ClientRepository,
@@ -623,6 +623,8 @@ class ShipmentService:
                         if booking.deleted_at is None
                         and booking.removed_from_shipment_at is None
                         and booking.actual_return_date is None
+                        and booking.booking_status
+                        not in (BookingStatus.COMPLETED, BookingStatus.CANCELLED)
                         and same_minute_utc(booking.start_date, previous_start)
                         and same_minute_utc(booking.end_date, previous_end)
                     ]

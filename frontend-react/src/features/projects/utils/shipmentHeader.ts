@@ -1,5 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
-import { isSameMinute, parseISO } from 'date-fns';
+import { isValid, parseISO } from 'date-fns';
 
 import { queryKeys } from '@/lib/queryKeys';
 
@@ -32,7 +32,10 @@ export function isValidShipmentPeriodRange(
   return duration >= MIN_PERIOD_MS && duration <= MAX_PERIOD_MS;
 }
 
-/** Period equality at minute precision, matching the shipment PATCH rule (AD-5). */
+/**
+ * Exact timestamp equality, matching the backend shipment PATCH rule (AD-5 /
+ * AD-15): even a seconds-only difference is a period change.
+ */
 export function sameShipmentPeriod(
   startA: string | null | undefined,
   endA: string | null | undefined,
@@ -47,25 +50,41 @@ export function sameShipmentPeriod(
   const fromB = parseISO(startB);
   const toB = parseISO(endB);
   if (
-    Number.isNaN(fromA.getTime()) ||
-    Number.isNaN(toA.getTime()) ||
-    Number.isNaN(fromB.getTime()) ||
-    Number.isNaN(toB.getTime())
+    !isValid(fromA) ||
+    !isValid(toA) ||
+    !isValid(fromB) ||
+    !isValid(toB)
   ) {
     return false;
   }
-  return isSameMinute(fromA, fromB) && isSameMinute(toA, toB);
+  return (
+    fromA.getTime() === fromB.getTime() && toA.getTime() === toB.getTime()
+  );
 }
+
+export const SHIPMENT_PERIOD_ERRORS = {
+  missing: 'Укажите обе даты периода отгрузки',
+  invalidFormat: 'Некорректный формат даты',
+  endNotAfterStart: 'Дата окончания должна быть позже даты начала',
+  tooShort: 'Минимальная длительность периода отгрузки — 1 час',
+  tooLong: 'Максимальная длительность периода отгрузки — 365 дней',
+} as const;
 
 /** Inline period validation for the shipment PATCH. */
 export function validateShipmentHeaderPeriod(
   start: string | null,
   end: string | null
 ): string | null {
-  if (!start || !end) return 'Укажите обе даты периода отгрузки';
-  if (!isValidShipmentPeriodRange(start, end)) {
-    return 'Укажите корректный период отгрузки: от 1 часа до 365 дней';
+  if (!start || !end) return SHIPMENT_PERIOD_ERRORS.missing;
+  const startDate = parseISO(start);
+  const endDate = parseISO(end);
+  if (!isValid(startDate) || !isValid(endDate)) {
+    return SHIPMENT_PERIOD_ERRORS.invalidFormat;
   }
+  const duration = endDate.getTime() - startDate.getTime();
+  if (duration <= 0) return SHIPMENT_PERIOD_ERRORS.endNotAfterStart;
+  if (duration < MIN_PERIOD_MS) return SHIPMENT_PERIOD_ERRORS.tooShort;
+  if (duration > MAX_PERIOD_MS) return SHIPMENT_PERIOD_ERRORS.tooLong;
   return null;
 }
 

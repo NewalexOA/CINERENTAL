@@ -42,8 +42,10 @@ export const queryKeys = {
   project: {
     detail: (projectId: number) =>
       ['projects', 'detail', projectId] as const,
+    // A local draft store, not a server query: keep it outside the
+    // `projects` invalidation prefix so project cache refreshes never touch it.
     noteDraft: (projectId: number) =>
-      ['projects', 'note-draft', projectId] as const,
+      ['note-draft', 'project', projectId] as const,
   },
 
   shipments: {

@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any, List, Optional, Tuple
 
 from loguru import logger
-from sqlalchemy import ARRAY, Integer, and_, case, cast, func, or_, select
+from sqlalchemy import ARRAY, Integer, and_, case, cast, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import array as pg_array
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -336,13 +336,20 @@ class QueryOperations:
 
         # Root-to-category ancestry path for the print-form ordering
         # (sort_path, non-serialized first, serial number desc, name asc).
+        # Mirror get_category_path_from_root: a live category whose parent is
+        # missing or soft-deleted starts its own path instead of being omitted.
         child_category = aliased(Category)
+        parent_category = aliased(Category)
+        has_live_parent = exists().where(
+            parent_category.id == Category.parent_id,
+            parent_category.deleted_at.is_(None),
+        )
         category_tree = (
             select(
                 Category.id.label('category_id'),
                 cast(pg_array([Category.id]), ARRAY(Integer)).label('sort_path'),
             )
-            .where(Category.parent_id.is_(None), Category.deleted_at.is_(None))
+            .where(Category.deleted_at.is_(None), ~has_live_parent)
             .cte(name='category_print_tree', recursive=True)
         )
         category_tree = category_tree.union_all(

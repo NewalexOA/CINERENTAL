@@ -2130,3 +2130,81 @@ async def test_paginated_shipment_positions_use_print_order(
         ]
     ]
     assert positions == sorted(positions)
+
+
+@pytest.mark.asyncio
+async def test_paginated_positions_keep_print_order_for_orphaned_child_category(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+) -> None:
+    """A live category with a soft-deleted parent keeps its print-form path."""
+    suffix = uuid4().hex[:8]
+    live_root = Category(name=f'Orphan root {suffix}', description='live root')
+    db_session.add(live_root)
+    await db_session.commit()
+    await db_session.refresh(live_root)
+
+    deleted_parent = Category(
+        name=f'Orphan deleted parent {suffix}', description='deleted parent'
+    )
+    db_session.add(deleted_parent)
+    await db_session.commit()
+    await db_session.refresh(deleted_parent)
+    orphan_child = Category(
+        name=f'Orphan child {suffix}',
+        description='live child',
+        parent_id=deleted_parent.id,
+    )
+    db_session.add(orphan_child)
+    await db_session.commit()
+    await db_session.refresh(orphan_child)
+    deleted_parent.deleted_at = datetime.now(timezone.utc)
+    await db_session.commit()
+
+    root_equipment = await _make_equipment(db_session, live_root, 'Alpha root item')
+    orphan_equipment = await _make_equipment(
+        db_session, orphan_child, 'Zeta orphan item'
+    )
+    root_equipment.serial_number = None
+    orphan_equipment.serial_number = None
+    await db_session.commit()
+
+    project = await _create_empty_project(async_client, test_client.id, with_plan=False)
+    start, end = _future(24), _future(48)
+    created = await _create_shipment(
+        async_client,
+        project['id'],
+        [
+            {
+                'equipment_id': orphan_equipment.id,
+                'start_date': start.isoformat(),
+                'end_date': end.isoformat(),
+            },
+            {
+                'equipment_id': root_equipment.id,
+                'start_date': start.isoformat(),
+                'end_date': end.isoformat(),
+            },
+        ],
+        start_date=start.isoformat(),
+        end_date=end.isoformat(),
+    )
+    assert created.status_code == 201, created.text
+    shipment_id = created.json()['id']
+
+    paginated = await async_client.get(
+        f"/api/v1/projects/{project['id']}/shipments/{shipment_id}"
+        '/bookings/paginated',
+        params={'page': 1, 'size': 10},
+    )
+    assert paginated.status_code == 200, paginated.text
+    ordered_ids = [item['equipment_id'] for item in paginated.json()['items']]
+    assert ordered_ids == [root_equipment.id, orphan_equipment.id]
+
+    printed = await async_client.get(
+        f"/api/v1/projects/{project['id']}/shipments/{shipment_id}/print"
+    )
+    assert printed.status_code == 200, printed.text
+    html = printed.text
+    assert html.index(root_equipment.name) < html.index(orphan_equipment.name)

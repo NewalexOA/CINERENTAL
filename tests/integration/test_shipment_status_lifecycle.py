@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from backend.models import (
@@ -24,6 +25,9 @@ from backend.models import (
     Shipment,
     ShipmentStatus,
 )
+from backend.repositories import BookingRepository
+from backend.services import shipment_status as shipment_status_module
+from backend.services.booking import BookingService
 from backend.services.shipment_status import sync_shipment_statuses
 
 MANUAL_REJECTED_STATUSES = (
@@ -1279,3 +1283,290 @@ async def test_manual_booking_status_change_recalculates_shipment_status(
     )
     assert detail.status_code == 200, detail.text
     assert detail.json()['status'] == 'COMPLETED'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('batch_size', [1, 2])
+async def test_sync_processes_multiple_keyset_batches(
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+    engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    batch_size: int,
+) -> None:
+    """Sync advances the keyset cursor across several batches without gaps."""
+    fixed_now = datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc)
+    project = await _make_db_project(db_session, test_client)
+    session_factory = async_sessionmaker(
+        engine, expire_on_commit=False, autoflush=False
+    )
+    shipments: list[Shipment] = []
+    for index in range(5):
+        equipment = await _make_equipment(
+            db_session, test_category, f'Batch sync {batch_size}-{index}'
+        )
+        shipment = await _make_shipment_row(
+            db_session,
+            project,
+            test_client,
+            start=fixed_now - timedelta(hours=1),
+            end=fixed_now + timedelta(hours=5),
+            status=ShipmentStatus.BOOKED,
+            number=index + 1,
+        )
+        await _make_booking_row(db_session, project, shipment, equipment, test_client)
+        shipments.append(shipment)
+
+    monkeypatch.setattr(shipment_status_module, 'SYNC_BATCH_SIZE', batch_size)
+    changed = await sync_shipment_statuses(session_factory, now=fixed_now)
+    assert changed == len(shipments)
+    for shipment in shipments:
+        assert (
+            await _load_shipment(engine, shipment.id)
+        ).status == ShipmentStatus.ACTIVE
+
+
+@pytest.mark.asyncio
+async def test_sync_batch_error_rolls_back_and_continues(
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+    engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failing batch is rolled back; the next keyset batch is still synced."""
+    fixed_now = datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc)
+    project = await _make_db_project(db_session, test_client)
+    session_factory = async_sessionmaker(
+        engine, expire_on_commit=False, autoflush=False
+    )
+
+    first_equipment = await _make_equipment(
+        db_session, test_category, 'Batch error completing'
+    )
+    first = await _make_shipment_row(
+        db_session,
+        project,
+        test_client,
+        start=fixed_now + timedelta(days=1),
+        end=fixed_now + timedelta(days=2),
+        status=ShipmentStatus.ACTIVE,
+        number=1,
+    )
+    await _make_booking_row(
+        db_session,
+        project,
+        first,
+        first_equipment,
+        test_client,
+        actual_return_date=fixed_now - timedelta(hours=2),
+    )
+
+    second_equipment = await _make_equipment(
+        db_session, test_category, 'Batch error active'
+    )
+    second = await _make_shipment_row(
+        db_session,
+        project,
+        test_client,
+        start=fixed_now - timedelta(hours=1),
+        end=fixed_now + timedelta(hours=5),
+        status=ShipmentStatus.BOOKED,
+        number=2,
+    )
+    await _make_booking_row(db_session, project, second, second_equipment, test_client)
+
+    original_cascade = BookingRepository.apply_completion_cascade
+
+    async def failing_cascade(self: BookingRepository, shipment_id: int) -> None:
+        if shipment_id == first.id:
+            raise RuntimeError('cascade failure')
+        await original_cascade(self, shipment_id)
+
+    monkeypatch.setattr(BookingRepository, 'apply_completion_cascade', failing_cascade)
+    monkeypatch.setattr(shipment_status_module, 'SYNC_BATCH_SIZE', 1)
+
+    changed = await sync_shipment_statuses(session_factory, now=fixed_now)
+    assert changed == 1
+    assert (await _load_shipment(engine, first.id)).status == ShipmentStatus.ACTIVE
+    assert (await _load_shipment(engine, second.id)).status == ShipmentStatus.ACTIVE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('kind', 'expected'),
+    [('active', ShipmentStatus.ACTIVE), ('overdue', ShipmentStatus.OVERDUE)],
+)
+async def test_create_booking_recalculates_empty_shipment_status(
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+    kind: str,
+    expected: ShipmentStatus,
+) -> None:
+    """Adding the first live position derives the status of an empty shipment."""
+    start, end = _period(kind)
+    project = await _make_db_project(db_session, test_client)
+    equipment = await _make_equipment(
+        db_session, test_category, f'Create booking {kind}'
+    )
+    shipment = await _make_shipment_row(
+        db_session,
+        project,
+        test_client,
+        start=start,
+        end=end,
+        status=ShipmentStatus.BOOKED,
+        number=1,
+    )
+
+    booking = await BookingService(db_session).create_booking(
+        client_id=test_client.id,
+        equipment_id=equipment.id,
+        start_date=start,
+        end_date=end,
+        total_amount=0,
+        deposit_amount=0,
+        project_id=project.id,
+        shipment_id=shipment.id,
+        commit=False,
+    )
+    await db_session.commit()
+    assert booking.shipment_id == shipment.id
+    refreshed = await db_session.get(Shipment, shipment.id, populate_existing=True)
+    assert refreshed is not None
+    assert refreshed.status == expected
+
+
+@pytest.mark.asyncio
+async def test_create_booking_failure_keeps_shipment_status_in_memory(
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed position savepoint does not leave shipment.status dirty."""
+    start, end = _period('active')
+    project = await _make_db_project(db_session, test_client)
+    equipment = await _make_equipment(db_session, test_category, 'Create failure')
+    shipment = await _make_shipment_row(
+        db_session,
+        project,
+        test_client,
+        start=start,
+        end=end,
+        status=ShipmentStatus.BOOKED,
+        number=1,
+    )
+
+    async def failing_create(
+        self: BookingRepository, instance: Booking, commit: bool = True
+    ) -> Booking:
+        raise RuntimeError('savepoint failure')
+
+    monkeypatch.setattr(BookingRepository, 'create', failing_create)
+    service = BookingService(db_session)
+    async with db_session.begin_nested():
+        with pytest.raises(RuntimeError, match='savepoint failure'):
+            await service.create_booking(
+                client_id=test_client.id,
+                equipment_id=equipment.id,
+                start_date=start,
+                end_date=end,
+                total_amount=0,
+                deposit_amount=0,
+                project_id=project.id,
+                shipment_id=shipment.id,
+                commit=False,
+            )
+        assert shipment.status == ShipmentStatus.BOOKED
+    await db_session.refresh(shipment)
+    assert shipment.status == ShipmentStatus.BOOKED
+
+
+@pytest.mark.asyncio
+async def test_create_booking_savepoint_rollback_restores_shipment_status(
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+) -> None:
+    """A caller savepoint rollback reverts the derived status and the position."""
+    start, end = _period('active')
+    project = await _make_db_project(db_session, test_client)
+    equipment = await _make_equipment(
+        db_session, test_category, 'Create savepoint rollback'
+    )
+    shipment = await _make_shipment_row(
+        db_session,
+        project,
+        test_client,
+        start=start,
+        end=end,
+        status=ShipmentStatus.BOOKED,
+        number=1,
+    )
+    service = BookingService(db_session)
+    async with db_session.begin_nested() as savepoint:
+        await service.create_booking(
+            client_id=test_client.id,
+            equipment_id=equipment.id,
+            start_date=start,
+            end_date=end,
+            total_amount=0,
+            deposit_amount=0,
+            project_id=project.id,
+            shipment_id=shipment.id,
+            commit=False,
+        )
+        await savepoint.rollback()
+
+    await db_session.refresh(shipment)
+    assert shipment.status == ShipmentStatus.BOOKED
+    live_positions = await db_session.scalar(
+        select(Booking.id).where(Booking.shipment_id == shipment.id)
+    )
+    assert live_positions is None
+
+
+@pytest.mark.asyncio
+async def test_acceptance_uses_shared_status_recalculation(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Acceptance delegates derived-status recalculation to the shared helper."""
+    from backend.services.project.operations import acceptance_operations
+
+    project = await _create_project(async_client, test_client.id)
+    equipment = await _make_equipment(
+        db_session, test_category, 'Acceptance shared recalc'
+    )
+    start, end = _period('active')
+    created = await _create_shipment(
+        async_client, project['id'], equipment.id, start, end
+    )
+
+    calls: list[int] = []
+    original_recalc = acceptance_operations.recalculate_shipment_status
+
+    async def counting_recalc(
+        session: AsyncSession, shipment: Shipment, **kwargs: Any
+    ) -> bool:
+        calls.append(shipment.id)
+        return await original_recalc(session, shipment, **kwargs)
+
+    monkeypatch.setattr(
+        acceptance_operations, 'recalculate_shipment_status', counting_recalc
+    )
+    accepted = await _acceptance(
+        async_client,
+        project['id'],
+        created['id'],
+        accepted=[created['bookings'][0]['id']],
+    )
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()['status'] == 'COMPLETED'
+    assert calls == [created['id']]

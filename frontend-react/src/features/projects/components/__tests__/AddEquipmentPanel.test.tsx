@@ -991,7 +991,7 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
     fireEvent.blur(periodInput);
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith(
-        'Укажите корректный период отгрузки: от 1 часа до 365 дней',
+        'Дата окончания должна быть позже даты начала',
       ),
     );
     const restored = (await screen.findByPlaceholderText('Выберите период')) as HTMLInputElement;

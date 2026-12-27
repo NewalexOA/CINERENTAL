@@ -365,7 +365,10 @@ class BookingService:
             # (e.g. an empty BOOKED shipment with a past period becomes
             # OVERDUE). Compute it before the repository create so the status
             # update and the new booking are flushed and committed together
-            # when commit=True (commit forwarding stays unchanged).
+            # when commit=True (commit forwarding stays unchanged). Restore
+            # the in-memory status if the repository create fails so a
+            # failed savepoint (commit=False) never leaves shipment.status
+            # dirty.
             live_result = await self.repository.session.execute(
                 select(Booking)
                 .where(
@@ -378,10 +381,15 @@ class BookingService:
             live_bookings = list(live_result.scalars().all())
             live_bookings.append(booking)
             computed_status = compute_shipment_status(shipment, live_bookings)
+            previous_status = shipment.status
             if computed_status != shipment.status:
                 shipment.status = computed_status
-
-            created_booking = await self.repository.create(booking, commit=commit)
+            try:
+                created_booking = await self.repository.create(booking, commit=commit)
+            except Exception:
+                if computed_status != previous_status:
+                    shipment.status = previous_status
+                raise
 
             # Load related objects
             return await self.get_booking_with_relations(created_booking.id)

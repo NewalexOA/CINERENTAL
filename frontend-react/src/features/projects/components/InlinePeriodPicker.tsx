@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import { isSameMinute, isValid, parseISO } from 'date-fns';
+import { isValid, parseISO } from 'date-fns';
 import { Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -11,6 +11,7 @@ import {
   PopoverTrigger,
 } from '../../../components/ui/popover';
 import { cn } from '../../../lib/utils';
+import { sameShipmentPeriod } from '../utils/shipmentHeader';
 
 export interface InlinePeriodPickerProps {
   /** Accessible name of the period trigger. */
@@ -30,30 +31,6 @@ export interface InlinePeriodPickerProps {
   triggerClassName?: string;
   testId?: string;
   savingTestId?: string;
-}
-
-function samePeriod(
-  startA: string | null,
-  endA: string | null,
-  startB: string | null,
-  endB: string | null,
-): boolean {
-  if (!startA || !endA || !startB || !endB) {
-    return (startA ?? null) === (startB ?? null) && (endA ?? null) === (endB ?? null);
-  }
-  const fromA = parseISO(startA);
-  const toA = parseISO(endA);
-  const fromB = parseISO(startB);
-  const toB = parseISO(endB);
-  if (
-    !isValid(fromA) ||
-    !isValid(toA) ||
-    !isValid(fromB) ||
-    !isValid(toB)
-  ) {
-    return false;
-  }
-  return isSameMinute(fromA, fromB) && isSameMinute(toA, toB);
 }
 
 function parseRangeDate(value: string | null) {
@@ -124,7 +101,7 @@ export function InlinePeriodPicker({
       return;
     }
 
-    if (samePeriod(nextStart, nextEnd, start, end)) {
+    if (sameShipmentPeriod(nextStart, nextEnd, start, end)) {
       // A blur caused by opening the calendar must not close the popover.
       return;
     }

@@ -8,8 +8,53 @@ import { EquipmentAcceptancePanel } from '../components/EquipmentAcceptancePanel
 import { ShipmentInlineHeader } from '../components/ShipmentInlineHeader';
 import { useSelectedShipment } from '../hooks/useSelectedShipment';
 import { useShipmentHeaderEditor } from '../hooks/useShipmentHeaderEditor';
-import type { Project } from '../../../types/project';
+import type { Project, ShipmentSummary } from '../../../types/project';
 import type { ShipmentWithBookings } from '../../../types/shipment';
+import { validateShipmentHeaderPeriod } from '../utils/shipmentHeader';
+
+const noop = async () => {};
+
+function AcceptanceHeaderFallback({
+  project,
+  shipment,
+}: {
+  project: Project;
+  shipment: ShipmentSummary;
+}) {
+  return (
+    <ShipmentInlineHeader
+      title="Приёмка оборудования"
+      projectName={project.name}
+      headerTestId="acceptance-header-fallback"
+      leftTestId="acceptance-page-meta"
+      name={{
+        value: shipment.name,
+        onSave: noop,
+        disabled: true,
+      }}
+      contact={{
+        open: false,
+        onOpenChange: () => {},
+        selectedId: shipment.contact_client_id ?? null,
+        selectedName: shipment.contact_client_name,
+        onSelect: () => {},
+        disabled: true,
+      }}
+      period={{
+        start: shipment.start_date,
+        end: shipment.end_date,
+        onSave: noop,
+        validate: validateShipmentHeaderPeriod,
+        disabled: true,
+      }}
+      notes={{
+        value: '',
+        onSave: noop,
+        disabled: true,
+      }}
+    />
+  );
+}
 
 function AcceptanceHeader({
   project,
@@ -136,8 +181,14 @@ export default function ProjectAcceptancePage() {
           <ArrowLeft className="mr-1 h-3 w-3" /> Назад к отгрузке
         </Button>
 
-        {!shipmentError && !isShipmentLoading && shipmentDetail && (
-          <AcceptanceHeader project={project} shipment={shipmentDetail} />
+        {shipmentDetail ? (
+          <AcceptanceHeader
+            key={shipmentDetail.id}
+            project={project}
+            shipment={shipmentDetail}
+          />
+        ) : (
+          <AcceptanceHeaderFallback project={project} shipment={shipment} />
         )}
       </div>
 

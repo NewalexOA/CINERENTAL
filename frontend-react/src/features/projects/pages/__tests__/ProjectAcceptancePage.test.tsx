@@ -1,6 +1,6 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from 'sonner';
 import ProjectAcceptancePage from '../ProjectAcceptancePage';
@@ -10,6 +10,7 @@ import { projectsService } from '../../../../services/projects';
 import { shipmentsService } from '../../../../services/shipments';
 import { Project, ProjectStatus, ShipmentStatus } from '../../../../types/project';
 import type { ShipmentBooking, ShipmentWithBookings } from '../../../../types/shipment';
+import { queryKeys } from '../../../../lib/queryKeys';
 
 vi.mock('sonner', () => ({
   toast: {
@@ -125,10 +126,37 @@ function makeShipmentDetail(
   } as ShipmentWithBookings;
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function NavigateHelper() {
+  const navigate = useNavigate();
+  return (
+    <button
+      type="button"
+      data-testid="go-shipment-102-acceptance"
+      onClick={() => navigate('/projects/10/shipments/102/acceptance')}
+    >
+      go
+    </button>
+  );
+}
+
 function renderPage(
   project: Project,
   path = '/projects/10/acceptance',
   detailStatusByShipment: Record<number, ShipmentStatus> = {},
+  detailOverride?: (
+    projectId: number,
+    shipmentId: number,
+  ) => Promise<ShipmentWithBookings>,
 ) {
   const serverDetails = new Map<number, ShipmentWithBookings>();
   const detailFor = (shipmentId: number): ShipmentWithBookings => {
@@ -144,8 +172,11 @@ function renderPage(
   };
 
   vi.spyOn(projectsService, 'getById').mockResolvedValue(project);
-  vi.spyOn(shipmentsService, 'getById').mockImplementation(async (_projectId, shipmentId) =>
-    detailFor(shipmentId),
+  vi.spyOn(shipmentsService, 'getById').mockImplementation(
+    async (projectId, shipmentId) =>
+      detailOverride
+        ? detailOverride(projectId, shipmentId)
+        : detailFor(shipmentId),
   );
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -153,6 +184,7 @@ function renderPage(
   const utils = render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[path]}>
+        <NavigateHelper />
         <Routes>
           <Route path="/projects/:id/acceptance" element={<ProjectAcceptancePage />} />
           <Route
@@ -214,8 +246,8 @@ afterEach(() => {
 describe('ProjectAcceptancePage — header', () => {
   it('labels the project, client, selected shipment and its period without status badges and with notes on the right', async () => {
     renderPage(makeProject());
-    await screen.findByText('Приёмка оборудования');
-    const header = screen.getByTestId('acceptance-header');
+    const header = await screen.findByTestId('acceptance-header');
+    expect(within(header).getByRole('heading')).toHaveTextContent('Приёмка оборудования');
     expect(within(header).getByRole('heading')).toHaveTextContent('Приёмка оборудования');
     const meta = screen.getByTestId('acceptance-page-meta');
     expect(meta).toHaveTextContent('Проект:');
@@ -247,6 +279,57 @@ describe('ProjectAcceptancePage — header', () => {
     const meta = screen.getByTestId('acceptance-page-meta');
     expect(meta).toHaveTextContent('Отгрузка №2');
     expect(meta).toHaveTextContent('20.05.2026');
+  });
+
+  it('renders the header from the shipment summary while the detail is loading', async () => {
+    const project = makeProject();
+    const pending = deferred<ShipmentWithBookings>();
+    renderPage(
+      project,
+      '/projects/10/shipments/101/acceptance',
+      {},
+      async () => pending.promise,
+    );
+    await screen.findByText('Приёмка оборудования');
+    expect(screen.getByTestId('acceptance-shipment-loading')).toBeInTheDocument();
+    const header = screen.getByTestId('acceptance-header-fallback');
+    expect(within(header).getByRole('heading')).toHaveTextContent(
+      'Приёмка оборудования',
+    );
+    const meta = screen.getByTestId('acceptance-page-meta');
+    expect(meta).toHaveTextContent('Шахты');
+    expect(meta).toHaveTextContent('Черных Максим');
+    expect(meta).toHaveTextContent('Отгрузка №1');
+    expect(meta).toHaveTextContent('17.05.2026');
+    expect(header.querySelectorAll('input, textarea')).toHaveLength(0);
+
+    await act(async () => {
+      pending.resolve(makeShipmentDetail(project, 101));
+    });
+    expect(await screen.findByTestId('acceptance-list')).toBeInTheDocument();
+    expect(screen.getByTestId('acceptance-header')).toBeInTheDocument();
+  });
+
+  it('keeps the header with project and shipment info when the detail fails', async () => {
+    renderPage(
+      makeProject(),
+      '/projects/10/shipments/101/acceptance',
+      {},
+      async () => {
+        throw new Error('Деталь недоступна');
+      },
+    );
+    expect(
+      await screen.findByTestId('acceptance-shipment-error'),
+    ).toBeInTheDocument();
+    const header = screen.getByTestId('acceptance-header-fallback');
+    const meta = screen.getByTestId('acceptance-page-meta');
+    expect(within(header).getByRole('heading')).toHaveTextContent(
+      'Приёмка оборудования',
+    );
+    expect(meta).toHaveTextContent('Шахты');
+    expect(meta).toHaveTextContent('Отгрузка №1');
+    expect(meta).toHaveTextContent('17.05.2026');
   });
 
   it('does not show the shipment status in the header and locks dates for COMPLETED', async () => {
@@ -731,4 +814,96 @@ describe('ProjectAcceptancePage — inline header editing', () => {
       ).toBe(false);
     },
   );
+
+  it('serializes header PATCHes so a second field waits for the first to finish', async () => {
+    const project = makeProject();
+    const view = renderPage(project);
+    await screen.findByTestId('acceptance-header');
+    const initial = makeShipmentDetail(project, 101);
+    const first = deferred<ShipmentWithBookings>();
+    const updated = { ...initial, notes: 'Заметка' };
+    view.serverDetails.set(101, updated);
+    const update = vi
+      .spyOn(shipmentsService, 'update')
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValue(updated);
+
+    fireEvent.click(screen.getByTestId('shipment-name'));
+    const nameInput = screen.getByLabelText('Название отгрузки');
+    fireEvent.change(nameInput, { target: { value: 'Камера 1' } });
+    fireEvent.blur(nameInput);
+    await waitFor(() =>
+      expect(update).toHaveBeenCalledWith(10, 101, { name: 'Камера 1' }),
+    );
+    expect(update).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId('shipment-notes'));
+    const notesInput = screen.getByLabelText('Заметки');
+    fireEvent.change(notesInput, { target: { value: 'Заметка' } });
+    fireEvent.blur(notesInput);
+    await waitFor(() =>
+      expect(screen.getByTestId('shipment-notes-saving')).toBeInTheDocument(),
+    );
+    expect(update).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      first.resolve({ ...initial, name: 'Камера 1' });
+    });
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+    expect(update).toHaveBeenNthCalledWith(2, 10, 101, { notes: 'Заметка' });
+  });
+
+  it('resets conflicts and transient state when switching to another cached shipment', async () => {
+    const project = makeProject();
+    const view = renderPage(project, '/projects/10/shipments/101/acceptance');
+    await screen.findByTestId('acceptance-list');
+    const initial = makeShipmentDetail(project, 101);
+    const newStart = new Date(2026, 5, 3, 10, 0).toISOString();
+    const newEnd = new Date(2026, 5, 4, 12, 0).toISOString();
+    const withConflict = {
+      ...initial,
+      start_date: newStart,
+      end_date: newEnd,
+      date_conflicts: [
+        {
+          booking_id: initial.bookings[0].id,
+          equipment_id: initial.bookings[0].equipment_id,
+          current_start_date: initial.bookings[0].start_date,
+          current_end_date: initial.bookings[0].end_date,
+          requested_start_date: newStart,
+          requested_end_date: newEnd,
+          reason: 'equipment_unavailable',
+        },
+      ],
+    };
+    view.serverDetails.set(101, withConflict);
+    vi.spyOn(shipmentsService, 'update').mockResolvedValue(withConflict);
+
+    const periodInput = await openHeaderPeriod();
+    fireEvent.change(periodInput, {
+      target: { value: '03.06.2026 10:00 - 04.06.2026 12:00' },
+    });
+    fireEvent.blur(periodInput);
+    expect(
+      await screen.findByTestId('shipment-date-conflicts'),
+    ).toBeInTheDocument();
+
+    // Preload the next shipment detail so the same header instance stays
+    // mounted while only the shipment prop changes.
+    view.queryClient.setQueryData(
+      queryKeys.shipment.detail(10, 102),
+      makeShipmentDetail(project, 102),
+    );
+    fireEvent.click(screen.getByTestId('go-shipment-102-acceptance'));
+
+    await waitFor(() =>
+      expect(screen.getByTestId('acceptance-page-meta')).toHaveTextContent(
+        'Отгрузка №2',
+      ),
+    );
+    expect(
+      screen.queryByTestId('shipment-date-conflicts'),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('Выберите период')).not.toBeInTheDocument();
+  });
 });

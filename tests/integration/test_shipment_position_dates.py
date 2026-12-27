@@ -519,7 +519,78 @@ async def test_update_dates_rejected_for_closed_position_without_return(
     assert rejected.status_code == 400, rejected.text
     assert 'closed position' in rejected.json()['detail'].lower()
 
+    shifted_start = start + timedelta(seconds=1)
+    if shifted_start.second == 0:
+        shifted_start = start - timedelta(seconds=1)
+    seconds_only = await _update_booking(async_client, booking_id, shifted_start, end)
+    assert seconds_only.status_code == 400, seconds_only.text
+    assert 'closed position' in seconds_only.json()['detail'].lower()
+
     detail = await _shipment_detail(async_client, project['id'], shipment_id)
     booking = next(item for item in detail['bookings'] if item['id'] == booking_id)
     assert _parse(booking['start_date']) == start
     assert _parse(booking['end_date']) == end
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('closed_status', ['COMPLETED', 'CANCELLED'])
+async def test_shipment_period_change_keeps_closed_position_dates(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+    closed_status: str,
+) -> None:
+    """A closed position without actual_return_date is not moved with the period."""
+    project = await _create_project(async_client, test_client.id)
+    closed_equipment = await _make_equipment(
+        db_session, test_category, f'Period closed {closed_status}'
+    )
+    open_equipment = await _make_equipment(
+        db_session, test_category, f'Period open {closed_status}'
+    )
+    ship_start, ship_end = _future(24), _future(72)
+    created = await _create_shipment(
+        async_client,
+        project['id'],
+        [
+            (closed_equipment.id, ship_start, ship_end),
+            (open_equipment.id, ship_start, ship_end),
+        ],
+        start=ship_start,
+        end=ship_end,
+    )
+    shipment_id = created['id']
+    by_equipment = {booking['equipment_id']: booking for booking in created['bookings']}
+    closed_booking = by_equipment[closed_equipment.id]
+    open_booking = by_equipment[open_equipment.id]
+
+    status_response = await async_client.patch(
+        f"/api/v1/bookings/{closed_booking['id']}/status",
+        json={'booking_status': closed_status},
+    )
+    assert status_response.status_code == 200, status_response.text
+    closed_row = await db_session.get(
+        Booking, closed_booking['id'], populate_existing=True
+    )
+    assert closed_row is not None
+    assert closed_row.actual_return_date is None
+
+    new_ship_start, new_ship_end = _future(96), _future(144)
+    patched = await async_client.patch(
+        f"/api/v1/projects/{project['id']}/shipments/{shipment_id}",
+        json={
+            'start_date': new_ship_start.isoformat(),
+            'end_date': new_ship_end.isoformat(),
+        },
+    )
+    assert patched.status_code == 200, patched.text
+
+    detail = await _shipment_detail(async_client, project['id'], shipment_id)
+    detail_by_id = {item['id']: item for item in detail['bookings']}
+    closed_after = detail_by_id[closed_booking['id']]
+    assert _parse(closed_after['start_date']) == ship_start
+    assert _parse(closed_after['end_date']) == ship_end
+    open_after = detail_by_id[open_booking['id']]
+    assert _parse(open_after['start_date']) == new_ship_start
+    assert _parse(open_after['end_date']) == new_ship_end

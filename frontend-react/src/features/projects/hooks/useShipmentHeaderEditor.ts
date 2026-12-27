@@ -96,6 +96,7 @@ export function useShipmentHeaderEditor({
     () => new Set()
   );
   const patchChainRef = useRef<Promise<void>>(Promise.resolve());
+  const activeShipmentIdRef = useRef(shipmentId);
 
   const {
     data: activeClients,
@@ -134,8 +135,10 @@ export function useShipmentHeaderEditor({
   // server mirror in sync without overwriting an actively edited draft.
   const lastSyncedShipmentRef = useRef<ShipmentWithBookings | null>(null);
   useEffect(() => {
-    if (shipment === lastSyncedShipmentRef.current) return;
+    const previous = lastSyncedShipmentRef.current;
+    if (shipment === previous) return;
     lastSyncedShipmentRef.current = shipment;
+    activeShipmentIdRef.current = shipment.id;
     const nextName = shipment.name ?? '';
     const nextNotes = shipment.notes ?? '';
     const nextPeriod = {
@@ -151,6 +154,20 @@ export function useShipmentHeaderEditor({
     setSavedPeriod(nextPeriod);
     setSavedContactId(nextContactId);
     setSavedContactName(shipment.contact_client_name);
+
+    if (!previous || previous.id !== shipment.id) {
+      // A different shipment: drop all transient UI state of the old one so
+      // conflicts, saving flags and open popovers never leak across routes.
+      setName(nextName);
+      setNotes(nextNotes);
+      setPeriod(nextPeriod);
+      setContactId(nextContactId);
+      setClientOpen(false);
+      setPeriodConflicts([]);
+      setSavingFields(new Set());
+      patchChainRef.current = Promise.resolve();
+      return;
+    }
 
     if (name === savedName) setName(nextName);
     if (notes === savedNotes) setNotes(nextNotes);
@@ -191,8 +208,10 @@ export function useShipmentHeaderEditor({
 
   const applyServerFields = (updated?: ShipmentWithBookings) => {
     if (!updated) return;
-    if (updated.status) setStatus(updated.status);
-    if (Array.isArray(updated.bookings)) setBookings(updated.bookings);
+    if (activeShipmentIdRef.current === shipmentId) {
+      if (updated.status) setStatus(updated.status);
+      if (Array.isArray(updated.bookings)) setBookings(updated.bookings);
+    }
     const current = queryClient.getQueryData<ShipmentWithBookings>(
       queryKeys.shipment.detail(projectId, shipmentId)
     );
@@ -215,60 +234,81 @@ export function useShipmentHeaderEditor({
 
   const saveName = async (nextName: string) => {
     if (isFieldSaving('name')) return;
+    const requestShipmentId = shipmentId;
     markFieldSaving('name', true);
     try {
       const updated = await patchShipment({ name: nextName });
       const serverName = updated?.name ?? nextName;
-      setSavedName(serverName);
-      setName(serverName);
+      if (activeShipmentIdRef.current === requestShipmentId) {
+        setSavedName(serverName);
+        setName(serverName);
+      }
       applyServerFields(updated);
       await invalidateAfterPatch(updated);
     } catch (error) {
-      setName(savedName);
-      toast.error(shipmentHeaderErrorMessage(error));
-      console.error(error);
+      if (activeShipmentIdRef.current === requestShipmentId) {
+        setName(savedName);
+        toast.error(shipmentHeaderErrorMessage(error));
+        console.error(error);
+      }
     } finally {
-      markFieldSaving('name', false);
+      if (activeShipmentIdRef.current === requestShipmentId) {
+        markFieldSaving('name', false);
+      }
     }
   };
 
   const saveNotes = async (nextNotes: string) => {
     if (isFieldSaving('notes')) return;
+    const requestShipmentId = shipmentId;
     markFieldSaving('notes', true);
     try {
       const updated = await patchShipment({ notes: nextNotes });
       const serverNotes = updated?.notes ?? nextNotes;
-      setSavedNotes(serverNotes);
-      setNotes(serverNotes);
+      if (activeShipmentIdRef.current === requestShipmentId) {
+        setSavedNotes(serverNotes);
+        setNotes(serverNotes);
+      }
       applyServerFields(updated);
       await invalidateAfterPatch(updated);
     } catch (error) {
-      setNotes(savedNotes);
-      toast.error(shipmentHeaderErrorMessage(error));
-      console.error(error);
+      if (activeShipmentIdRef.current === requestShipmentId) {
+        setNotes(savedNotes);
+        toast.error(shipmentHeaderErrorMessage(error));
+        console.error(error);
+      }
     } finally {
-      markFieldSaving('notes', false);
+      if (activeShipmentIdRef.current === requestShipmentId) {
+        markFieldSaving('notes', false);
+      }
     }
   };
 
   const saveContact = async (nextId: number, nextName: string) => {
     if (isFieldSaving('contact')) return;
+    const requestShipmentId = shipmentId;
     markFieldSaving('contact', true);
     try {
       const updated = await patchShipment({ contact_client_id: nextId });
       const serverId = updated?.contact_client_id ?? nextId;
       const serverName = updated?.contact_client_name ?? nextName;
-      setSavedContactId(serverId);
-      setSavedContactName(serverName);
-      setContactId(serverId);
+      if (activeShipmentIdRef.current === requestShipmentId) {
+        setSavedContactId(serverId);
+        setSavedContactName(serverName);
+        setContactId(serverId);
+      }
       applyServerFields(updated);
       await invalidateAfterPatch(updated);
     } catch (error) {
-      setContactId(savedContactId);
-      toast.error(shipmentHeaderErrorMessage(error));
-      console.error(error);
+      if (activeShipmentIdRef.current === requestShipmentId) {
+        setContactId(savedContactId);
+        toast.error(shipmentHeaderErrorMessage(error));
+        console.error(error);
+      }
     } finally {
-      markFieldSaving('contact', false);
+      if (activeShipmentIdRef.current === requestShipmentId) {
+        markFieldSaving('contact', false);
+      }
     }
   };
 
@@ -280,6 +320,7 @@ export function useShipmentHeaderEditor({
       throw new Error(message);
     }
     if (isFieldSaving('period')) return;
+    const requestShipmentId = shipmentId;
     markFieldSaving('period', true);
     setPeriod({ start: nextStart, end: nextEnd });
     try {
@@ -289,23 +330,34 @@ export function useShipmentHeaderEditor({
       });
       const serverStart = updated?.start_date ?? nextStart;
       const serverEnd = updated?.end_date ?? nextEnd;
-      setSavedPeriod({ start: serverStart, end: serverEnd });
-      setPeriod({ start: serverStart, end: serverEnd });
+      if (activeShipmentIdRef.current === requestShipmentId) {
+        setSavedPeriod({ start: serverStart, end: serverEnd });
+        setPeriod({ start: serverStart, end: serverEnd });
+      }
       applyServerFields(updated);
       const conflicts = updated?.date_conflicts ?? [];
-      setPeriodConflicts(conflicts);
+      if (activeShipmentIdRef.current === requestShipmentId) {
+        setPeriodConflicts(conflicts);
+      }
       await invalidateAfterPatch(updated);
-      if (conflicts.length > 0) {
+      if (
+        conflicts.length > 0 &&
+        activeShipmentIdRef.current === requestShipmentId
+      ) {
         toast.warning('Период обновлён, но часть позиций сохранена с прежними датами');
       }
     } catch (error) {
-      setPeriod(savedPeriod);
-      toast.error(shipmentHeaderErrorMessage(error));
-      console.error(error);
+      if (activeShipmentIdRef.current === requestShipmentId) {
+        setPeriod(savedPeriod);
+        toast.error(shipmentHeaderErrorMessage(error));
+        console.error(error);
+      }
       // Let InlinePeriodPicker reset its draft and keep the popover open.
       throw error;
     } finally {
-      markFieldSaving('period', false);
+      if (activeShipmentIdRef.current === requestShipmentId) {
+        markFieldSaving('period', false);
+      }
     }
   };
 

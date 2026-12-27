@@ -92,11 +92,17 @@ export default function ProjectDetailsPage() {
   const patchQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   // Unsaved project notes draft must survive leaving and returning to the page.
+  const [noteDraft, setNoteDraft] = useState<string | undefined>(() =>
+    queryClient.getQueryData<string>(queryKeys.project.noteDraft(projectId)),
+  );
   useEffect(() => {
     if (!projectId) return;
     queryClient.setQueryDefaults(queryKeys.project.noteDraft(projectId), {
       gcTime: Infinity,
     });
+    setNoteDraft(
+      queryClient.getQueryData<string>(queryKeys.project.noteDraft(projectId)),
+    );
   }, [projectId, queryClient]);
 
   const { data: project, isLoading, error } = useQuery({
@@ -481,10 +487,9 @@ export default function ProjectDetailsPage() {
           inputClassName="min-h-[60px] w-full text-xs"
           testId="project-notes"
           savingTestId="project-notes-saving"
-          initialDraft={queryClient.getQueryData<string>(
-            queryKeys.project.noteDraft(projectId),
-          )}
+          initialDraft={noteDraft}
           onDraftChange={(draft) => {
+            setNoteDraft(draft ?? undefined);
             if (draft === null) {
               queryClient.removeQueries({
                 queryKey: queryKeys.project.noteDraft(projectId),

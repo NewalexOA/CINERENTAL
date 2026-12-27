@@ -889,6 +889,10 @@ def _prepare_status_lifecycle_schema(sync_conn: Any, schema: str) -> None:
             (8, 'ACTIVE', CURRENT_TIMESTAMP - interval '2 days',
              CURRENT_TIMESTAMP - interval '1 day'),
             (9, 'ACTIVE', CURRENT_TIMESTAMP - interval '1 hour',
+             CURRENT_TIMESTAMP + interval '5 hours'),
+            (10, 'COMPLETED', CURRENT_TIMESTAMP - interval '1 hour',
+             CURRENT_TIMESTAMP + interval '5 hours'),
+            (11, 'COMPLETED', CURRENT_TIMESTAMP - interval '1 hour',
              CURRENT_TIMESTAMP + interval '5 hours')
         ''',
         '''
@@ -913,7 +917,11 @@ def _prepare_status_lifecycle_schema(sync_conn: Any, schema: str) -> None:
             (8, 8, NULL, 'ACTIVE', CURRENT_TIMESTAMP - interval '1 day'),
             -- Shipment 9: all live closed without any return -> not COMPLETED.
             (9, 9, NULL, 'COMPLETED', NULL),
-            (10, 9, NULL, 'CANCELLED', NULL)
+            (10, 9, NULL, 'CANCELLED', NULL),
+            -- Shipment 10: legacy COMPLETED with an open live position.
+            (11, 10, NULL, 'ACTIVE', NULL),
+            -- Shipment 11: legacy COMPLETED with only a removed position.
+            (12, 11, NULL, 'ACTIVE', CURRENT_TIMESTAMP - interval '1 day')
         ''',
     ]
     for statement in statements:
@@ -953,7 +961,7 @@ async def test_status_lifecycle_migration_backfills_upgrade_and_downgrade(
             ).all()
             assert {row[0]: row[1] for row in rows} == {
                 1: 'BOOKED',  # DRAFT + no live positions
-                2: 'COMPLETED',  # existing COMPLETED without a return date
+                2: 'COMPLETED',  # legacy COMPLETED, live closed without return
                 3: 'COMPLETED',  # all live closed and at least one returned
                 4: 'BOOKED',  # future period
                 5: 'ACTIVE',  # current period
@@ -961,11 +969,16 @@ async def test_status_lifecycle_migration_backfills_upgrade_and_downgrade(
                 7: 'CANCELLED',  # sticky manual cancellation
                 8: 'BOOKED',  # removed positions do not count as live
                 9: 'ACTIVE',  # all closed without return is not COMPLETED
+                10: 'ACTIVE',  # legacy COMPLETED with an open live position
+                11: 'BOOKED',  # legacy COMPLETED with no live positions
             }
+            assert (await conn.scalar(text('SHOW statement_timeout'))) == '1min'
 
+            await conn.execute(text("SET LOCAL statement_timeout = '0'"))
             await conn.run_sync(
                 lambda sync: _run_migration_step(sync, migration, 'downgrade')
             )
+            assert (await conn.scalar(text('SHOW statement_timeout'))) == '1min'
             downgraded = (
                 await conn.execute(
                     text('SELECT id, status::text AS status FROM shipments ORDER BY id')
@@ -981,6 +994,8 @@ async def test_status_lifecycle_migration_backfills_upgrade_and_downgrade(
                 7: 'CANCELLED',
                 8: 'DRAFT',
                 9: 'ACTIVE',
+                10: 'ACTIVE',
+                11: 'DRAFT',
             }
         finally:
             await trans.rollback()
