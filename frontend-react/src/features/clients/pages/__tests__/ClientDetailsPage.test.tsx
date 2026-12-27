@@ -98,6 +98,32 @@ describe('ClientDetailsPage projects tab dates', () => {
     expect(await screen.findAllByText('Проект клиента')).toHaveLength(1);
   });
 
+  it('renders project statuses with design-system presentation and tones', async () => {
+    renderPage([
+      project({ id: 1, name: 'Проект хвосты', status: ProjectStatus.TAILS }),
+      project({ id: 2, name: 'Проект активен', status: ProjectStatus.ACTIVE }),
+      project({ id: 3, name: 'Проект завершен', status: ProjectStatus.COMPLETED }),
+      project({ id: 4, name: 'Проект отменен', status: ProjectStatus.CANCELLED }),
+    ]);
+    await screen.findByText('Клиент');
+
+    const tails = await screen.findByText('Хвосты');
+    expect(tails).toHaveAttribute('data-tone', 'warning');
+    expect(screen.getByText('Активен')).toHaveAttribute('data-tone', 'success');
+    expect(screen.getByText('Завершен')).toHaveAttribute('data-tone', 'info');
+    expect(screen.getByText('Отменен')).toHaveAttribute('data-tone', 'neutral');
+    expect(screen.queryByText('TAILS')).not.toBeInTheDocument();
+  });
+
+  it('does not render the bookings history tab', async () => {
+    renderPage([project()]);
+    await screen.findByText('Клиент');
+
+    expect(screen.getByRole('tab', { name: 'Проекты' })).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'История бронирований' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Перейти к бронированиям')).not.toBeInTheDocument();
+  });
+
   it('deduplicates a project matched by several shipments in the response', async () => {
     renderPage([
       project({ id: 11, name: 'Проект с двумя отгрузками' }),

@@ -13,11 +13,11 @@ import {
   TableHeader,
   TableRow
 } from '@/components/ui/table';
-import { Badge } from '@/components/ui/badge';
 import { format, parseISO } from 'date-fns';
 import { DATE_FORMAT } from '@/lib/date-formats';
 import { queryKeys } from '@/lib/queryKeys';
 import { resolveProjectPeriod } from '@/features/projects/utils/projectPeriod';
+import { ProjectStatusBadge } from '@/features/projects/components/ProjectStatusBadge';
 
 function formatProjectPeriod(
   start: string | null | undefined,
@@ -101,7 +101,6 @@ export default function ClientDetailsPage() {
           <Tabs defaultValue="projects" className="w-full">
             <TabsList>
               <TabsTrigger value="projects">Проекты</TabsTrigger>
-              <TabsTrigger value="bookings">История бронирований</TabsTrigger>
             </TabsList>
             <TabsContent value="projects" className="border rounded-md mt-2 p-0 overflow-hidden">
               <Table className="text-xs">
@@ -126,7 +125,10 @@ export default function ClientDetailsPage() {
                         {formatProjectPeriod(period.start, period.end)}
                       </TableCell>
                       <TableCell>
-                        <Badge variant="outline">{project.status}</Badge>
+                        <ProjectStatusBadge
+                          status={project.status}
+                          className="px-1.5 py-0 text-[0.625rem] h-5 min-w-[70px] justify-center"
+                        />
                       </TableCell>
                     </TableRow>
                     );
@@ -138,16 +140,6 @@ export default function ClientDetailsPage() {
                   )}
                 </TableBody>
               </Table>
-            </TabsContent>
-            <TabsContent value="bookings">
-              <div className="p-4 text-center text-muted-foreground text-sm border rounded-md mt-2">
-                История бронирований доступна в разделе "Бронирования" с фильтром по клиенту.
-                <div className="mt-2">
-                  <Button variant="outline" size="sm" onClick={() => navigate(`/bookings?client_id=${clientId}`)}>
-                    Перейти к бронированиям
-                  </Button>
-                </div>
-              </div>
             </TabsContent>
           </Tabs>
         </div>
