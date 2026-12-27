@@ -22,6 +22,11 @@ export default defineConfig(({ mode }) => {
           target: target,
           changeOrigin: true,
           secure: false,
+        },
+        '/static': {
+          target: target,
+          changeOrigin: true,
+          secure: false,
         }
       }
     }

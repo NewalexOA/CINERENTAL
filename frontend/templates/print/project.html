@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title id="document-title">{{ project.name }}_{{ shipment.name }}_{{ client.name }}_{{ (shipment.start_date | format_date) or '—' }}-{{ (shipment.end_date | format_date) or '—' }}</title>
-    <link rel="stylesheet" href="{{ url_for('static', path='css/print.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', path='css/print.css').path }}">
 </head>
 <body data-project-name="{{ project.name }}" data-shipment-name="{{ shipment.name }}" data-client-name="{{ client.name }}" data-start-date="{{ shipment.start_date or '' }}" data-end-date="{{ shipment.end_date or '' }}">
     <div class="print-container">
@@ -12,7 +12,7 @@
         <header class="print-header">
             {# Three-column structure #}
             <div class="header-col header-col-logo">
-                <img src="{{ url_for('static', path='img/logo.png') }}" alt="Логотип" class="company-logo">
+                <img src="{{ url_for('static', path='img/logo.png').path }}" alt="Логотип" class="company-logo">
             </div>
             <div class="header-col header-col-details">
                 <h2 class="project-title">ПРОЕКТ: {{ project.name }}</h2>
@@ -150,6 +150,6 @@
     </div>
 
     <!-- Javascript -->
-    <script src="{{ url_for('static', path='js/modules/print.js') }}"></script>
+    <script src="{{ url_for('static', path='js/modules/print.js').path }}"></script>
 </body>
 </html>

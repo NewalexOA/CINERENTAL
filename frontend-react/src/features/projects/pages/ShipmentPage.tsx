@@ -473,7 +473,7 @@ export default function ShipmentPage() {
 
   const presentation = getShipmentStatusPresentation(shipment.status);
   const projectName = shipment.project_name ?? project?.name;
-  const printUrl = `/api/v1/projects/${projectId}/shipments/${numericShipmentId}/print`;
+  const printUrl = shipmentsService.getPrintUrl(projectId, numericShipmentId);
   const canModifyPositions = isShipmentMutableStatus(shipment.status);
   const selectedContactName =
     shipment.contact_client_name ??

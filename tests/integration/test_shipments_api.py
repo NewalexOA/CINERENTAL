@@ -1759,6 +1759,12 @@ async def test_print_shipment_html_and_old_print_404(
     assert 'Описание первой отгрузки' in text
     assert 'Заметки первой отгрузки' in text
     assert 'Даты оборудования' not in text
+    # Print assets stay on the current origin so the page renders correctly
+    # when opened through the frontend proxy rather than the API host.
+    assert 'href="/static/css/print.css"' in text
+    assert 'src="/static/img/logo.png"' in text
+    assert 'src="/static/js/modules/print.js"' in text
+    assert 'http://testserver/static' not in text
 
     # Old project print URLs are removed.
     assert (
