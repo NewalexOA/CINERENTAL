@@ -2011,3 +2011,122 @@ async def test_shipment_paginated_exposes_actual_return_date_after_acceptance(
     reverted_item = after_revert.json()['items'][0]
     assert reverted_item['booking_status'] == 'ACTIVE'
     assert reverted_item['actual_return_date'] is None
+
+
+@pytest.mark.asyncio
+async def test_paginated_shipment_positions_use_print_order(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+) -> None:
+    """Pagination preserves the print form ordering across pages."""
+    suffix = uuid4().hex[:8]
+    root_a = Category(name=f'Order root A {suffix}', description='root A')
+    root_b = Category(name=f'Order root B {suffix}', description='root B')
+    db_session.add_all([root_a, root_b])
+    await db_session.commit()
+    await db_session.refresh(root_a)
+    await db_session.refresh(root_b)
+    child_a1 = Category(
+        name=f'Order child A1 {suffix}', description='child A1', parent_id=root_a.id
+    )
+    child_a2 = Category(
+        name=f'Order child A2 {suffix}', description='child A2', parent_id=root_a.id
+    )
+    db_session.add_all([child_a1, child_a2])
+    await db_session.commit()
+    await db_session.refresh(child_a1)
+    await db_session.refresh(child_a2)
+
+    no_serial = await _make_equipment(db_session, child_a1, 'Zeta no serial')
+    no_serial.serial_number = None
+    serial_9 = await _make_equipment(
+        db_session, child_a1, 'Beta serial 9', serial_number='SER-9'
+    )
+    serial_3 = await _make_equipment(
+        db_session, child_a1, 'Gamma serial 3', serial_number='SER-3'
+    )
+    serial_2 = await _make_equipment(
+        db_session, child_a2, 'Delta serial 2', serial_number='SER-2'
+    )
+    name_beta = await _make_equipment(
+        db_session, root_b, 'Beta tie', serial_number='SER-5'
+    )
+    name_alpha = await _make_equipment(
+        db_session, root_b, 'Alpha tie', serial_number='SER-5'
+    )
+    serial_1 = await _make_equipment(
+        db_session, root_b, 'Epsilon serial 1', serial_number='SER-1'
+    )
+    await db_session.commit()
+
+    equipments = [
+        no_serial,
+        serial_9,
+        serial_3,
+        serial_2,
+        name_beta,
+        name_alpha,
+        serial_1,
+    ]
+    project = await _create_empty_project(async_client, test_client.id, with_plan=False)
+    start, end = _future(24), _future(48)
+    created = await _create_shipment(
+        async_client,
+        project['id'],
+        [
+            {
+                'equipment_id': equipment.id,
+                'start_date': start.isoformat(),
+                'end_date': end.isoformat(),
+            }
+            for equipment in equipments
+        ],
+        start_date=start.isoformat(),
+        end_date=end.isoformat(),
+    )
+    assert created.status_code == 201, created.text
+    shipment_id = created.json()['id']
+    url = (
+        f"/api/v1/projects/{project['id']}/shipments/{shipment_id}"
+        '/bookings/paginated'
+    )
+
+    ordered_ids: list[int] = []
+    for page_number in (1, 2, 3, 4):
+        page = await async_client.get(url, params={'page': page_number, 'size': 2})
+        assert page.status_code == 200, page.text
+        payload = page.json()
+        assert payload['pages'] == 4
+        ordered_ids.extend(item['equipment_id'] for item in payload['items'])
+
+    expected = [
+        no_serial.id,
+        serial_9.id,
+        serial_3.id,
+        serial_2.id,
+        name_alpha.id,
+        name_beta.id,
+        serial_1.id,
+    ]
+    assert ordered_ids == expected
+
+    printed = await async_client.get(
+        f"/api/v1/projects/{project['id']}/shipments/{shipment_id}/print"
+    )
+    assert printed.status_code == 200, printed.text
+    html = printed.text
+    positions = [
+        html.index(equipment.name)
+        for equipment in [
+            no_serial,
+            serial_9,
+            serial_3,
+            serial_2,
+            name_alpha,
+            name_beta,
+            serial_1,
+        ]
+    ]
+    assert positions == sorted(positions)

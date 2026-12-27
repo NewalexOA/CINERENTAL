@@ -56,7 +56,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function renderPage(project: Project = makeProject()) {
+function renderPage(project: Project = makeProject(), existingClient?: QueryClient) {
   let currentProject = project;
   vi.spyOn(projectsService, 'getById').mockImplementation(async () => currentProject);
   const updateSpy = vi.spyOn(projectsService, 'update').mockImplementation(
@@ -75,9 +75,11 @@ function renderPage(project: Project = makeProject()) {
     { id: 1, name: 'Клиент Один', status: ClientStatus.ACTIVE },
     { id: 2, name: 'Клиент Два', status: ClientStatus.ACTIVE },
   ] as never);
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  });
+  const queryClient =
+    existingClient ??
+    new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
   const utils = render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={['/projects/10']}>
@@ -351,9 +353,46 @@ describe('ProjectDetailsPage inline notes editing', () => {
     await waitFor(() => expect(updateSpy).toHaveBeenCalledWith(10, { notes: '' }));
     expect(await screen.findByText('Добавить заметки')).toBeInTheDocument();
   });
+
+  it('keeps an unsaved notes draft when leaving and returning to the page', async () => {
+    const first = renderPage(makeProject({ notes: 'Сохранённые заметки' }));
+    await screen.findByText('Сохранённые заметки');
+    fireEvent.click(screen.getByTestId('project-notes'));
+    const notes = screen.getByLabelText('Заметки');
+    fireEvent.change(notes, { target: { value: 'Несохранённый черновик' } });
+    const queryClient = first.queryClient;
+    first.unmount();
+
+    vi.restoreAllMocks();
+    renderPage(makeProject({ notes: 'Сохранённые заметки' }), queryClient);
+    await screen.findByText('Сохранённые заметки');
+    fireEvent.click(screen.getByTestId('project-notes'));
+    expect(screen.getByLabelText('Заметки')).toHaveValue('Несохранённый черновик');
+  });
 });
 
 describe('ProjectDetailsPage inline client selection', () => {
+  it('links to the client card and updates the link after a client change', async () => {
+    const { updateSpy } = renderPage();
+    await screen.findByText('Проект RENTAL');
+    expect(screen.getByTestId('project-client-link')).toHaveAttribute(
+      'href',
+      '/clients/1',
+    );
+
+    fireEvent.click(screen.getByLabelText('Клиент'));
+    fireEvent.click(await screen.findByRole('option', { name: /Клиент Два/ }));
+    await waitFor(() =>
+      expect(updateSpy).toHaveBeenCalledWith(10, { client_id: 2 }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('project-client-link')).toHaveAttribute(
+        'href',
+        '/clients/2',
+      ),
+    );
+  });
+
   it('selects a different client immediately and skips the request for the current one', async () => {
     const { updateSpy } = renderPage();
     await screen.findByText('Проект RENTAL');

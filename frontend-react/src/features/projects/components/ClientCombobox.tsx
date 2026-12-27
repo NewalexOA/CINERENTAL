@@ -33,7 +33,10 @@ export interface ClientComboboxProps {
   disabled?: boolean;
   triggerLabel: string;
   triggerClassName?: string;
+  /** Trigger text shown when no client is selected. */
   placeholder?: string;
+  /** Placeholder of the search input inside the popover. */
+  searchPlaceholder?: string;
   testId?: string;
 }
 
@@ -55,6 +58,7 @@ export function ClientCombobox({
   triggerLabel,
   triggerClassName,
   placeholder = 'Поиск клиента...',
+  searchPlaceholder = 'Поиск клиента...',
   testId,
 }: ClientComboboxProps) {
   const selectedMissing =
@@ -108,7 +112,7 @@ export function ClientCombobox({
       </PopoverTrigger>
       <PopoverContent className="w-[220px] p-0" align="start">
         <Command>
-          <CommandInput placeholder="Поиск клиента..." className="h-8 text-xs" />
+          <CommandInput placeholder={searchPlaceholder} className="h-8 text-xs" />
           <CommandList className="max-h-[220px]">
             {loading && (
               <div

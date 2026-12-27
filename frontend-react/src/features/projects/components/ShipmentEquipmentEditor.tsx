@@ -982,6 +982,8 @@ export function ShipmentEquipmentEditor(props: ShipmentEquipmentEditorProps) {
       setPeriod(savedPeriod);
       toast.error(shipmentHeaderErrorMessage(error));
       console.error(error);
+      // Let InlinePeriodPicker reset its draft and keep the popover open.
+      throw error;
     } finally {
       markFieldSaving('period', false);
     }

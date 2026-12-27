@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, List, Optional
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.core.timezone_utils import ensure_timezone_aware
@@ -44,6 +45,10 @@ from backend.repositories.locking import (
 )
 from backend.schemas import BookingWithDetails
 from backend.services.equipment import EquipmentService
+from backend.services.shipment_status import (
+    compute_shipment_status,
+    recalculate_shipment_status,
+)
 
 # Constants for booking validation
 MIN_BOOKING_DURATION = timedelta(hours=1)  # Minimum 1 hour instead of 1 day
@@ -356,6 +361,26 @@ class BookingService:
                 project_id=project_id,
                 shipment_id=shipment_id,
             )
+            # A new live position can change the derived shipment status
+            # (e.g. an empty BOOKED shipment with a past period becomes
+            # OVERDUE). Compute it before the repository create so the status
+            # update and the new booking are flushed and committed together
+            # when commit=True (commit forwarding stays unchanged).
+            live_result = await self.repository.session.execute(
+                select(Booking)
+                .where(
+                    Booking.shipment_id == shipment.id,
+                    Booking.removed_from_shipment_at.is_(None),
+                )
+                .order_by(Booking.id.asc())
+                .execution_options(populate_existing=True)
+            )
+            live_bookings = list(live_result.scalars().all())
+            live_bookings.append(booking)
+            computed_status = compute_shipment_status(shipment, live_bookings)
+            if computed_status != shipment.status:
+                shipment.status = computed_status
+
             created_booking = await self.repository.create(booking, commit=commit)
 
             # Load related objects
@@ -367,6 +392,10 @@ class BookingService:
             StateError,
             AvailabilityError,
         ):
+            raise
+        except Exception:
+            if commit:
+                await self.repository.session.rollback()
             raise
 
     async def update_booking(
@@ -476,6 +505,23 @@ class BookingService:
                         'booking_id': booking_id,
                         'current_start_date': booking.start_date.isoformat(),
                         'current_end_date': booking.end_date.isoformat(),
+                        'requested_start_date': (
+                            start_date.isoformat() if start_date else None
+                        ),
+                        'requested_end_date': (
+                            end_date.isoformat() if end_date else None
+                        ),
+                    },
+                )
+            if dates_changed and booking.booking_status in (
+                BookingStatus.COMPLETED,
+                BookingStatus.CANCELLED,
+            ):
+                raise ValidationError(
+                    'Dates of a closed position cannot be changed',
+                    details={
+                        'booking_id': booking_id,
+                        'booking_status': booking.booking_status.value,
                         'requested_start_date': (
                             start_date.isoformat() if start_date else None
                         ),
@@ -811,6 +857,11 @@ class BookingService:
                     commit=False,
                 )
 
+            # Removing a live position can change the derived shipment status
+            # immediately (empty -> BOOKED, all remaining closed with a return
+            # -> COMPLETED with cascade) within the same transaction.
+            await recalculate_shipment_status(self.repository.session, shipment)
+
             if commit:
                 await self.repository.session.commit()
         except Exception:
@@ -925,7 +976,12 @@ class BookingService:
                 )
 
             booking.booking_status = new_status
-            updated_booking = await self.repository.update(booking, commit=commit)
+            updated_booking = await self.repository.update(booking, commit=False)
+            # Closing or reopening a position changes the derived shipment
+            # status; recalculate it in the same transaction.
+            await recalculate_shipment_status(self.repository.session, shipment)
+            if commit:
+                await self.repository.session.commit()
             return await self.get_booking_with_relations(updated_booking.id)
         except Exception:
             if commit:

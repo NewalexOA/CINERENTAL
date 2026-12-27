@@ -264,6 +264,22 @@ describe('ProjectAcceptancePage — header', () => {
     expect(screen.getByTestId('shipment-period-locked')).toBeInTheDocument();
   });
 
+  it.each([ShipmentStatus.BOOKED, ShipmentStatus.OVERDUE])(
+    'does not fall back to the raw %s enum in the acceptance header',
+    async (status) => {
+      const view = renderPage(
+        makeProject({ status: ProjectStatus.ACTIVE }),
+        '/projects/10/shipments/102/acceptance',
+        { 102: status },
+      );
+      await screen.findByTestId('acceptance-header');
+      const header = screen.getByTestId('acceptance-header');
+      expect(header).not.toHaveTextContent(String(status));
+      expect(screen.queryByTestId('shipment-status')).not.toBeInTheDocument();
+      view.unmount();
+    },
+  );
+
   it('keeps the session counters in the panel summary, not the header', async () => {
     renderPage(makeProject());
     await screen.findByTestId('acceptance-summary');
@@ -558,6 +574,7 @@ describe('ProjectAcceptancePage — inline header editing', () => {
     vi.spyOn(shipmentsService, 'update').mockRejectedValue(new Error('Нет доступа'));
 
     const periodInput = await openHeaderPeriod();
+    const savedDisplay = periodInput.value;
     fireEvent.change(periodInput, {
       target: { value: '03.06.2026 10:00 - 04.06.2026 12:00' },
     });
@@ -567,6 +584,11 @@ describe('ProjectAcceptancePage — inline header editing', () => {
     await waitFor(() =>
       expect(screen.getByTestId('shipment-period')).toHaveTextContent(/10\.05\.2026/),
     );
+    // The failed PATCH keeps the picker open with the saved period restored.
+    const restoredPicker = (await screen.findByPlaceholderText(
+      'Выберите период',
+    )) as HTMLInputElement;
+    expect(restoredPicker.value).toBe(savedDisplay);
   });
 
   it('warns about date conflicts while keeping the new period', async () => {

@@ -94,13 +94,22 @@ async def lock_bookings_for_project(
     return list(result.scalars().all())
 
 
-async def lock_unfinished_shipments(session: AsyncSession) -> List[Shipment]:
+async def lock_unfinished_shipments(
+    session: AsyncSession,
+    *,
+    after_id: int = 0,
+    limit: Optional[int] = None,
+) -> List[Shipment]:
     """Lock non-deleted shipments in BOOKED/ACTIVE/OVERDUE, ascending id.
 
     Used by the periodic shipment status sync so concurrent writers serialize
     on the same lock order (shipments ascending, then their live positions).
+    Rows already locked by a concurrent transaction are skipped
+    (``SKIP LOCKED``) and will be picked up by the next sync pass.  ``after_id``
+    and ``limit`` implement keyset batching so the sync never holds locks on
+    every unfinished shipment in one long transaction.
     """
-    result = await session.execute(
+    query = (
         select(Shipment)
         .where(
             Shipment.deleted_at.is_(None),
@@ -111,11 +120,15 @@ async def lock_unfinished_shipments(session: AsyncSession) -> List[Shipment]:
                     ShipmentStatus.OVERDUE,
                 )
             ),
+            Shipment.id > after_id,
         )
         .order_by(Shipment.id.asc())
-        .with_for_update()
+        .with_for_update(skip_locked=True)
         .execution_options(populate_existing=True)
     )
+    if limit is not None:
+        query = query.limit(limit)
+    result = await session.execute(query)
     return list(result.scalars().all())
 
 

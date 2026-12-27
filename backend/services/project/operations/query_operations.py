@@ -7,7 +7,8 @@ from datetime import datetime
 from typing import Any, List, Optional, Tuple
 
 from loguru import logger
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import ARRAY, Integer, and_, case, cast, func, or_, select
+from sqlalchemy.dialects.postgresql import array as pg_array
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -333,6 +334,30 @@ class QueryOperations:
         )
         contact_client = aliased(Client)
 
+        # Root-to-category ancestry path for the print-form ordering
+        # (sort_path, non-serialized first, serial number desc, name asc).
+        child_category = aliased(Category)
+        category_tree = (
+            select(
+                Category.id.label('category_id'),
+                cast(pg_array([Category.id]), ARRAY(Integer)).label('sort_path'),
+            )
+            .where(Category.parent_id.is_(None), Category.deleted_at.is_(None))
+            .cte(name='category_print_tree', recursive=True)
+        )
+        category_tree = category_tree.union_all(
+            select(
+                child_category.id.label('category_id'),
+                func.array_cat(
+                    category_tree.c.sort_path,
+                    cast(pg_array([child_category.id]), ARRAY(Integer)),
+                ).label('sort_path'),
+            ).where(
+                child_category.parent_id == category_tree.c.category_id,
+                child_category.deleted_at.is_(None),
+            )
+        )
+
         base_query = (
             select(
                 Booking.id,
@@ -359,6 +384,9 @@ class QueryOperations:
             )
             .join(Equipment, Booking.equipment_id == Equipment.id)
             .outerjoin(Category, Equipment.category_id == Category.id)
+            .outerjoin(
+                category_tree, Equipment.category_id == category_tree.c.category_id
+            )
             .join(Shipment, Booking.shipment_id == Shipment.id)
             .join(Project, Booking.project_id == Project.id)
             .outerjoin(contact_client, Booking.contact_client_id == contact_client.id)
@@ -394,4 +422,19 @@ class QueryOperations:
                 )
             )
 
-        return base_query.order_by(Equipment.name, Booking.id)
+        # Reproduce the print form ordering exactly (backend print endpoint):
+        # sort_path asc, non-serialized equipment first, serial number desc,
+        # name asc.  ``COLLATE "C"`` matches Python's code-point comparison.
+        sort_path = func.coalesce(
+            category_tree.c.sort_path, cast(pg_array([]), ARRAY(Integer))
+        )
+        serial_missing = or_(
+            Equipment.serial_number.is_(None), Equipment.serial_number == ''
+        )
+        return base_query.order_by(
+            sort_path.asc(),
+            case((serial_missing, 0), else_=1).asc(),
+            func.coalesce(func.lower(Equipment.serial_number), '').collate('C').desc(),
+            func.lower(Equipment.name).collate('C').asc(),
+            Booking.id.asc(),
+        )

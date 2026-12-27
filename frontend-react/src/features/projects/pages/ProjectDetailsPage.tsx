@@ -33,8 +33,8 @@ import { formatPeriod } from '../utils/addEquipmentSummary';
 import { getShipmentStatusPresentation, projectStatusPresentation } from '../utils/statusPresentation';
 import { StatusBadge } from '../../../design-system/components/StatusBadge';
 import { PageHeader } from '../../../design-system/components/PageHeader';
-import { ArrowLeft, Trash2, Plus, User, AlertTriangle } from 'lucide-react';
-import { useState, useMemo, useRef } from 'react';
+import { ArrowLeft, Trash2, Plus, User, AlertTriangle, ExternalLink } from 'lucide-react';
+import { useEffect, useState, useMemo, useRef } from 'react';
 import { toast } from 'sonner';
 import { format, isValid, parseISO } from 'date-fns';
 import { DATE_FORMAT, TIME_FORMAT } from '../../../lib/date-formats';
@@ -90,6 +90,14 @@ export default function ProjectDetailsPage() {
   const [contactOpen, setContactOpen] = useState(false);
   const [savingFields, setSavingFields] = useState<Set<ProjectField>>(() => new Set());
   const patchQueueRef = useRef<Promise<void>>(Promise.resolve());
+
+  // Unsaved project notes draft must survive leaving and returning to the page.
+  useEffect(() => {
+    if (!projectId) return;
+    queryClient.setQueryDefaults(queryKeys.project.noteDraft(projectId), {
+      gcTime: Infinity,
+    });
+  }, [projectId, queryClient]);
 
   const { data: project, isLoading, error } = useQuery({
     queryKey: queryKeys.project.detail(projectId),
@@ -379,6 +387,17 @@ export default function ProjectDetailsPage() {
               placeholder="Нет клиента"
               testId="project-client"
             />
+            {project.client_id && (
+              <Link
+                to={`/clients/${project.client_id}`}
+                aria-label="Открыть карточку клиента"
+                title={project.client_name ?? 'Карточка клиента'}
+                data-testid="project-client-link"
+                className="inline-flex items-center text-muted-foreground transition-colors hover:text-primary"
+              >
+                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+              </Link>
+            )}
           </span>
           {hasPlan ? (
             <InlinePeriodPicker
@@ -462,6 +481,22 @@ export default function ProjectDetailsPage() {
           inputClassName="min-h-[60px] w-full text-xs"
           testId="project-notes"
           savingTestId="project-notes-saving"
+          initialDraft={queryClient.getQueryData<string>(
+            queryKeys.project.noteDraft(projectId),
+          )}
+          onDraftChange={(draft) => {
+            if (draft === null) {
+              queryClient.removeQueries({
+                queryKey: queryKeys.project.noteDraft(projectId),
+                exact: true,
+              });
+            } else {
+              queryClient.setQueryData(
+                queryKeys.project.noteDraft(projectId),
+                draft,
+              );
+            }
+          }}
         />
       </div>
 

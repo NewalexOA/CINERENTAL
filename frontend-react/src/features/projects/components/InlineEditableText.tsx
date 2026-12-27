@@ -23,6 +23,10 @@ export interface InlineEditableTextProps {
   inputClassName?: string;
   testId?: string;
   savingTestId?: string;
+  /** Unsaved draft restored from an external store when editing starts. */
+  initialDraft?: string;
+  /** Called with the current draft while editing; null clears the stored draft. */
+  onDraftChange?: (draft: string | null) => void;
 }
 
 /**
@@ -46,6 +50,8 @@ export function InlineEditableText({
   inputClassName,
   testId,
   savingTestId,
+  initialDraft,
+  onDraftChange,
 }: InlineEditableTextProps) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value);
@@ -54,8 +60,8 @@ export function InlineEditableText({
   const cancelRef = useRef(false);
 
   useEffect(() => {
-    if (!editing) setDraft(value);
-  }, [value, editing]);
+    if (!editing) setDraft(initialDraft ?? value);
+  }, [value, editing, initialDraft]);
 
   useEffect(() => {
     if (!editing) return;
@@ -66,13 +72,14 @@ export function InlineEditableText({
   const startEditing = () => {
     if (disabled || saving) return;
     cancelRef.current = false;
-    setDraft(value);
+    setDraft(initialDraft ?? value);
     setEditing(true);
   };
 
   const cancel = () => {
     cancelRef.current = true;
     setDraft(value);
+    onDraftChange?.(null);
     setEditing(false);
   };
 
@@ -86,20 +93,24 @@ export function InlineEditableText({
     if (required && !next.trim()) {
       onInvalid?.(requiredMessage ?? 'Значение не может быть пустым');
       setDraft(value);
+      onDraftChange?.(null);
       setEditing(false);
       return;
     }
     if (next === value) {
       setDraft(value);
+      onDraftChange?.(null);
       setEditing(false);
       return;
     }
     setSaving(true);
     try {
       await onSave(next);
+      onDraftChange?.(null);
       setEditing(false);
     } catch {
       setDraft(value);
+      onDraftChange?.(null);
       setEditing(false);
     } finally {
       setSaving(false);
@@ -130,7 +141,10 @@ export function InlineEditableText({
             value={draft}
             placeholder={placeholder}
             disabled={saving}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => {
+              setDraft(event.target.value);
+              onDraftChange?.(event.target.value);
+            }}
             onBlur={() => void commit()}
             onKeyDown={handleKeyDown}
             className={inputClassName}
@@ -144,7 +158,10 @@ export function InlineEditableText({
             value={draft}
             placeholder={placeholder}
             disabled={saving}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => {
+              setDraft(event.target.value);
+              onDraftChange?.(event.target.value);
+            }}
             onBlur={() => void commit()}
             onKeyDown={handleKeyDown}
             className={inputClassName}

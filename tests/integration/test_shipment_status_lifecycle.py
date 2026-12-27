@@ -873,3 +873,409 @@ async def test_sync_without_live_positions_sets_booked(
 
     assert await sync_shipment_statuses(session_factory, now=fixed_now) == 1
     assert (await _load_shipment(engine, shipment.id)).status == ShipmentStatus.BOOKED
+
+
+# ---------------------------------------------------------------------------
+# Post-review regressions: AD-15 seconds, PATCH no-op/status stability,
+# position composition recalculation and sync locking
+# ---------------------------------------------------------------------------
+
+
+def _shift_one_second(value: datetime) -> datetime:
+    """Shift a datetime by one second without crossing a minute boundary."""
+    if value.second < 59:
+        return value + timedelta(seconds=1)
+    return value - timedelta(seconds=1)
+
+
+def _iso(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace('Z', '+00:00'))
+
+
+@pytest.mark.asyncio
+async def test_seconds_only_period_change_rejected_for_closed_shipments(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+) -> None:
+    """AD-15: a seconds-level shift cannot bypass frozen dates."""
+    project = await _create_project(async_client, test_client.id)
+    start, end = _period('active')
+
+    completed_equipment = await _make_equipment(
+        db_session, test_category, 'AD15 completed'
+    )
+    completed = await _create_shipment(
+        async_client, project['id'], completed_equipment.id, start, end
+    )
+    accepted = await _acceptance(
+        async_client,
+        project['id'],
+        completed['id'],
+        accepted=[completed['bookings'][0]['id']],
+    )
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()['status'] == 'COMPLETED'
+    completed_url = f"/api/v1/projects/{project['id']}/shipments/{completed['id']}"
+    shifted_start = _shift_one_second(start)
+    rejected_completed = await async_client.patch(
+        completed_url,
+        json={
+            'start_date': shifted_start.isoformat(),
+            'end_date': end.isoformat(),
+        },
+    )
+    assert rejected_completed.status_code == 400, rejected_completed.text
+    assert 'shipment_status_forbidden' in rejected_completed.text
+    detail = (await async_client.get(completed_url)).json()
+    assert _iso(detail['start_date']) == start
+    assert _iso(detail['end_date']) == end
+
+    cancelled_equipment = await _make_equipment(
+        db_session, test_category, 'AD15 cancelled'
+    )
+    cancelled = await _create_shipment(
+        async_client, project['id'], cancelled_equipment.id, start, end
+    )
+    cancelled_url = f"/api/v1/projects/{project['id']}/shipments/{cancelled['id']}"
+    cancel_response = await async_client.patch(
+        cancelled_url, json={'status': 'CANCELLED'}
+    )
+    assert cancel_response.status_code == 200, cancel_response.text
+    shifted_end = _shift_one_second(end)
+    rejected_cancelled = await async_client.patch(
+        cancelled_url,
+        json={
+            'start_date': start.isoformat(),
+            'end_date': shifted_end.isoformat(),
+        },
+    )
+    assert rejected_cancelled.status_code == 400, rejected_cancelled.text
+    assert 'shipment_status_forbidden' in rejected_cancelled.text
+    cancelled_detail = (await async_client.get(cancelled_url)).json()
+    assert _iso(cancelled_detail['start_date']) == start
+    assert _iso(cancelled_detail['end_date']) == end
+
+
+@pytest.mark.asyncio
+async def test_identical_period_patch_skips_position_checks(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A PATCH repeating the exact period is a no-op without availability checks."""
+    from backend.repositories import EquipmentRepository
+
+    project = await _create_project(async_client, test_client.id)
+    equipment = await _make_equipment(db_session, test_category, 'Same period')
+    start, end = _period('active')
+    created = await _create_shipment(
+        async_client, project['id'], equipment.id, start, end
+    )
+    url = f"/api/v1/projects/{project['id']}/shipments/{created['id']}"
+
+    async def _fail_check(*args: Any, **kwargs: Any) -> bool:
+        raise AssertionError('check_availability must not run for an identical period')
+
+    monkeypatch.setattr(EquipmentRepository, 'check_availability', _fail_check)
+    response = await async_client.patch(
+        url,
+        json={
+            'start_date': created['start_date'],
+            'end_date': created['end_date'],
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json().get('date_conflicts', []) == []
+
+
+@pytest.mark.asyncio
+async def test_field_patch_preserves_legacy_completed_status(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+) -> None:
+    """Non-period PATCH never downgrades a legacy COMPLETED shipment."""
+    project = await _create_project(async_client, test_client.id)
+    start, end = _period('active')
+
+    # Case 1: live positions closed without actual_return_date.
+    closed_equipment = await _make_equipment(db_session, test_category, 'Legacy closed')
+    closed = await _create_shipment(
+        async_client, project['id'], closed_equipment.id, start, end
+    )
+    closed_booking = await db_session.get(
+        Booking, closed['bookings'][0]['id'], populate_existing=True
+    )
+    closed_shipment = await db_session.get(
+        Shipment, closed['id'], populate_existing=True
+    )
+    assert closed_booking is not None and closed_shipment is not None
+    closed_booking.booking_status = BookingStatus.COMPLETED
+    closed_booking.actual_return_date = None
+    closed_shipment.status = ShipmentStatus.COMPLETED
+    await db_session.commit()
+
+    closed_url = f"/api/v1/projects/{project['id']}/shipments/{closed['id']}"
+    patched = await async_client.patch(
+        closed_url, json={'name': 'Legacy renamed', 'notes': 'Legacy notes'}
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()['status'] == 'COMPLETED'
+
+    # Case 2: no live positions at all.
+    removed_equipment = await _make_equipment(
+        db_session, test_category, 'Legacy no live'
+    )
+    removed = await _create_shipment(
+        async_client, project['id'], removed_equipment.id, start, end
+    )
+    removed_booking = await db_session.get(
+        Booking, removed['bookings'][0]['id'], populate_existing=True
+    )
+    removed_shipment = await db_session.get(
+        Shipment, removed['id'], populate_existing=True
+    )
+    assert removed_booking is not None and removed_shipment is not None
+    removed_booking.booking_status = BookingStatus.COMPLETED
+    removed_booking.removed_from_shipment_at = datetime.now(timezone.utc)
+    removed_booking.deleted_at = datetime.now(timezone.utc)
+    removed_shipment.status = ShipmentStatus.COMPLETED
+    await db_session.commit()
+
+    removed_url = f"/api/v1/projects/{project['id']}/shipments/{removed['id']}"
+    patched_empty = await async_client.patch(
+        removed_url, json={'notes': 'Still completed'}
+    )
+    assert patched_empty.status_code == 200, patched_empty.text
+    assert patched_empty.json()['status'] == 'COMPLETED'
+
+
+@pytest.mark.asyncio
+async def test_sync_skips_locked_shipment_and_processes_the_rest(
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+    engine: AsyncEngine,
+) -> None:
+    """Sync uses SKIP LOCKED so a concurrent writer never blocks the pass."""
+    from sqlalchemy import select
+
+    fixed_now = datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc)
+    project = await _make_db_project(db_session, test_client)
+    session_factory = async_sessionmaker(
+        engine, expire_on_commit=False, autoflush=False
+    )
+
+    first_equipment = await _make_equipment(db_session, test_category, 'Locked sync')
+    first = await _make_shipment_row(
+        db_session,
+        project,
+        test_client,
+        start=fixed_now - timedelta(hours=1),
+        end=fixed_now + timedelta(hours=5),
+        status=ShipmentStatus.BOOKED,
+        number=1,
+    )
+    await _make_booking_row(db_session, project, first, first_equipment, test_client)
+
+    second_equipment = await _make_equipment(db_session, test_category, 'Unlocked sync')
+    second = await _make_shipment_row(
+        db_session,
+        project,
+        test_client,
+        start=fixed_now - timedelta(hours=1),
+        end=fixed_now + timedelta(hours=5),
+        status=ShipmentStatus.BOOKED,
+        number=2,
+    )
+    await _make_booking_row(db_session, project, second, second_equipment, test_client)
+
+    locker = session_factory()
+    try:
+        await locker.begin()
+        await locker.execute(
+            select(Shipment).where(Shipment.id == first.id).with_for_update()
+        )
+        assert await sync_shipment_statuses(session_factory, now=fixed_now) == 1
+        assert (await _load_shipment(engine, first.id)).status == ShipmentStatus.BOOKED
+        assert (await _load_shipment(engine, second.id)).status == ShipmentStatus.ACTIVE
+    finally:
+        await locker.rollback()
+        await locker.close()
+
+    assert await sync_shipment_statuses(session_factory, now=fixed_now) == 1
+    assert (await _load_shipment(engine, first.id)).status == ShipmentStatus.ACTIVE
+
+
+@pytest.mark.asyncio
+async def test_position_delete_and_add_recalculate_status_in_same_transaction(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+) -> None:
+    """Deleting the last live position -> BOOKED; adding one -> ACTIVE."""
+    project = await _create_project(async_client, test_client.id)
+    start, end = _period('active')
+    first_equipment = await _make_equipment(db_session, test_category, 'Compose first')
+    created = await _create_shipment(
+        async_client, project['id'], first_equipment.id, start, end
+    )
+    assert created['status'] == 'ACTIVE'
+    shipment_id = created['id']
+    booking_id = created['bookings'][0]['id']
+    url = f"/api/v1/projects/{project['id']}/shipments/{shipment_id}"
+
+    deleted = await async_client.delete(f'/api/v1/bookings/{booking_id}')
+    assert deleted.status_code == 204, deleted.text
+    assert (await async_client.get(url)).json()['status'] == 'BOOKED'
+
+    second_equipment = await _make_equipment(
+        db_session, test_category, 'Compose second'
+    )
+    added = await async_client.post(
+        f"/api/v1/bookings/batch?project_id={project['id']}&shipment_id={shipment_id}",
+        json=[
+            {
+                'equipment_id': second_equipment.id,
+                'start_date': start.isoformat(),
+                'end_date': end.isoformat(),
+                'quantity': 1,
+            }
+        ],
+    )
+    assert added.status_code == 201, added.text
+    assert (await async_client.get(url)).json()['status'] == 'ACTIVE'
+
+
+@pytest.mark.asyncio
+async def test_delete_open_position_completes_shipment_with_cascade(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+) -> None:
+    """Deleting the last open position completes a shipment with a return."""
+    project = await _create_project(async_client, test_client.id)
+    start, end = _period('active')
+    returned_equipment = await _make_equipment(
+        db_session, test_category, 'Returned position'
+    )
+    open_equipment = await _make_equipment(db_session, test_category, 'Open position')
+    response = await async_client.post(
+        f"/api/v1/projects/{project['id']}/shipments",
+        json={
+            'name': 'Complete on delete',
+            'start_date': start.isoformat(),
+            'end_date': end.isoformat(),
+            'bookings': [
+                {
+                    'equipment_id': returned_equipment.id,
+                    'start_date': start.isoformat(),
+                    'end_date': end.isoformat(),
+                    'quantity': 1,
+                },
+                {
+                    'equipment_id': open_equipment.id,
+                    'start_date': start.isoformat(),
+                    'end_date': end.isoformat(),
+                    'quantity': 1,
+                },
+            ],
+        },
+    )
+    assert response.status_code == 201, response.text
+    created = response.json()
+    shipment_id = created['id']
+    by_equipment = {booking['equipment_id']: booking for booking in created['bookings']}
+    returned_id = by_equipment[returned_equipment.id]['id']
+    open_id = by_equipment[open_equipment.id]['id']
+
+    accepted = await _acceptance(
+        async_client, project['id'], shipment_id, accepted=[returned_id]
+    )
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()['status'] == 'ACTIVE'
+
+    deleted = await async_client.delete(f'/api/v1/bookings/{open_id}')
+    assert deleted.status_code == 204, deleted.text
+
+    detail = await async_client.get(
+        f"/api/v1/projects/{project['id']}/shipments/{shipment_id}"
+    )
+    assert detail.status_code == 200, detail.text
+    assert detail.json()['status'] == 'COMPLETED'
+    returned_booking = await db_session.get(
+        Booking, returned_id, populate_existing=True
+    )
+    assert returned_booking is not None
+    assert returned_booking.booking_status == BookingStatus.COMPLETED
+    assert returned_booking.deleted_at is not None
+
+
+@pytest.mark.asyncio
+async def test_manual_booking_status_change_recalculates_shipment_status(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+) -> None:
+    """Closing the last open position via /status completes the shipment."""
+    project = await _create_project(async_client, test_client.id)
+    start, end = _period('active')
+    returned_equipment = await _make_equipment(
+        db_session, test_category, 'Status returned'
+    )
+    closing_equipment = await _make_equipment(
+        db_session, test_category, 'Status closing'
+    )
+    response = await async_client.post(
+        f"/api/v1/projects/{project['id']}/shipments",
+        json={
+            'name': 'Complete on status',
+            'start_date': start.isoformat(),
+            'end_date': end.isoformat(),
+            'bookings': [
+                {
+                    'equipment_id': returned_equipment.id,
+                    'start_date': start.isoformat(),
+                    'end_date': end.isoformat(),
+                    'quantity': 1,
+                },
+                {
+                    'equipment_id': closing_equipment.id,
+                    'start_date': start.isoformat(),
+                    'end_date': end.isoformat(),
+                    'quantity': 1,
+                },
+            ],
+        },
+    )
+    assert response.status_code == 201, response.text
+    created = response.json()
+    shipment_id = created['id']
+    by_equipment = {booking['equipment_id']: booking for booking in created['bookings']}
+    returned_id = by_equipment[returned_equipment.id]['id']
+    closing_id = by_equipment[closing_equipment.id]['id']
+
+    accepted = await _acceptance(
+        async_client, project['id'], shipment_id, accepted=[returned_id]
+    )
+    assert accepted.status_code == 200, accepted.text
+
+    status_changed = await async_client.patch(
+        f'/api/v1/bookings/{closing_id}/status',
+        json={'booking_status': 'COMPLETED'},
+    )
+    assert status_changed.status_code == 200, status_changed.text
+
+    detail = await async_client.get(
+        f"/api/v1/projects/{project['id']}/shipments/{shipment_id}"
+    )
+    assert detail.status_code == 200, detail.text
+    assert detail.json()['status'] == 'COMPLETED'

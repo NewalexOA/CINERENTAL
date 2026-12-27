@@ -48,7 +48,10 @@ from backend.services.project.operations.acceptance_operations import (
 from backend.services.project.operations.booking_operations import BookingOperations
 from backend.services.project.operations.crud_operations import UNSET
 from backend.services.project.operations.query_operations import QueryOperations
-from backend.services.shipment_status import compute_shipment_status, status_for_period
+from backend.services.shipment_status import (
+    recalculate_shipment_status,
+    status_for_period,
+)
 
 CONFLICT_REASON_EQUIPMENT_UNAVAILABLE = 'equipment_unavailable'
 
@@ -507,21 +510,28 @@ class ShipmentService:
         positions (AD-7). Contact change updates the shipment and every live
         position of this shipment via a set-based UPDATE (including returned
         and completed positions with ``deleted_at`` set). Status is derived
-        automatically from the period and returned positions; the only manual
-        status transition is CANCELLED, which applies the booking cascade.
-        Repeating the same status is a no-op.
+        automatically from the period and positions; a COMPLETED shipment is
+        terminal on PATCH (field or period edits never downgrade it, while
+        AD-15 still rejects period changes of COMPLETED/CANCELLED shipments,
+        including second-level differences). Other non-cancelled statuses are
+        recalculated on PATCH. The only manual status transition is CANCELLED
+        from BOOKED/ACTIVE/OVERDUE, which applies the booking cascade;
+        COMPLETED cannot be cancelled, repeating CANCELLED is an idempotent
+        no-op, and other manual statuses are rejected.
 
-        ``start_date``/``end_date`` are accepted only as a non-null pair. The
-        new period is applied to unreturned, non-removed, non-deleted
-        positions whose both dates matched the previous shipment period at
-        minute precision UTC. Positions whose equipment is unavailable for the
-        new period keep their dates and are returned as date conflicts with a
-        stable ``equipment_unavailable`` reason code. The shipment period
-        itself is always updated. One commit or rollback ends the operation.
+        ``start_date``/``end_date`` are accepted only as a non-null pair. A
+        pair equal to the current period is a no-op. A changed period is
+        applied to unreturned, non-removed, non-deleted positions whose both
+        dates matched the previous shipment period at minute precision UTC.
+        Positions whose equipment is unavailable for the new period keep their
+        dates and are returned as date conflicts with a stable
+        ``equipment_unavailable`` reason code. One commit or rollback ends the
+        operation.
         """
         log = logger.bind(project_id=project_id, shipment_id=shipment_id)
         date_conflicts: List[Dict[str, Any]] = []
         requested_period: Optional[Tuple[datetime, datetime]] = None
+        period_changed = False
         if start_date is not UNSET or end_date is not UNSET:
             if (
                 start_date is UNSET
@@ -601,59 +611,58 @@ class ShipmentService:
                 previous_start = shipment.start_date
                 previous_end = shipment.end_date
                 new_start, new_end = requested_period
-                period_changed = not (
-                    same_minute_utc(new_start, previous_start)
-                    and same_minute_utc(new_end, previous_end)
-                )
+                period_changed = new_start != previous_start or new_end != previous_end
                 if period_changed:
                     # AD-15: dates of COMPLETED/CANCELLED shipments are frozen.
+                    # Exact comparison closes the seconds-only bypass and an
+                    # identical period is a pure no-op below.
                     BookingService.ensure_shipment_writable(shipment)
-                candidates = [
-                    booking
-                    for booking in positions
-                    if booking.deleted_at is None
-                    and booking.removed_from_shipment_at is None
-                    and booking.actual_return_date is None
-                    and same_minute_utc(booking.start_date, previous_start)
-                    and same_minute_utc(booking.end_date, previous_end)
-                ]
-                # Lock equipment of all period candidates before checking
-                # availability, so concurrent period updates of two shipments
-                # sharing equipment serialize on the equipment rows.
-                await lock_equipment_rows(
-                    self.db_session,
-                    [booking.equipment_id for booking in candidates],
-                )
-                for booking in candidates:
-                    available = await self.equipment_repository.check_availability(
-                        booking.equipment_id,
-                        new_start,
-                        new_end,
-                        exclude_booking_id=booking.id,
+                    candidates = [
+                        booking
+                        for booking in positions
+                        if booking.deleted_at is None
+                        and booking.removed_from_shipment_at is None
+                        and booking.actual_return_date is None
+                        and same_minute_utc(booking.start_date, previous_start)
+                        and same_minute_utc(booking.end_date, previous_end)
+                    ]
+                    # Lock equipment of all period candidates before checking
+                    # availability, so concurrent period updates of two
+                    # shipments sharing equipment serialize on equipment rows.
+                    await lock_equipment_rows(
+                        self.db_session,
+                        [booking.equipment_id for booking in candidates],
                     )
-                    if not available:
-                        date_conflicts.append(
-                            {
-                                'booking_id': booking.id,
-                                'equipment_id': booking.equipment_id,
-                                'current_start_date': booking.start_date,
-                                'current_end_date': booking.end_date,
-                                'requested_start_date': new_start,
-                                'requested_end_date': new_end,
-                                'reason': CONFLICT_REASON_EQUIPMENT_UNAVAILABLE,
-                            }
+                    for booking in candidates:
+                        available = await self.equipment_repository.check_availability(
+                            booking.equipment_id,
+                            new_start,
+                            new_end,
+                            exclude_booking_id=booking.id,
                         )
-                        continue
-                    await self.booking_repository.update_period_for_booking(
-                        booking.id, new_start, new_end
-                    )
-                shipment.start_date = new_start
-                shipment.end_date = new_end
-                if date_conflicts:
-                    log.warning(
-                        'Shipment period updated with {} date conflict(s)',
-                        len(date_conflicts),
-                    )
+                        if not available:
+                            date_conflicts.append(
+                                {
+                                    'booking_id': booking.id,
+                                    'equipment_id': booking.equipment_id,
+                                    'current_start_date': booking.start_date,
+                                    'current_end_date': booking.end_date,
+                                    'requested_start_date': new_start,
+                                    'requested_end_date': new_end,
+                                    'reason': CONFLICT_REASON_EQUIPMENT_UNAVAILABLE,
+                                }
+                            )
+                            continue
+                        await self.booking_repository.update_period_for_booking(
+                            booking.id, new_start, new_end
+                        )
+                    shipment.start_date = new_start
+                    shipment.end_date = new_end
+                    if date_conflicts:
+                        log.warning(
+                            'Shipment period updated with {} date conflict(s)',
+                            len(date_conflicts),
+                        )
 
             if name is not UNSET:
                 if name is None:
@@ -750,18 +759,12 @@ class ShipmentService:
                     await self.booking_repository.apply_completion_cascade(shipment_id)
                     manual_cancelled = True
 
-            if not manual_cancelled and shipment.status != ShipmentStatus.CANCELLED:
-                computed_status = compute_shipment_status(shipment, positions)
-                if computed_status != shipment.status:
-                    old_status = shipment.status
-                    shipment.status = computed_status
-                    if (
-                        computed_status == ShipmentStatus.COMPLETED
-                        and old_status != ShipmentStatus.COMPLETED
-                    ):
-                        await self.booking_repository.apply_completion_cascade(
-                            shipment_id
-                        )
+            if (
+                not manual_cancelled
+                and shipment.status != ShipmentStatus.CANCELLED
+                and shipment.status != ShipmentStatus.COMPLETED
+            ):
+                await recalculate_shipment_status(self.db_session, shipment)
 
             await self.db_session.flush()
             if contact_client_id is not UNSET:

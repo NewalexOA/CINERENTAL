@@ -1,4 +1,4 @@
-import { ChangeEvent, useRef, useState } from 'react';
+import { ChangeEvent, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   keepPreviousData,
@@ -10,6 +10,7 @@ import {
   ArrowLeft,
   Ban,
   Check,
+  Loader2,
   Plus,
   Printer,
   Search,
@@ -70,27 +71,21 @@ import {
 import { ClientCombobox, ClientOption } from '../components/ClientCombobox';
 import { InlineEditableText } from '../components/InlineEditableText';
 import { InlinePeriodPicker } from '../components/InlinePeriodPicker';
+import { validateShipmentHeaderPeriod } from '../utils/shipmentHeader';
 
 type ShipmentField = 'name' | 'contact' | 'period' | 'description' | 'notes';
 
 const SHIPMENT_SAVE_ERROR = 'Ошибка обновления отгрузки';
 const EQUIPMENT_PAGE_SIZE = 20;
 const EQUIPMENT_SEARCH_MIN_LENGTH = 3;
+const EQUIPMENT_SEARCH_DEBOUNCE_MS = 300;
 
 function shipmentSaveErrorMessage(error: unknown): string {
   return error instanceof Error && error.message ? error.message : SHIPMENT_SAVE_ERROR;
 }
 
-function validateShipmentPeriod(
-  start: string | null,
-  end: string | null,
-): string | null {
-  if (!start || !end) return 'Укажите обе даты периода отгрузки';
-  const from = parseISO(start);
-  const to = parseISO(end);
-  if (!isValid(from) || !isValid(to)) return 'Некорректный формат даты';
-  if (to <= from) return 'Дата окончания должна быть позже даты начала';
-  return null;
+function isClosedBookingStatus(status: string | null | undefined): boolean {
+  return status === 'COMPLETED' || status === 'CANCELLED';
 }
 
 const CONFLICT_REASON_LABELS: Record<string, string> = {
@@ -139,6 +134,7 @@ export default function ShipmentPage() {
   const [equipmentPage, setEquipmentPage] = useState(1);
   const [equipmentPageSize, setEquipmentPageSize] = useState(EQUIPMENT_PAGE_SIZE);
   const [equipmentSearch, setEquipmentSearch] = useState('');
+  const [debouncedEquipmentSearch, setDebouncedEquipmentSearch] = useState('');
   const patchQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   const {
@@ -182,9 +178,21 @@ export default function ShipmentPage() {
   };
 
   const trimmedEquipmentSearch = equipmentSearch.trim();
+  useEffect(() => {
+    const trimmed = equipmentSearch.trim();
+    if (trimmed.length < EQUIPMENT_SEARCH_MIN_LENGTH) {
+      setDebouncedEquipmentSearch('');
+      return;
+    }
+    const timer = window.setTimeout(
+      () => setDebouncedEquipmentSearch(trimmed),
+      EQUIPMENT_SEARCH_DEBOUNCE_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [equipmentSearch]);
   const activeEquipmentQuery =
-    trimmedEquipmentSearch.length >= EQUIPMENT_SEARCH_MIN_LENGTH
-      ? trimmedEquipmentSearch
+    debouncedEquipmentSearch.length >= EQUIPMENT_SEARCH_MIN_LENGTH
+      ? debouncedEquipmentSearch
       : undefined;
 
   const {
@@ -213,6 +221,13 @@ export default function ShipmentPage() {
     enabled: isValidIds,
     placeholderData: keepPreviousData,
   });
+
+  useEffect(() => {
+    const totalPages = bookingsPage?.pages ?? 1;
+    if (equipmentPage > totalPages) {
+      setEquipmentPage(totalPages);
+    }
+  }, [bookingsPage?.pages, equipmentPage]);
 
   const handleEquipmentSearchChange = (event: ChangeEvent<HTMLInputElement>) => {
     setEquipmentSearch(event.target.value);
@@ -265,9 +280,21 @@ export default function ShipmentPage() {
     await Promise.all(invalidations);
   };
 
+  /** Shipment mutations are serialized so a later request never overwrites an earlier one. */
+  const runSerializedShipmentMutation = <T,>(
+    task: () => Promise<T>,
+  ): Promise<T> => {
+    const run = patchQueueRef.current.then(task);
+    patchQueueRef.current = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
+
   /** Field PATCHes are serialized so a later save never overwrites an earlier one. */
   const saveShipmentFields = (payload: ShipmentUpdate): Promise<ShipmentWithBookings> => {
-    const run = patchQueueRef.current.then(async () => {
+    return runSerializedShipmentMutation(async () => {
       const updated = await shipmentsService.update(
         projectId,
         numericShipmentId,
@@ -296,18 +323,15 @@ export default function ShipmentPage() {
       await invalidateShipmentRelatedCaches(equipmentIds);
       return updated;
     });
-    patchQueueRef.current = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    return run;
   };
 
   const cancelShipmentMutation = useMutation({
     mutationFn: () =>
-      shipmentsService.update(projectId, numericShipmentId, {
-        status: ShipmentStatus.CANCELLED,
-      }),
+      runSerializedShipmentMutation(() =>
+        shipmentsService.update(projectId, numericShipmentId, {
+          status: ShipmentStatus.CANCELLED,
+        }),
+      ),
     onSuccess: async (updated) => {
       queryClient.setQueryData(
         queryKeys.shipment.detail(projectId, numericShipmentId),
@@ -446,6 +470,11 @@ export default function ShipmentPage() {
       toast.error(message);
       throw new Error(message);
     }
+    if (isClosedBookingStatus(booking.booking_status)) {
+      const message = POSITION_PERIOD_ERRORS.closedPosition;
+      toast.error(message);
+      throw new Error(message);
+    }
     try {
       await updatePositionPeriodMutation.mutateAsync({
         bookingId: booking.id,
@@ -550,8 +579,9 @@ export default function ShipmentPage() {
   const handleSavePeriod = async (start: string | null, end: string | null) => {
     if (isSaving('period') || !start || !end) return;
     if (!shipment || !isShipmentMutableStatus(shipment.status)) {
-      toast.error('Даты завершённой или отменённой отгрузки изменить нельзя');
-      return;
+      const message = 'Даты завершённой или отменённой отгрузки изменить нельзя';
+      toast.error(message);
+      throw new Error(message);
     }
     markSaving('period', true);
     try {
@@ -654,21 +684,24 @@ export default function ShipmentPage() {
                   aria-label="Отменить отгрузку"
                   data-testid="cancel-shipment-open"
                   onClick={() => setIsCancelShipmentOpen(true)}
+                  disabled={savingFields.size > 0}
                 >
                   <Ban className="h-3 w-3 @5xl:mr-1" />
                   <span className="hidden @5xl:inline">Отменить</span>
                 </Button>
               )}
-              <Button
-                size="sm"
-                className="h-7 px-2 text-xs @5xl:px-3"
-                data-testid="add-equipment-open"
-                onClick={() =>
-                  navigate(`/projects/${projectId}/shipments/${numericShipmentId}/add-equipment`)
-                }
-              >
-                <Plus className="mr-1 h-3 w-3" /> Добавить
-              </Button>
+              {canModifyPositions && (
+                <Button
+                  size="sm"
+                  className="h-7 px-2 text-xs @5xl:px-3"
+                  data-testid="add-equipment-open"
+                  onClick={() =>
+                    navigate(`/projects/${projectId}/shipments/${numericShipmentId}/add-equipment`)
+                  }
+                >
+                  <Plus className="mr-1 h-3 w-3" /> Добавить
+                </Button>
+              )}
               <Button
                 variant="outline"
                 size="sm"
@@ -714,7 +747,7 @@ export default function ShipmentPage() {
               start={shipment.start_date}
               end={shipment.end_date}
               onSave={handleSavePeriod}
-              validate={validateShipmentPeriod}
+              validate={validateShipmentHeaderPeriod}
               disabled={isSaving('period') || !canModifyPositions}
               testId="shipment-period"
               triggerClassName="font-medium text-foreground"
@@ -801,6 +834,25 @@ export default function ShipmentPage() {
               </button>
             )}
           </div>
+          {trimmedEquipmentSearch.length > 0 &&
+            trimmedEquipmentSearch.length < EQUIPMENT_SEARCH_MIN_LENGTH && (
+              <span
+                data-testid="shipment-equipment-search-hint"
+                className="text-[0.625rem] text-muted-foreground"
+              >
+                Минимум 3 символа
+              </span>
+            )}
+          {isBookingsFetching && bookingsPage && (
+            <span
+              role="status"
+              data-testid="shipment-equipment-refreshing"
+              className="inline-flex items-center gap-1 text-[0.625rem] text-muted-foreground"
+            >
+              <Loader2 aria-hidden="true" className="h-3 w-3 animate-spin" />
+              Загрузка...
+            </span>
+          )}
         </div>
         <div className="flex-1 overflow-auto">
           <Table className="text-xs">
@@ -855,13 +907,20 @@ export default function ShipmentPage() {
                     booking.booking_status,
                     booking.actual_return_date,
                   );
+                  const closedPositionStatus = isClosedBookingStatus(
+                    booking.booking_status,
+                  );
                   const canEditPositionDates =
-                    canModifyPositions && !booking.actual_return_date;
+                    canModifyPositions &&
+                    !booking.actual_return_date &&
+                    !closedPositionStatus;
                   const positionPeriodDisabledReason = !canModifyPositions
                     ? POSITION_PERIOD_ERRORS.closedShipment
                     : booking.actual_return_date
                       ? POSITION_PERIOD_ERRORS.acceptedPosition
-                      : undefined;
+                      : closedPositionStatus
+                        ? POSITION_PERIOD_ERRORS.closedPosition
+                        : undefined;
                   return (
                     <TableRow key={booking.id} className="h-8">
                       <TableCell className="py-1 font-medium">
@@ -875,6 +934,19 @@ export default function ShipmentPage() {
                           <span className="text-[0.625rem] text-muted-foreground font-mono">
                             {booking.barcode}
                           </span>
+                          {booking.serial_number && (
+                            <span className="text-[0.625rem] text-muted-foreground font-mono">
+                              S/N {booking.serial_number}
+                            </span>
+                          )}
+                          {booking.equipment_description && (
+                            <span
+                              className="line-clamp-2 text-[0.625rem] text-muted-foreground"
+                              title={booking.equipment_description}
+                            >
+                              {booking.equipment_description}
+                            </span>
+                          )}
                         </div>
                       </TableCell>
                       <TableCell className="py-1 text-muted-foreground text-[0.625rem]">
@@ -1026,7 +1098,7 @@ export default function ShipmentPage() {
               variant="destructive"
               data-testid="confirm-cancel-shipment"
               onClick={() => cancelShipmentMutation.mutate()}
-              disabled={cancelShipmentMutation.isPending}
+              disabled={cancelShipmentMutation.isPending || savingFields.size > 0}
             >
               {cancelShipmentMutation.isPending ? 'Отмена...' : 'Отменить отгрузку'}
             </Button>

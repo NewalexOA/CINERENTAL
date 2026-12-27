@@ -3,7 +3,9 @@
 Recreates the ``shipmentstatus`` enum with the lifecycle values
 BOOKED/ACTIVE/OVERDUE/COMPLETED/CANCELLED, then recalculates every
 non-cancelled shipment status from its dates and live positions using the
-current time. Downgrade maps BOOKED back to DRAFT and OVERDUE to ACTIVE.
+current time. Existing COMPLETED shipments keep COMPLETED (legacy manual
+completion could set COMPLETED without an ``actual_return_date``).
+Downgrade maps BOOKED back to DRAFT and OVERDUE to ACTIVE.
 """
 
 from alembic import op
@@ -15,6 +17,7 @@ depends_on = None
 
 
 def upgrade() -> None:
+    op.execute("SET LOCAL lock_timeout = '10s'")
     op.execute(
         "CREATE TYPE shipmentstatus_lifecycle AS ENUM "
         "('BOOKED', 'ACTIVE', 'OVERDUE', 'COMPLETED', 'CANCELLED')"
@@ -39,6 +42,7 @@ def upgrade() -> None:
         UPDATE shipments s
         SET status = (
             CASE
+                WHEN s.status = 'COMPLETED' THEN 'COMPLETED'
                 WHEN NOT EXISTS (
                     SELECT 1 FROM bookings b
                     WHERE b.shipment_id = s.id
@@ -67,6 +71,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute("SET LOCAL lock_timeout = '10s'")
     op.execute(
         "CREATE TYPE shipmentstatus_legacy AS ENUM "
         "('DRAFT', 'ACTIVE', 'COMPLETED', 'CANCELLED')"

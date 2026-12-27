@@ -12,6 +12,7 @@ export const POSITION_PERIOD_ERRORS = {
   tooLong: 'Максимальная длительность периода позиции — 365 дней',
   conflict: 'Оборудование недоступно на выбранный период',
   acceptedPosition: 'Даты принятой позиции изменить нельзя',
+  closedPosition: 'Даты закрытой позиции изменить нельзя',
   closedShipment:
     'Даты позиций завершённой или отменённой отгрузки изменить нельзя',
   fallback: 'Ошибка обновления дат позиции',
@@ -49,7 +50,9 @@ export function isDifferentFromShipmentPeriod(
   shipmentEnd: string | null | undefined,
 ): boolean {
   if (!start || !end || !shipmentStart || !shipmentEnd) {
-    return Boolean(start || end);
+    // Matches the backend SQL `has_different_dates` expression: a NULL operand
+    // makes the comparison NULL, so the row is not matched as "different".
+    return false;
   }
   const from = parseISO(start);
   const to = parseISO(end);
@@ -84,6 +87,9 @@ export function positionDateErrorMessage(error: unknown): string {
   }
   if (/accepted position/i.test(message)) {
     return POSITION_PERIOD_ERRORS.acceptedPosition;
+  }
+  if (/closed position/i.test(message)) {
+    return POSITION_PERIOD_ERRORS.closedPosition;
   }
   if (/shipment_status_forbidden/i.test(message)) {
     return POSITION_PERIOD_ERRORS.closedShipment;

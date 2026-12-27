@@ -10,7 +10,7 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.models import Category, Client, Equipment, EquipmentStatus
+from backend.models import Booking, Category, Client, Equipment, EquipmentStatus
 
 
 def _parse(value: str) -> datetime:
@@ -478,3 +478,48 @@ async def test_shipment_period_change_preserves_individual_position_dates(
     assert _parse(matching['start_date']) == new_ship_start
     assert _parse(matching['end_date']) == new_ship_end
     assert matching['has_different_dates'] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('closed_status', ['COMPLETED', 'CANCELLED'])
+async def test_update_dates_rejected_for_closed_position_without_return(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+    closed_status: str,
+) -> None:
+    """A closed booking status without actual_return_date also freezes dates."""
+    project = await _create_project(async_client, test_client.id)
+    equipment = await _make_equipment(
+        db_session, test_category, f'Closed position {closed_status}'
+    )
+    start, end = _active()
+    created = await _create_shipment(
+        async_client,
+        project['id'],
+        [(equipment.id, start, end)],
+        start=start,
+        end=end,
+    )
+    shipment_id = created['id']
+    booking_id = created['bookings'][0]['id']
+
+    status_response = await async_client.patch(
+        f'/api/v1/bookings/{booking_id}/status',
+        json={'booking_status': closed_status},
+    )
+    assert status_response.status_code == 200, status_response.text
+    assert status_response.json()['booking_status'] == closed_status
+    closed_booking = await db_session.get(Booking, booking_id, populate_existing=True)
+    assert closed_booking is not None
+    assert closed_booking.actual_return_date is None
+
+    rejected = await _update_booking(async_client, booking_id, _future(48), _future(72))
+    assert rejected.status_code == 400, rejected.text
+    assert 'closed position' in rejected.json()['detail'].lower()
+
+    detail = await _shipment_detail(async_client, project['id'], shipment_id)
+    booking = next(item for item in detail['bookings'] if item['id'] == booking_id)
+    assert _parse(booking['start_date']) == start
+    assert _parse(booking['end_date']) == end

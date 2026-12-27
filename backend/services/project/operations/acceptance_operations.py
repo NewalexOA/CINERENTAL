@@ -67,13 +67,15 @@ class AcceptanceOperations:
 
         Every position of the shipment is locked after the shipment row. After
         the whole delta is applied, the shipment status is recalculated once
-        from a fresh read of all live positions: an ``ACTIVE`` shipment is
-        moved to ``COMPLETED`` when at least one live position is returned and
-        every live position is closed, applying the completion cascade from
-        AD-21 in the same transaction; a ``COMPLETED`` shipment is moved back
-        to ``ACTIVE`` when at least one live position is open, changing only
-        the shipment status. A request that changed no position never triggers
-        the recalculation.
+        from a fresh read of all live positions using the shared derived-status
+        rules: no live positions -> ``BOOKED``; all live positions closed with
+        at least one returned -> ``COMPLETED`` (applying the completion
+        cascade from AD-21 in the same transaction); otherwise the date-based
+        status ``BOOKED``/``ACTIVE``/``OVERDUE`` by the shipment period. A
+        ``COMPLETED`` shipment reopens to its date-based status when a revert
+        leaves an open live position, changing only the shipment status.
+        ``CANCELLED`` is never changed here. A request that changed no
+        position never triggers the recalculation.
 
         Args:
             project_id: Project ID

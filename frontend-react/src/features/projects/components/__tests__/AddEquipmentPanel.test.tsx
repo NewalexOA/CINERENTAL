@@ -946,6 +946,7 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
     renderPanel(project, shipment);
 
     const periodInput = await openHeaderPeriod();
+    const savedDisplay = periodInput.value;
     fireEvent.change(periodInput, {
       target: { value: '03.06.2026 10:00 - 04.06.2026 12:00' },
     });
@@ -955,6 +956,11 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
     await waitFor(() =>
       expect(screen.getByTestId('shipment-period')).toHaveTextContent(/12\.02\.2026/),
     );
+    // The failed PATCH keeps the picker open with the saved period restored.
+    const restoredPicker = (await screen.findByPlaceholderText(
+      'Выберите период',
+    )) as HTMLInputElement;
+    expect(restoredPicker.value).toBe(savedDisplay);
 
     fireEvent.click(
       await screen.findByRole('button', { name: 'Добавить в корзину: Камера Sony' }),

@@ -1040,13 +1040,13 @@ async def test_mixed_accept_and_real_revert_leaves_shipment_active(
 
 
 @pytest.mark.asyncio
-async def test_deleting_last_open_position_does_not_auto_complete(
+async def test_deleting_last_open_position_recalculates_and_completes(
     async_client: AsyncClient,
     db_session: AsyncSession,
     test_client: Client,
     test_category: Category,
 ) -> None:
-    """Deleting a position is not an auto-completion trigger."""
+    """Deleting the last open position recalculates status in the same transaction."""
     project = await _make_project(db_session, test_client)
     shipment = await _make_shipment(db_session, project)
     returned_equipment = await _make_equipment(
@@ -1079,19 +1079,19 @@ async def test_deleting_last_open_position_does_not_auto_complete(
     await db_session.refresh(shipment)
     await db_session.refresh(returned)
     await db_session.refresh(open_booking)
-    assert shipment.status == ShipmentStatus.ACTIVE
+    assert shipment.status == ShipmentStatus.COMPLETED
     assert open_booking.removed_from_shipment_at is not None
-    assert returned.deleted_at is None
+    assert returned.deleted_at is not None
 
 
 @pytest.mark.asyncio
-async def test_manual_booking_status_change_does_not_auto_complete(
+async def test_manual_booking_status_change_recalculates_and_completes(
     async_client: AsyncClient,
     db_session: AsyncSession,
     test_client: Client,
     test_category: Category,
 ) -> None:
-    """Manual booking status change is not an auto-completion trigger."""
+    """Closing the last open position recalculates status in the same transaction."""
     project = await _make_project(db_session, test_client)
     shipment = await _make_shipment(db_session, project)
     returned_equipment = await _make_equipment(
@@ -1127,9 +1127,9 @@ async def test_manual_booking_status_change_does_not_auto_complete(
     await db_session.refresh(shipment)
     await db_session.refresh(returned)
     await db_session.refresh(open_booking)
-    assert shipment.status == ShipmentStatus.ACTIVE
+    assert shipment.status == ShipmentStatus.COMPLETED
     assert open_booking.booking_status == BookingStatus.COMPLETED
-    assert returned.deleted_at is None
+    assert returned.deleted_at is not None
 
 
 @pytest.mark.asyncio

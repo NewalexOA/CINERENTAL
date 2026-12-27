@@ -820,3 +820,167 @@ async def test_precheck_accepts_soft_deleted_project(engine: AsyncEngine) -> Non
             assert shipped is None
         finally:
             await trans.rollback()
+
+
+STATUS_LIFECYCLE_MIGRATION_PATH = (
+    Path(__file__).resolve().parents[2]
+    / 'migrations'
+    / 'versions'
+    / '20261224_2100_8c4e1f2a9b7d_shipment_status_lifecycle.py'
+)
+
+
+def _load_status_lifecycle_migration() -> Any:
+    """Load the shipment status lifecycle migration module by path."""
+    spec = importlib.util.spec_from_file_location(
+        'shipment_status_lifecycle', STATUS_LIFECYCLE_MIGRATION_PATH
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _prepare_status_lifecycle_schema(sync_conn: Any, schema: str) -> None:
+    """Create a legacy shipments/bookings slice with the old status enum."""
+    sync_conn.execute(text(f'CREATE SCHEMA {schema}'))
+    sync_conn.execute(text(f'SET LOCAL search_path TO {schema}, public'))
+    statements = [
+        '''
+        CREATE TYPE shipmentstatus AS ENUM (
+            'DRAFT', 'ACTIVE', 'COMPLETED', 'CANCELLED'
+        )
+        ''',
+        '''
+        CREATE TABLE shipments (
+            id integer PRIMARY KEY,
+            status shipmentstatus NOT NULL,
+            start_date timestamptz NOT NULL,
+            end_date timestamptz NOT NULL
+        )
+        ''',
+        '''
+        CREATE TABLE bookings (
+            id integer PRIMARY KEY,
+            shipment_id integer NOT NULL,
+            start_date timestamptz,
+            end_date timestamptz,
+            actual_return_date timestamptz,
+            booking_status varchar(20) NOT NULL DEFAULT 'ACTIVE',
+            removed_from_shipment_at timestamptz
+        )
+        ''',
+        '''
+        INSERT INTO shipments (id, status, start_date, end_date) VALUES
+            (1, 'DRAFT', CURRENT_TIMESTAMP + interval '1 day',
+             CURRENT_TIMESTAMP + interval '3 days'),
+            (2, 'COMPLETED', CURRENT_TIMESTAMP - interval '5 days',
+             CURRENT_TIMESTAMP - interval '1 day'),
+            (3, 'ACTIVE', CURRENT_TIMESTAMP + interval '1 day',
+             CURRENT_TIMESTAMP + interval '3 days'),
+            (4, 'ACTIVE', CURRENT_TIMESTAMP + interval '2 days',
+             CURRENT_TIMESTAMP + interval '4 days'),
+            (5, 'ACTIVE', CURRENT_TIMESTAMP - interval '1 hour',
+             CURRENT_TIMESTAMP + interval '5 hours'),
+            (6, 'ACTIVE', CURRENT_TIMESTAMP - interval '2 days',
+             CURRENT_TIMESTAMP - interval '1 day'),
+            (7, 'CANCELLED', CURRENT_TIMESTAMP + interval '2 days',
+             CURRENT_TIMESTAMP + interval '4 days'),
+            (8, 'ACTIVE', CURRENT_TIMESTAMP - interval '2 days',
+             CURRENT_TIMESTAMP - interval '1 day'),
+            (9, 'ACTIVE', CURRENT_TIMESTAMP - interval '1 hour',
+             CURRENT_TIMESTAMP + interval '5 hours')
+        ''',
+        '''
+        INSERT INTO bookings (
+            id, shipment_id, actual_return_date, booking_status,
+            removed_from_shipment_at
+        ) VALUES
+            -- Shipment 2: legacy manual COMPLETED, closed without return.
+            (1, 2, NULL, 'COMPLETED', NULL),
+            -- Shipment 3: all live closed, at least one returned.
+            (2, 3, CURRENT_TIMESTAMP - interval '2 days', 'COMPLETED', NULL),
+            (3, 3, NULL, 'CANCELLED', NULL),
+            -- Shipment 4: open position, future period.
+            (4, 4, NULL, 'ACTIVE', NULL),
+            -- Shipment 5: open position, current period.
+            (5, 5, NULL, 'ACTIVE', NULL),
+            -- Shipment 6: open position, overdue period.
+            (6, 6, NULL, 'ACTIVE', NULL),
+            -- Shipment 7: cancelled shipment with an open position.
+            (7, 7, NULL, 'ACTIVE', NULL),
+            -- Shipment 8: only a removed position -> no live positions.
+            (8, 8, NULL, 'ACTIVE', CURRENT_TIMESTAMP - interval '1 day'),
+            -- Shipment 9: all live closed without any return -> not COMPLETED.
+            (9, 9, NULL, 'COMPLETED', NULL),
+            (10, 9, NULL, 'CANCELLED', NULL)
+        ''',
+    ]
+    for statement in statements:
+        sync_conn.execute(text(statement))
+
+
+def _run_migration_step(sync_conn: Any, migration: Any, step: str) -> None:
+    """Run ``upgrade`` or ``downgrade`` against the isolated schema."""
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    migration.op = Operations(MigrationContext.configure(sync_conn))
+    getattr(migration, step)()
+
+
+@async_test
+async def test_status_lifecycle_migration_backfills_upgrade_and_downgrade(
+    engine: AsyncEngine,
+) -> None:
+    """Upgrade backfills every CASE branch; downgrade maps back losslessly."""
+    migration = _load_status_lifecycle_migration()
+    schema = f'mig_status_{uuid4().hex[:8]}'
+    async with engine.connect() as conn:
+        trans = await conn.begin()
+        try:
+            await conn.run_sync(
+                lambda sync: _prepare_status_lifecycle_schema(sync, schema)
+            )
+            await conn.run_sync(
+                lambda sync: _run_migration_step(sync, migration, 'upgrade')
+            )
+
+            rows = (
+                await conn.execute(
+                    text('SELECT id, status::text AS status FROM shipments ORDER BY id')
+                )
+            ).all()
+            assert {row[0]: row[1] for row in rows} == {
+                1: 'BOOKED',  # DRAFT + no live positions
+                2: 'COMPLETED',  # existing COMPLETED without a return date
+                3: 'COMPLETED',  # all live closed and at least one returned
+                4: 'BOOKED',  # future period
+                5: 'ACTIVE',  # current period
+                6: 'OVERDUE',  # expired period
+                7: 'CANCELLED',  # sticky manual cancellation
+                8: 'BOOKED',  # removed positions do not count as live
+                9: 'ACTIVE',  # all closed without return is not COMPLETED
+            }
+
+            await conn.run_sync(
+                lambda sync: _run_migration_step(sync, migration, 'downgrade')
+            )
+            downgraded = (
+                await conn.execute(
+                    text('SELECT id, status::text AS status FROM shipments ORDER BY id')
+                )
+            ).all()
+            assert {row[0]: row[1] for row in downgraded} == {
+                1: 'DRAFT',
+                2: 'COMPLETED',
+                3: 'COMPLETED',
+                4: 'DRAFT',
+                5: 'ACTIVE',
+                6: 'ACTIVE',
+                7: 'CANCELLED',
+                8: 'DRAFT',
+                9: 'ACTIVE',
+            }
+        finally:
+            await trans.rollback()

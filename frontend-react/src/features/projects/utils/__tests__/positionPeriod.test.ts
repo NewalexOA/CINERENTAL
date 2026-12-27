@@ -72,6 +72,25 @@ describe('isDifferentFromShipmentPeriod', () => {
       ),
     ).toBe(true);
   });
+
+  it('returns false for an incomplete pair, matching SQL NULL semantics', () => {
+    expect(
+      isDifferentFromShipmentPeriod(
+        '2026-05-10T09:00:00Z',
+        null,
+        '2026-05-10T09:00:00Z',
+        '2026-05-17T12:00:00Z',
+      ),
+    ).toBe(false);
+    expect(
+      isDifferentFromShipmentPeriod(
+        '2026-05-10T09:00:00Z',
+        '2026-05-12T09:00:00Z',
+        null,
+        null,
+      ),
+    ).toBe(false);
+  });
 });
 
 describe('positionDateErrorMessage', () => {
@@ -90,6 +109,9 @@ describe('positionDateErrorMessage', () => {
     expect(
       positionDateErrorMessage(new Error('Dates of an accepted position cannot be changed')),
     ).toBe(POSITION_PERIOD_ERRORS.acceptedPosition);
+    expect(
+      positionDateErrorMessage(new Error('Dates of a closed position cannot be changed')),
+    ).toBe(POSITION_PERIOD_ERRORS.closedPosition);
     expect(
       positionDateErrorMessage(
         new Error('Операция запрещена для отгрузки с ID 1 в статусе COMPLETED (shipment_status_forbidden)'),

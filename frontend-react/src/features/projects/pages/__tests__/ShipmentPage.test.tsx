@@ -488,6 +488,25 @@ describe('ShipmentPage inline name editing', () => {
     await waitFor(() => expect(screen.getByTestId('delete-shipment-open')).toBeEnabled());
   });
 
+  it('disables shipment cancellation while a field is being saved', async () => {
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    const pending = deferred<ShipmentWithBookings>();
+    vi.mocked(shipmentsService.update).mockReturnValueOnce(pending.promise);
+
+    fireEvent.click(screen.getByTestId('shipment-name'));
+    const input = screen.getByLabelText('Название отгрузки');
+    fireEvent.change(input, { target: { value: 'Камера 1' } });
+    fireEvent.blur(input);
+    await waitFor(() => expect(shipmentsService.update).toHaveBeenCalledTimes(1));
+
+    expect(screen.getByTestId('cancel-shipment-open')).toBeDisabled();
+    await act(async () => {
+      pending.resolve({ ...shipmentFixture, name: 'Камера 1' });
+    });
+    await waitFor(() => expect(screen.getByTestId('cancel-shipment-open')).toBeEnabled());
+  });
+
   it('serializes field PATCHes so a second field waits for the first', async () => {
     renderPage();
     await screen.findByText('Отгрузка №1');
@@ -870,7 +889,27 @@ describe('ShipmentPage inline period editing', () => {
 
     expect(shipmentsService.update).not.toHaveBeenCalled();
     expect(toast.error).toHaveBeenCalledWith(
-      'Дата окончания должна быть позже даты начала',
+      'Укажите корректный период отгрузки: от 1 часа до 365 дней',
+    );
+    expect(screen.getByTestId('shipment-period')).toHaveTextContent(
+      /10\.05\.2026.*17\.05\.2026/,
+    );
+  });
+
+  it.each([
+    ['20.05.2026 10:00 - 20.05.2026 10:30', 'менее часа'],
+    ['20.05.2026 10:00 - 20.05.2027 10:01', 'более 365 дней'],
+  ])('rejects a period outside 1 hour .. 365 days (%s, %s)', async (value) => {
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    fireEvent.click(screen.getByTestId('shipment-period'));
+    const periodInput = await screen.findByPlaceholderText('Выберите период');
+    fireEvent.change(periodInput, { target: { value } });
+    fireEvent.blur(periodInput);
+
+    expect(shipmentsService.update).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(
+      'Укажите корректный период отгрузки: от 1 часа до 365 дней',
     );
     expect(screen.getByTestId('shipment-period')).toHaveTextContent(
       /10\.05\.2026.*17\.05\.2026/,
@@ -1113,6 +1152,16 @@ describe('ShipmentPage deletion', () => {
       unmount();
     }
   });
+
+  it.each([ShipmentStatus.COMPLETED, ShipmentStatus.CANCELLED])(
+    'hides the add equipment button for %s shipments',
+    async (status) => {
+      currentShipment = { ...currentShipment, status };
+      renderPage();
+      await screen.findByText('Отгрузка №1');
+      expect(screen.queryByTestId('add-equipment-open')).not.toBeInTheDocument();
+    },
+  );
 });
 
 describe('ShipmentPage equipment search and pagination', () => {
@@ -1297,6 +1346,124 @@ describe('ShipmentPage equipment search and pagination', () => {
     expect(await screen.findByTestId('shipment-equipment-error')).toHaveTextContent(
       'Ошибка загрузки оборудования',
     );
+  });
+
+  it('shows equipment description and serial number from paginated rows', async () => {
+    currentShipment = {
+      ...currentShipment,
+      bookings: [
+        {
+          ...currentShipment.bookings[0],
+          equipment_description: 'Кинокамера 4K',
+          serial_number: 'SN-777',
+        },
+        currentShipment.bookings[1],
+      ],
+    };
+    renderPage();
+    expect(await screen.findByText('Кинокамера 4K')).toBeInTheDocument();
+    expect(screen.getByText('S/N SN-777')).toBeInTheDocument();
+  });
+
+  it('debounces search, hints the 3-character minimum and shows a refreshing indicator', async () => {
+    const initial = {
+      items: currentShipment.bookings,
+      total: 2,
+      page: 1,
+      size: 20,
+      pages: 1,
+    };
+    const pending = deferred<Awaited<ReturnType<typeof shipmentsService.getBookingsPaginated>>>();
+    paginated().mockResolvedValueOnce(initial).mockReturnValueOnce(pending.promise);
+    renderPage();
+    await screen.findByText('Камера Sony');
+    const spy = paginated();
+    spy.mockClear();
+
+    const input = screen.getByTestId('shipment-equipment-search');
+    fireEvent.change(input, { target: { value: 'Ка' } });
+    expect(screen.getByTestId('shipment-equipment-search-hint')).toHaveTextContent(
+      'Минимум 3 символа',
+    );
+    expect(spy).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { value: 'Кам' } });
+    expect(spy).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(spy).toHaveBeenCalledWith(10, 101, {
+        page: 1,
+        size: 20,
+        query: 'Кам',
+      }),
+    );
+    expect(
+      screen.queryByTestId('shipment-equipment-search-hint'),
+    ).not.toBeInTheDocument();
+    expect(
+      await screen.findByTestId('shipment-equipment-refreshing'),
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      pending.resolve({
+        items: [currentShipment.bookings[0]],
+        total: 1,
+        page: 1,
+        size: 20,
+        pages: 1,
+      });
+    });
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId('shipment-equipment-refreshing'),
+      ).not.toBeInTheDocument(),
+    );
+  });
+
+  it('resets to the previous page after deleting the last position on page 2', async () => {
+    let remaining = currentShipment.bookings.map((booking) => ({ ...booking }));
+    vi.mocked(shipmentsService.getBookingsPaginated).mockImplementation(
+      async (_projectId, _shipmentId, params = {}) => {
+        const page = params.page ?? 1;
+        const size = params.size ?? 20;
+        return {
+          items: remaining.slice(page - 1, page),
+          total: remaining.length,
+          page,
+          size,
+          pages: Math.max(1, remaining.length),
+        };
+      },
+    );
+    vi.spyOn(bookingsService, 'delete').mockImplementation(async (id: number) => {
+      remaining = remaining.filter((booking) => booking.id !== id);
+      currentShipment = {
+        ...currentShipment,
+        bookings: currentShipment.bookings.filter((booking) => booking.id !== id),
+      };
+    });
+    renderPage();
+    await screen.findByText('Камера Sony');
+    const pageText = screen.getByText(/Стр\. \d+ из \d+/);
+    const pageButtons = within(pageText.parentElement as HTMLElement).getAllByRole(
+      'button',
+    );
+    fireEvent.click(pageButtons[pageButtons.length - 1]);
+    expect(await screen.findByText('Штатив')).toBeInTheDocument();
+    expect(screen.getByText('Стр. 2 из 2')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('delete-position-2'));
+    const dialog = await screen.findByTestId('delete-position-dialog');
+    fireEvent.click(within(dialog).getByTestId('confirm-delete-position'));
+
+    await waitFor(() =>
+      expect(shipmentsService.getBookingsPaginated).toHaveBeenCalledWith(10, 101, {
+        page: 1,
+        size: 20,
+      }),
+    );
+    expect(await screen.findByText('Камера Sony')).toBeInTheDocument();
+    expect(screen.queryByText('Нет оборудования')).not.toBeInTheDocument();
+    expect(await screen.findByText('Стр. 1 из 1')).toBeInTheDocument();
   });
 });
 
@@ -1520,6 +1687,33 @@ describe('ShipmentPage per-position date editing', () => {
     );
     expect(screen.getByTestId('position-period-2')).toBeEnabled();
   });
+
+  it.each(['COMPLETED', 'CANCELLED'])(
+    'disables date editing for a %s position without an actual return date',
+    async (status) => {
+      currentShipment = {
+        ...currentShipment,
+        bookings: currentShipment.bookings.map((booking) =>
+          booking.id === 1
+            ? {
+                ...booking,
+                booking_status: status,
+                actual_return_date: null,
+              }
+            : booking,
+        ),
+      };
+      renderPage();
+      await screen.findByText('Камера Sony');
+      const closedPicker = screen.getByTestId('position-period-1');
+      expect(closedPicker).toBeDisabled();
+      expect(closedPicker).toHaveAttribute(
+        'title',
+        'Даты закрытой позиции изменить нельзя',
+      );
+      expect(screen.getByTestId('position-period-2')).toBeEnabled();
+    },
+  );
 
   it('keeps individual position dates when the shipment period changes', async () => {
     vi.mocked(shipmentsService.update).mockImplementationOnce(

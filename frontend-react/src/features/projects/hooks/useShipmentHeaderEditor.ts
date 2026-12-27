@@ -275,8 +275,9 @@ export function useShipmentHeaderEditor({
   const savePeriod = async (nextStart: string | null, nextEnd: string | null) => {
     if (!nextStart || !nextEnd) return;
     if (!isShipmentMutableStatus(status)) {
-      toast.error('Даты завершённой или отменённой отгрузки изменить нельзя');
-      return;
+      const message = 'Даты завершённой или отменённой отгрузки изменить нельзя';
+      toast.error(message);
+      throw new Error(message);
     }
     if (isFieldSaving('period')) return;
     markFieldSaving('period', true);
@@ -301,6 +302,8 @@ export function useShipmentHeaderEditor({
       setPeriod(savedPeriod);
       toast.error(shipmentHeaderErrorMessage(error));
       console.error(error);
+      // Let InlinePeriodPicker reset its draft and keep the popover open.
+      throw error;
     } finally {
       markFieldSaving('period', false);
     }
