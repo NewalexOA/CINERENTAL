@@ -17,6 +17,7 @@ import {
 } from './project-utils.js';
 import { updateProjectStatus, deleteProject } from './project-actions.js';
 import { initPaymentStatusChanger } from './payment-status.js';
+import { getStatusBadgeClass, getStatusName } from '../projects-common.js';
 
 // Project data state
 export let projectData = {};
@@ -26,7 +27,17 @@ export let projectData = {};
  * @param {Object} newData - New project data
  */
 export function updateProjectData(newData) {
-    projectData = newData;
+    // PATCH /projects/{id} returns ProjectResponse without shipments/bookings;
+    // keep the last known collections so the completion lock and equipment
+    // UI stay consistent until the next full reload.
+    const mergedData = { ...newData };
+    if (!Array.isArray(mergedData.shipments) && Array.isArray(projectData.shipments)) {
+        mergedData.shipments = projectData.shipments;
+    }
+    if (!Array.isArray(mergedData.bookings) && Array.isArray(projectData.bookings)) {
+        mergedData.bookings = projectData.bookings;
+    }
+    projectData = mergedData;
     // Make project data globally available
     window.projectData = projectData;
     renderProjectDetails(projectData);
@@ -204,12 +215,30 @@ export function renderProjectDetails(project) {
     const projectClient = document.getElementById('projectClient');
     if (projectClient) projectClient.textContent = project.client_name || 'Не указан';
 
+    const formatPeriod = (start, end) => {
+        if (!start && !end) return '—';
+        const formatOne = (value) => (value ? formatDateTime(value) : '—');
+        return `${formatOne(start)} – ${formatOne(end)}`;
+    };
+    const projectPeriodText = formatPeriod(project.start_date, project.end_date);
+
     const projectDates = document.getElementById('projectDates');
-    if (projectDates) projectDates.textContent = `${formatDateTime(project.start_date)} - ${formatDateTime(project.end_date)}`;
+    if (projectDates) projectDates.textContent = projectPeriodText;
 
     // Update project dates display in the main project card
     const projectDatesDisplay = document.getElementById('project-dates-display');
-    if (projectDatesDisplay) projectDatesDisplay.textContent = `${formatDateTime(project.start_date)} - ${formatDateTime(project.end_date)}`;
+    if (projectDatesDisplay) projectDatesDisplay.textContent = projectPeriodText;
+
+    const projectStatusBadge = document.getElementById('project-status-badge');
+    if (projectStatusBadge) {
+        projectStatusBadge.className = `badge ${getStatusBadgeClass(project.status)} fs-6`;
+        projectStatusBadge.textContent = getStatusName(project.status);
+    }
+
+    const projectStatusHidden = document.getElementById('project-status');
+    if (projectStatusHidden) {
+        projectStatusHidden.value = project.status || '';
+    }
 
     const projectStatus = document.getElementById('projectStatus');
     if (projectStatus) {
@@ -217,6 +246,26 @@ export function renderProjectDetails(project) {
             const option = projectStatus.querySelector(`option[value="${project.status}"]`);
             if (option) {
                 option.selected = true;
+            }
+            const completedOption = projectStatus.querySelector('option[value="COMPLETED"]');
+            // A PATCH response (ProjectResponse) has no shipments: keep the
+            // option state rendered from the last full project response.
+            if (completedOption && Array.isArray(project.shipments)) {
+                const hasUnfinishedShipments = project.shipments.some((shipment) =>
+                    !shipment.deleted_at &&
+                    ['BOOKED', 'ACTIVE', 'OVERDUE'].includes(
+                        String(shipment.status || '').toUpperCase()
+                    )
+                );
+                const completionBlocked =
+                    hasUnfinishedShipments && project.status !== 'COMPLETED';
+                completedOption.disabled = completionBlocked;
+                completedOption.title = completionBlocked
+                    ? 'Нельзя завершить проект: есть незавершённые отгрузки'
+                    : '';
+                completedOption.textContent = completionBlocked
+                    ? 'Завершен — есть незавершённые отгрузки'
+                    : 'Завершен';
             }
         } else {
             projectStatus.textContent = getStatusText(project.status);
@@ -235,15 +284,36 @@ export function renderProjectDetails(project) {
     if (projectUpdated) projectUpdated.textContent = formatDateTime(project.updated_at);
 
     // Update hidden fields with project dates (keep ISO format for JavaScript processing)
+    const shipments = Array.isArray(project.shipments) ? project.shipments : [];
+    const firstShipment = shipments.find(
+        (shipment) => shipment.number === 1 && !shipment.deleted_at
+    );
+
+    // The booking-period pickers default to the first shipment's dates when
+    // planned project dates are absent.
+    const pickerStart = firstShipment?.start_date || project.start_date || '';
+    const pickerEnd = firstShipment?.end_date || project.end_date || '';
     const projectStartDateField = document.getElementById('project-start-date');
     const projectEndDateField = document.getElementById('project-end-date');
 
-    if (projectStartDateField && project.start_date) {
-        projectStartDateField.value = project.start_date; // Keep ISO format
+    if (projectStartDateField) {
+        projectStartDateField.value = pickerStart; // Keep ISO format
     }
 
-    if (projectEndDateField && project.end_date) {
-        projectEndDateField.value = project.end_date; // Keep ISO format
+    if (projectEndDateField) {
+        projectEndDateField.value = pickerEnd; // Keep ISO format
+    }
+
+    // «Добавить» is available only when the project has a shipment
+    const hasShipment = Boolean(firstShipment);
+    const addEquipmentBtn = document.getElementById('addEquipmentBtn');
+    if (addEquipmentBtn) {
+        addEquipmentBtn.disabled = !hasShipment;
+        addEquipmentBtn.title = hasShipment ? '' : 'Создайте отгрузку';
+        const hint = document.getElementById('createShipmentHint');
+        if (hint) {
+            hint.classList.toggle('d-none', hasShipment);
+        }
     }
 
     // Update status buttons

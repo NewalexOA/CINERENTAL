@@ -14,6 +14,7 @@ import { Label } from '../../../components/ui/label';
 import { X, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '../../../lib/utils';
+import { queryKeys } from '@/lib/queryKeys';
 import { AxiosError } from 'axios';
 import { projectPaymentStatusPresentation } from '../utils/statusPresentation';
 
@@ -48,8 +49,6 @@ export function PaymentStatusChanger({ projectId, currentStatus, onStatusChanged
   const codeId = `${fieldId}-code`;
   const hintId = `${fieldId}-hint`;
   const errorId = `${fieldId}-error`;
-  const labelId = `${fieldId}-label`;
-  const valueId = `${fieldId}-value`;
 
   const needsCode = selectedStatus !== savedStatus;
   const selectedLabel = projectPaymentStatusPresentation[selectedStatus]?.label ?? selectedStatus;
@@ -72,8 +71,8 @@ export function PaymentStatusChanger({ projectId, currentStatus, onStatusChanged
   const updateMutation = useMutation({
     mutationFn: (code: string) => projectsService.updatePaymentStatus(projectId, selectedStatus, code),
     onSuccess: (updatedProject) => {
-      queryClient.invalidateQueries({ queryKey: ['project', projectId] });
-      queryClient.invalidateQueries({ queryKey: ['projects'] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.project.detail(projectId) });
+      queryClient.invalidateQueries({ queryKey: queryKeys.projects.all() });
       toast.success('Статус оплаты обновлен');
       if (updatedProject.payment_status) {
         // Do not wait for the refetch: the select must stop claiming a pending
@@ -155,9 +154,6 @@ export function PaymentStatusChanger({ projectId, currentStatus, onStatusChanged
       onKeyDown={handleKeyDown}
     >
       <span className="flex items-center gap-x-1.5 whitespace-nowrap">
-        <Label htmlFor={selectId} id={labelId} className="text-xs font-normal text-muted-foreground">
-          Оплата:
-        </Label>
         <Select
           value={selectedStatus}
           onValueChange={handleStatusChange}
@@ -166,10 +162,10 @@ export function PaymentStatusChanger({ projectId, currentStatus, onStatusChanged
           <SelectTrigger
             ref={triggerRef}
             id={selectId}
-            aria-labelledby={`${labelId} ${valueId}`}
+            aria-label="Статус оплаты"
             className="h-8 w-[164px] text-xs text-foreground"
           >
-            <SelectValue id={valueId} />
+            <SelectValue />
           </SelectTrigger>
           <SelectContent>
             {Object.entries(projectPaymentStatusPresentation).map(([key, val]) => (

@@ -42,6 +42,10 @@ describe('PaymentStatusChanger', () => {
     renderControl();
 
     expect(screen.getByRole('combobox')).toHaveTextContent('Не оплачен');
+    expect(screen.getByLabelText('Статус оплаты')).toBe(
+      screen.getByRole('combobox'),
+    );
+    expect(screen.queryByText('Оплата:')).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/Код/)).not.toBeInTheDocument();
   });
 

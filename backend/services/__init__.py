@@ -11,6 +11,7 @@ from backend.services.document import DocumentService
 from backend.services.equipment import EquipmentService
 from backend.services.project import ProjectService
 from backend.services.scan_session import ScanSessionService
+from backend.services.shipment import ShipmentService
 
 __all__ = [
     # Business services
@@ -22,4 +23,5 @@ __all__ = [
     'EquipmentService',
     'ProjectService',
     'ScanSessionService',
+    'ShipmentService',
 ]

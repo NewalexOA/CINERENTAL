@@ -67,3 +67,20 @@ def normalize_project_period(
         end_norm = end_aware
 
     return start_norm, end_norm
+
+
+def truncate_to_minute_utc(dt: datetime) -> datetime:
+    """Truncate a datetime to the minute in UTC.
+
+    Matches PostgreSQL ``date_trunc('minute', ts AT TIME ZONE 'UTC')``.
+    """
+    return (
+        ensure_timezone_aware(dt)
+        .astimezone(timezone.utc)
+        .replace(second=0, microsecond=0)
+    )
+
+
+def same_minute_utc(first: datetime, second: datetime) -> bool:
+    """Compare two datetimes at minute precision in UTC."""
+    return truncate_to_minute_utc(first) == truncate_to_minute_utc(second)

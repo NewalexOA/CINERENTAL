@@ -5,6 +5,7 @@
 
 import { api } from './utils/api.js';
 import { showToast } from './utils/common.js';
+import { getStatusText } from './project/project-utils.js';
 
 document.addEventListener('DOMContentLoaded', function() {
     // Get client ID from URL
@@ -67,14 +68,14 @@ function groupBookingsByProject(bookings) {
  * @param {Object} project - Project data
  * @returns {string} HTML string
  */
-function createProjectRow(project) {
+export function createProjectRow(project) {
         const statusColors = {
         'PENDING': 'warning',
         'CONFIRMED': 'primary',
         'IN_PROGRESS': 'info',
         'COMPLETED': 'success',
         'CANCELLED': 'danger',
-        'DRAFT': 'secondary',
+        'TAILS': 'warning',
         'ACTIVE': 'success'
     };
 
@@ -89,8 +90,8 @@ function createProjectRow(project) {
     const totalItems = project.equipment.reduce((sum, eq) => sum + (eq.quantity || 1), 0);
 
     // Get status color with fallback
-    const statusColor = statusColors[project.status] || 'secondary';
-    const statusText = project.status || 'UNKNOWN';
+    const statusColor = statusColors[String(project.status || '').toUpperCase()] || 'secondary';
+    const statusText = project.status ? getStatusText(project.status) : 'UNKNOWN';
 
     return `
         <tr>
@@ -129,13 +130,13 @@ function createProjectRow(project) {
  */
 async function loadActiveBookings(clientId) {
     try {
-        // Load active and draft projects
-        const [activeProjects, draftProjects] = await Promise.all([
+        // Load active and tails projects
+        const [activeProjects, tailsProjects] = await Promise.all([
             api.get(`/projects/?client_id=${clientId}&project_status=ACTIVE`),
-            api.get(`/projects/?client_id=${clientId}&project_status=DRAFT`)
+            api.get(`/projects/?client_id=${clientId}&project_status=TAILS`)
         ]);
 
-        const projects = [...activeProjects, ...draftProjects];
+        const projects = [...activeProjects, ...tailsProjects];
         const container = document.getElementById('activeBookings');
         const countBadge = document.getElementById('activeProjectsCount');
         const statusElement = document.getElementById('activeStatus');

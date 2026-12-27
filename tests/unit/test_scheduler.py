@@ -1,6 +1,5 @@
 """Unit tests for scan session scheduler, settings and application lifespan."""
 
-import logging
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, call, patch
@@ -20,21 +19,32 @@ from backend.main import lifespan
 
 @pytest.mark.asyncio
 async def test_setup_scheduler_registers_cron_midnight_job() -> None:
-    """setup_scheduler registers a CronTrigger(hour=0) job with the factory."""
+    """setup_scheduler registers the midnight cron and 10s status sync jobs."""
     app = FastAPI()
     session_factory = MagicMock(name='session_factory')
     cron_kwargs: list[dict[str, Any]] = []
+    interval_kwargs: list[dict[str, Any]] = []
     real_cron_trigger = CronTrigger
+    real_interval_trigger = IntervalTrigger
 
     def spy_cron_trigger(**kwargs: Any) -> CronTrigger:
         cron_kwargs.append(kwargs)
         return real_cron_trigger(**kwargs)
+
+    def spy_interval_trigger(**kwargs: Any) -> IntervalTrigger:
+        interval_kwargs.append(kwargs)
+        return real_interval_trigger(**kwargs)
 
     with (
         patch.object(
             scheduler_module,
             'CronTrigger',
             side_effect=spy_cron_trigger,
+        ),
+        patch.object(
+            scheduler_module,
+            'IntervalTrigger',
+            side_effect=spy_interval_trigger,
         ),
         patch.object(scheduler_module, 'ScanSessionRepository') as repository_cls,
     ):
@@ -43,16 +53,31 @@ async def test_setup_scheduler_registers_cron_midnight_job() -> None:
             scheduler = app.state.scheduler
             assert isinstance(scheduler, AsyncIOScheduler)
             jobs = scheduler.get_jobs()
-            assert len(jobs) == 1
-            job = jobs[0]
-            assert isinstance(job.trigger, CronTrigger)
-            assert not isinstance(job.trigger, IntervalTrigger)
+            assert len(jobs) == 2
+            cron_jobs = [job for job in jobs if isinstance(job.trigger, CronTrigger)]
+            assert len(cron_jobs) == 1
+            job = cron_jobs[0]
+            assert job.id == 'clean_expired_scan_sessions'
+            assert job.func is clean_expired_scan_sessions
             assert cron_kwargs == [{'hour': 0}]
             assert list(job.args) == [session_factory]
             hour_field = next(
                 field for field in job.trigger.fields if field.name == 'hour'
             )
             assert str(hour_field) == '0'
+
+            interval_jobs = [
+                job for job in jobs if isinstance(job.trigger, IntervalTrigger)
+            ]
+            assert len(interval_jobs) == 1
+            status_job = interval_jobs[0]
+            assert status_job.id == 'sync_shipment_statuses'
+            assert status_job.func is scheduler_module.sync_shipment_statuses_job
+            assert interval_kwargs == [{'seconds': 10}]
+            assert list(status_job.args) == [session_factory]
+            interval = status_job.trigger.interval
+            assert interval.total_seconds() == 10
+
             session_factory.assert_not_called()
             repository_cls.assert_not_called()
             assert app.state.scheduler is scheduler
@@ -66,9 +91,7 @@ async def test_setup_scheduler_registers_cron_midnight_job() -> None:
 
 
 @pytest.mark.asyncio
-async def test_clean_expired_scan_sessions_uses_new_session_per_run(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+async def test_clean_expired_scan_sessions_uses_new_session_per_run() -> None:
     """Each run creates a new session/repository and closes the session."""
     sessions = [MagicMock(name=f'session_{index}') for index in range(2)]
     for session in sessions:
@@ -90,7 +113,7 @@ async def test_clean_expired_scan_sessions_uses_new_session_per_run(
             'ScanSessionService',
             side_effect=services,
         ) as service_cls,
-        caplog.at_level(logging.INFO, logger='backend.core.scheduler'),
+        patch.object(scheduler_module.logger, 'info') as log_info,
     ):
         await clean_expired_scan_sessions(session_factory)
         await clean_expired_scan_sessions(session_factory)
@@ -108,7 +131,8 @@ async def test_clean_expired_scan_sessions_uses_new_session_per_run(
     assert services[1].clean_expired_sessions.await_count == 1
     for session in sessions:
         session.close.assert_awaited_once()
-    assert 'Cleaned 4 expired scan sessions' in caplog.text
+    assert log_info.call_count == 2
+    log_info.assert_any_call('Cleaned 4 expired scan sessions')
 
 
 @pytest.mark.asyncio

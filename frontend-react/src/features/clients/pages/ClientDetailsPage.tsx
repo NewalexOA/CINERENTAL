@@ -13,9 +13,23 @@ import {
   TableHeader,
   TableRow
 } from '@/components/ui/table';
-import { Badge } from '@/components/ui/badge';
 import { format, parseISO } from 'date-fns';
 import { DATE_FORMAT } from '@/lib/date-formats';
+import { queryKeys } from '@/lib/queryKeys';
+import { resolveProjectPeriod } from '@/features/projects/utils/projectPeriod';
+import { ProjectStatusBadge } from '@/features/projects/components/ProjectStatusBadge';
+
+function formatProjectPeriod(
+  start: string | null | undefined,
+  end: string | null | undefined
+): string {
+  if (!start || !end) return '—';
+  try {
+    return `${format(parseISO(start), DATE_FORMAT)} - ${format(parseISO(end), DATE_FORMAT)}`;
+  } catch {
+    return '—';
+  }
+}
 
 export default function ClientDetailsPage() {
   const { id } = useParams<{ id: string }>();
@@ -23,17 +37,21 @@ export default function ClientDetailsPage() {
   const clientId = Number(id);
 
   const { data: client, isLoading, error } = useQuery({
-    queryKey: ['client', clientId],
+    queryKey: queryKeys.clients.detail(clientId),
     queryFn: () => clientsService.getById(clientId),
     enabled: !!clientId
   });
 
   // Fetch client's projects
   const { data: projects } = useQuery({
-    queryKey: ['client-projects', clientId],
+    queryKey: queryKeys.clients.projects(clientId),
     queryFn: () => projectsService.getPaginated({ client_id: clientId, size: 100 }), // Fetch recent projects
     enabled: !!clientId
   });
+
+  const uniqueProjects = Array.from(
+    new Map((projects?.items ?? []).map((project) => [project.id, project])).values()
+  );
 
   if (isLoading) return <div className="p-8 text-center text-muted-foreground">Загрузка...</div>;
   if (error || !client) return <div className="p-8 text-center text-destructive">Клиент не найден</div>;
@@ -83,7 +101,6 @@ export default function ClientDetailsPage() {
           <Tabs defaultValue="projects" className="w-full">
             <TabsList>
               <TabsTrigger value="projects">Проекты</TabsTrigger>
-              <TabsTrigger value="bookings">История бронирований</TabsTrigger>
             </TabsList>
             <TabsContent value="projects" className="border rounded-md mt-2 p-0 overflow-hidden">
               <Table className="text-xs">
@@ -95,7 +112,9 @@ export default function ClientDetailsPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {projects?.items.map((project) => (
+                  {uniqueProjects.map((project) => {
+                    const period = resolveProjectPeriod(project);
+                    return (
                     <TableRow
                       key={project.id}
                       className="cursor-pointer hover:bg-muted/50"
@@ -103,30 +122,24 @@ export default function ClientDetailsPage() {
                     >
                       <TableCell className="font-medium">{project.name}</TableCell>
                       <TableCell>
-                        {format(parseISO(project.start_date), DATE_FORMAT)} - {format(parseISO(project.end_date), DATE_FORMAT)}
+                        {formatProjectPeriod(period.start, period.end)}
                       </TableCell>
                       <TableCell>
-                        <Badge variant="outline">{project.status}</Badge>
+                        <ProjectStatusBadge
+                          status={project.status}
+                          className="px-1.5 py-0 text-[0.625rem] h-5 min-w-[70px] justify-center"
+                        />
                       </TableCell>
                     </TableRow>
-                  ))}
-                  {(!projects?.items || projects.items.length === 0) && (
+                    );
+                  })}
+                  {uniqueProjects.length === 0 && (
                     <TableRow>
                       <TableCell colSpan={3} className="text-center text-muted-foreground py-4">Нет проектов</TableCell>
                     </TableRow>
                   )}
                 </TableBody>
               </Table>
-            </TabsContent>
-            <TabsContent value="bookings">
-              <div className="p-4 text-center text-muted-foreground text-sm border rounded-md mt-2">
-                История бронирований доступна в разделе "Бронирования" с фильтром по клиенту.
-                <div className="mt-2">
-                  <Button variant="outline" size="sm" onClick={() => navigate(`/bookings?client_id=${clientId}`)}>
-                    Перейти к бронированиям
-                  </Button>
-                </div>
-              </div>
             </TabsContent>
           </Tabs>
         </div>

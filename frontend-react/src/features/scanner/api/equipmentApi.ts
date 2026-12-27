@@ -5,6 +5,7 @@
 
 import { useQuery, useMutation, useQueryClient, UseQueryOptions } from '@tanstack/react-query';
 import api from '@/lib/axios';
+import { queryKeys } from '@/lib/queryKeys';
 import { Equipment, EquipmentStatus } from '@/types/equipment';
 import { EquipmentTimelineEntry, EquipmentBooking } from '../types/scanner.types';
 
@@ -73,7 +74,7 @@ export function useEquipmentByBarcode(
   options?: Omit<UseQueryOptions<Equipment, Error>, 'queryKey' | 'queryFn'>
 ) {
   return useQuery({
-    queryKey: ['equipment', 'barcode', barcode],
+    queryKey: queryKeys.equipment.barcode(barcode),
     queryFn: () => equipmentApi.getByBarcode(barcode),
     enabled: !!barcode && barcode.length >= 3, // Require minimum barcode length
     retry: false, // Don't retry on not found
@@ -92,13 +93,13 @@ export function useEquipmentByBarcode(
  * // timeline = [{ id, status, previous_status, changed_at, changed_by, notes }, ...]
  */
 export function useEquipmentTimeline(
-  equipmentId: number,
+  equipmentId: number | null | undefined,
   options?: Omit<UseQueryOptions<EquipmentTimelineEntry[], Error>, 'queryKey' | 'queryFn'>
 ) {
   return useQuery({
-    queryKey: ['equipment', equipmentId, 'timeline'],
-    queryFn: () => equipmentApi.getTimeline(equipmentId),
-    enabled: !!equipmentId,
+    queryKey: queryKeys.equipment.timeline(equipmentId),
+    queryFn: () => equipmentApi.getTimeline(equipmentId as number),
+    enabled: equipmentId != null && equipmentId > 0,
     ...options
   });
 }
@@ -114,13 +115,13 @@ export function useEquipmentTimeline(
  * // bookings = [{ id, project_id, project_name, client_name, start_date, end_date, status }, ...]
  */
 export function useEquipmentBookings(
-  equipmentId: number,
+  equipmentId: number | null | undefined,
   options?: Omit<UseQueryOptions<EquipmentBooking[], Error>, 'queryKey' | 'queryFn'>
 ) {
   return useQuery({
-    queryKey: ['equipment', equipmentId, 'bookings'],
-    queryFn: () => equipmentApi.getBookings(equipmentId),
-    enabled: !!equipmentId,
+    queryKey: queryKeys.equipment.history(equipmentId),
+    queryFn: () => equipmentApi.getBookings(equipmentId as number),
+    enabled: equipmentId != null && equipmentId > 0,
     ...options
   });
 }
@@ -153,13 +154,10 @@ export function useUpdateEquipmentStatus() {
   return useMutation({
     mutationFn: ({ equipmentId, status }: { equipmentId: number; status: EquipmentStatus }) =>
       equipmentApi.updateStatus(equipmentId, status),
-    onSuccess: (_data, variables) => {
-      // Invalidate equipment detail queries
-      queryClient.invalidateQueries({ queryKey: ['equipment', variables.equipmentId] });
-      // Invalidate equipment list queries (status may affect filtering)
-      queryClient.invalidateQueries({ queryKey: ['equipment'] });
-      // Invalidate timeline to show new status change
-      queryClient.invalidateQueries({ queryKey: ['equipment', variables.equipmentId, 'timeline'] });
+    onSuccess: () => {
+      // The all-prefix covers detail, history, timeline, list and barcode
+      // lookup caches after a status change.
+      queryClient.invalidateQueries({ queryKey: queryKeys.equipment.all() });
     }
   });
 }
@@ -184,7 +182,7 @@ export async function prefetchEquipmentByBarcode(
   barcode: string
 ) {
   await queryClient.prefetchQuery({
-    queryKey: ['equipment', 'barcode', barcode],
+    queryKey: queryKeys.equipment.barcode(barcode),
     queryFn: () => equipmentApi.getByBarcode(barcode)
   });
 }

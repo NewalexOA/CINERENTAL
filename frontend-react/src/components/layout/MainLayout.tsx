@@ -4,12 +4,12 @@ import {
   Tags,
   Users,
   FolderKanban,
-  ScanBarcode,
   Menu,
   Palette
 } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { cn } from '../../lib/utils';
+import { queryKeys } from '../../lib/queryKeys';
 import { ThemeToggle } from '../../design-system/theme/ThemeToggle';
 import { healthService } from '../../services/health';
 import { useState, useMemo } from 'react';
@@ -20,7 +20,6 @@ const navItems = [
   { href: '/categories', label: 'Категории', icon: Tags },
   { href: '/clients', label: 'Клиенты', icon: Users },
   { href: '/projects', label: 'Проекты', icon: FolderKanban },
-  { href: '/scanner', label: 'Сканер', icon: ScanBarcode },
 ];
 
 export function MainLayout() {
@@ -29,7 +28,7 @@ export function MainLayout() {
   const location = useLocation();
 
   const { data: health } = useQuery({
-    queryKey: ['app-health'],
+    queryKey: queryKeys.app.health(),
     queryFn: healthService.get,
     staleTime: Infinity,
     retry: false,

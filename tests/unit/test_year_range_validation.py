@@ -46,13 +46,14 @@ class TestResponseSchemasTolerateLegacyBadYear:
                 'client_id': 1,
                 'start_date': BAD_YEAR,
                 'end_date': BAD_YEAR,
-                'status': 'DRAFT',
+                'status': 'TAILS',
                 'payment_status': 'UNPAID',
                 'created_at': GOOD_START,
                 'updated_at': GOOD_START,
                 'client_name': 'Test Client',
             }
         )
+        assert model.start_date is not None
         assert model.start_date.year == 26
 
     def test_project_with_bookings_accepts_year_0026(self) -> None:
@@ -64,7 +65,7 @@ class TestResponseSchemasTolerateLegacyBadYear:
                 'client_id': 1,
                 'start_date': BAD_YEAR,
                 'end_date': BAD_YEAR,
-                'status': 'DRAFT',
+                'status': 'TAILS',
                 'payment_status': 'UNPAID',
                 'created_at': GOOD_START,
                 'updated_at': GOOD_START,
@@ -72,6 +73,7 @@ class TestResponseSchemasTolerateLegacyBadYear:
                 'bookings': [],
             }
         )
+        assert model.start_date is not None
         assert model.start_date.year == 26
 
     def test_booking_response_accepts_year_0026(self) -> None:
@@ -81,6 +83,8 @@ class TestResponseSchemasTolerateLegacyBadYear:
                 'id': 1,
                 'equipment_id': 1,
                 'client_id': 1,
+                'project_id': 1,
+                'shipment_id': 1,
                 'start_date': BAD_YEAR,
                 'end_date': BAD_YEAR,
                 'total_amount': Decimal('100'),
@@ -93,6 +97,7 @@ class TestResponseSchemasTolerateLegacyBadYear:
                 'client_name': 'Test Client',
             }
         )
+        assert model.start_date is not None
         assert model.start_date.year == 26
 
     def test_booking_with_details_accepts_year_0026(self) -> None:
@@ -112,6 +117,7 @@ class TestResponseSchemasTolerateLegacyBadYear:
                 'updated_at': GOOD_START,
             }
         )
+        assert model.start_date is not None
         assert model.start_date.year == 26
 
 
@@ -126,7 +132,7 @@ class TestInputSchemasRejectBadYear:
                 {
                     'name': 'Test',
                     'client_id': 1,
-                    'status': 'DRAFT',
+                    'status': 'TAILS',
                     'payment_status': 'UNPAID',
                 },
             ),
@@ -135,7 +141,7 @@ class TestInputSchemasRejectBadYear:
                 {
                     'name': 'Test',
                     'client_id': 1,
-                    'status': 'DRAFT',
+                    'status': 'TAILS',
                     'payment_status': 'UNPAID',
                     'bookings': [],
                 },
@@ -242,7 +248,7 @@ class TestInputSchemasRejectBadYear:
                     'client_id': 1,
                     'start_date': GOOD_START,
                     'end_date': GOOD_END,
-                    'status': 'DRAFT',
+                    'status': 'TAILS',
                     'payment_status': 'UNPAID',
                     'bookings': [
                         {
@@ -268,10 +274,11 @@ class TestInputSchemasAcceptValidYears:
                 'client_id': 1,
                 'start_date': GOOD_START,
                 'end_date': GOOD_END,
-                'status': 'DRAFT',
+                'status': 'TAILS',
                 'payment_status': 'UNPAID',
             }
         )
+        assert model.start_date is not None
         assert model.start_date.year == 2026
 
     def test_booking_create_accepts_2100_edge(self) -> None:
@@ -280,6 +287,8 @@ class TestInputSchemasAcceptValidYears:
             {
                 'equipment_id': 1,
                 'client_id': 1,
+                'project_id': 1,
+                'shipment_id': 1,
                 'start_date': datetime(2100, 1, 1),
                 'end_date': datetime(2100, 12, 31),
                 'total_amount': Decimal('100'),
@@ -297,7 +306,7 @@ class TestInputSchemasAcceptValidYears:
                     'client_id': 1,
                     'start_date': datetime(2101, 1, 1),
                     'end_date': datetime(2101, 12, 31),
-                    'status': 'DRAFT',
+                    'status': 'TAILS',
                     'payment_status': 'UNPAID',
                 }
             )
@@ -311,7 +320,7 @@ class TestInputSchemasAcceptValidYears:
                     'client_id': 1,
                     'start_date': datetime(2019, 12, 31),
                     'end_date': datetime(2020, 1, 1),
-                    'status': 'DRAFT',
+                    'status': 'TAILS',
                     'payment_status': 'UNPAID',
                 }
             )

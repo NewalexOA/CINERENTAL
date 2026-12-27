@@ -14,6 +14,8 @@ from backend.models.booking import BookingStatus, PaymentStatus
 from backend.models.client import Client
 from backend.models.document import DocumentStatus, DocumentType
 from backend.models.equipment import Equipment
+from backend.models.project import Project
+from backend.models.shipment import Shipment
 from backend.services.booking import BookingService
 from backend.services.client import ClientService
 from backend.services.document import DocumentService
@@ -39,7 +41,12 @@ class TestBookingFlow:
 
     @async_test
     async def test_create_booking_with_documents(
-        self, services: Dict[str, Any], test_client: Client, test_equipment: Equipment
+        self,
+        services: Dict[str, Any],
+        test_client: Client,
+        test_equipment: Equipment,
+        test_project: Project,
+        test_shipment: Shipment,
     ) -> None:
         """Test creating a booking with required documents."""
         # Arrange
@@ -57,6 +64,8 @@ class TestBookingFlow:
             end_date=end_date,
             total_amount=total_amount,
             deposit_amount=deposit_amount,
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
         )
 
         # Add required documents
@@ -92,7 +101,12 @@ class TestBookingFlow:
 
     @async_test
     async def test_complete_booking_flow(
-        self, services: Dict[str, Any], test_client: Client, test_equipment: Equipment
+        self,
+        services: Dict[str, Any],
+        test_client: Client,
+        test_equipment: Equipment,
+        test_project: Project,
+        test_shipment: Shipment,
     ) -> None:
         """Test complete booking flow from creation to return."""
         # Arrange
@@ -110,6 +124,8 @@ class TestBookingFlow:
             end_date=end_date,
             total_amount=total_amount,
             deposit_amount=deposit_amount,
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
         )
 
         # Add required documents
@@ -173,7 +189,12 @@ class TestEquipmentAvailability:
 
     @async_test
     async def test_overlapping_bookings(
-        self, services: Dict[str, Any], test_client: Client, test_equipment: Equipment
+        self,
+        services: Dict[str, Any],
+        test_client: Client,
+        test_equipment: Equipment,
+        test_project: Project,
+        test_shipment: Shipment,
     ) -> None:
         """Test that overlapping bookings are handled correctly."""
         # Arrange
@@ -191,6 +212,8 @@ class TestEquipmentAvailability:
             end_date=end_date,
             total_amount=total_amount,
             deposit_amount=deposit_amount,
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
         )
 
         # Refresh equipment status
@@ -208,6 +231,8 @@ class TestEquipmentAvailability:
                 end_date=end_date + timedelta(days=1),
                 total_amount=total_amount,
                 deposit_amount=deposit_amount,
+                project_id=test_project.id,
+                shipment_id=test_shipment.id,
             )
 
         # Assert

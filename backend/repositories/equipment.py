@@ -17,7 +17,9 @@ from backend.exceptions import BusinessError
 from backend.models.booking import Booking, BookingStatus
 from backend.models.equipment import Equipment, EquipmentStatus
 from backend.models.project import Project
+from backend.models.shipment import Shipment
 from backend.repositories import BaseRepository
+from backend.repositories.availability import availability_conflict_conditions
 
 T = TypeVar('T')
 
@@ -102,22 +104,33 @@ class EquipmentRepository(BaseRepository[Equipment]):
         Returns:
             List of available equipment
         """
+        booked_equipment = (
+            select(Booking.equipment_id)
+            .join(Shipment, Booking.shipment_id == Shipment.id)
+            .join(Project, Booking.project_id == Project.id)
+            .where(
+                and_(
+                    Booking.start_date < end_date,
+                    Booking.end_date > start_date,
+                    Booking.booking_status.in_(
+                        [
+                            BookingStatus.PENDING,
+                            BookingStatus.CONFIRMED,
+                            BookingStatus.ACTIVE,
+                        ]
+                    ),
+                    Booking.deleted_at.is_(None),
+                    Booking.removed_from_shipment_at.is_(None),
+                    Shipment.deleted_at.is_(None),
+                    Project.deleted_at.is_(None),
+                )
+            )
+            .distinct()
+        )
         query = select(Equipment).where(
             and_(
                 Equipment.status == EquipmentStatus.AVAILABLE,
-                ~Equipment.bookings.any(
-                    and_(
-                        Booking.start_date < end_date,
-                        Booking.end_date > start_date,
-                        Booking.booking_status.in_(
-                            [
-                                BookingStatus.PENDING,
-                                BookingStatus.CONFIRMED,
-                                BookingStatus.ACTIVE,
-                            ]
-                        ),
-                    )
-                ),
+                ~Equipment.id.in_(booked_equipment),
             )
         )
         result = await self.session.scalars(query)
@@ -180,9 +193,15 @@ class EquipmentRepository(BaseRepository[Equipment]):
         """
         return (
             select(Booking.equipment_id)
+            .join(Shipment, Booking.shipment_id == Shipment.id)
+            .join(Project, Booking.project_id == Project.id)
             .where(
                 and_(
                     Booking.booking_status != BookingStatus.CANCELLED,
+                    Booking.deleted_at.is_(None),
+                    Booking.removed_from_shipment_at.is_(None),
+                    Shipment.deleted_at.is_(None),
+                    Project.deleted_at.is_(None),
                     or_(
                         and_(
                             Booking.start_date <= available_from,
@@ -240,8 +259,6 @@ class EquipmentRepository(BaseRepository[Equipment]):
         start_date: datetime,
         end_date: datetime,
         exclude_booking_id: Optional[int] = None,
-        *,
-        include_overdue: bool = False,
     ) -> bool:
         """Check if equipment is available for the specified period.
 
@@ -269,31 +286,20 @@ class EquipmentRepository(BaseRepository[Equipment]):
             return True
 
         # For equipment with serial number, check for overlapping bookings
-        booking_statuses = [BookingStatus.CONFIRMED, BookingStatus.ACTIVE]
-        if include_overdue:
-            booking_statuses.append(BookingStatus.OVERDUE)
-        query = select(Booking).where(
-            and_(
-                Booking.equipment_id == equipment_id,
-                Booking.booking_status.in_(booking_statuses),
-                Booking.deleted_at.is_(None),
-                or_(
-                    # Existing booking overlaps with requested period
-                    and_(
-                        Booking.start_date < end_date,
-                        Booking.end_date > start_date,
-                    ),
-                    # Requested period is within existing booking
-                    and_(
-                        Booking.start_date <= start_date,
-                        Booking.end_date >= end_date,
-                    ),
-                ),
+        # using the single AD-14 availability predicate.
+        query = (
+            select(Booking)
+            .join(Shipment, Booking.shipment_id == Shipment.id)
+            .join(Project, Booking.project_id == Project.id)
+            .where(
+                *availability_conflict_conditions(
+                    equipment_id,
+                    start_date,
+                    end_date,
+                    exclude_booking_id=exclude_booking_id,
+                )
             )
         )
-
-        if exclude_booking_id:
-            query = query.where(Booking.id != exclude_booking_id)
 
         result = await self.session.execute(query.limit(1))
         return result.scalar_one_or_none() is None
@@ -402,6 +408,8 @@ class EquipmentRepository(BaseRepository[Equipment]):
                 # Get equipment IDs that are not booked during the specified period
                 booked_equipment = (
                     select(Booking.equipment_id)
+                    .join(Shipment, Booking.shipment_id == Shipment.id)
+                    .join(Project, Booking.project_id == Project.id)
                     .where(
                         and_(
                             Booking.start_date < available_to,
@@ -414,6 +422,9 @@ class EquipmentRepository(BaseRepository[Equipment]):
                                 ]
                             ),
                             Booking.deleted_at.is_(None),
+                            Booking.removed_from_shipment_at.is_(None),
+                            Shipment.deleted_at.is_(None),
+                            Project.deleted_at.is_(None),
                         )
                     )
                     .distinct()
@@ -485,6 +496,8 @@ class EquipmentRepository(BaseRepository[Equipment]):
             # Get equipment IDs that are not booked during the specified period
             booked_equipment = (
                 select(Booking.equipment_id)
+                .join(Shipment, Booking.shipment_id == Shipment.id)
+                .join(Project, Booking.project_id == Project.id)
                 .where(
                     and_(
                         Booking.start_date < available_to,
@@ -497,6 +510,9 @@ class EquipmentRepository(BaseRepository[Equipment]):
                             ]
                         ),
                         Booking.deleted_at.is_(None),
+                        Booking.removed_from_shipment_at.is_(None),
+                        Shipment.deleted_at.is_(None),
+                        Project.deleted_at.is_(None),
                     )
                 )
                 .distinct()
@@ -566,6 +582,8 @@ class EquipmentRepository(BaseRepository[Equipment]):
             # Get equipment IDs that are not booked during the specified period
             booked_equipment = (
                 select(Booking.equipment_id)
+                .join(Shipment, Booking.shipment_id == Shipment.id)
+                .join(Project, Booking.project_id == Project.id)
                 .where(
                     and_(
                         Booking.start_date < available_to,
@@ -578,6 +596,9 @@ class EquipmentRepository(BaseRepository[Equipment]):
                             ]
                         ),
                         Booking.deleted_at.is_(None),
+                        Booking.removed_from_shipment_at.is_(None),
+                        Shipment.deleted_at.is_(None),
+                        Project.deleted_at.is_(None),
                     )
                 )
                 .distinct()
@@ -618,6 +639,7 @@ class EquipmentRepository(BaseRepository[Equipment]):
                 Booking.end_date,
             )
             .join(Project, Booking.project_id == Project.id)
+            .join(Shipment, Booking.shipment_id == Shipment.id)
             .where(
                 Booking.equipment_id.in_(equipment_ids),
                 Booking.booking_status.in_(
@@ -627,6 +649,10 @@ class EquipmentRepository(BaseRepository[Equipment]):
                     ]
                 ),
                 Booking.end_date >= now,  # Only current and future bookings
+                Booking.deleted_at.is_(None),
+                Booking.removed_from_shipment_at.is_(None),
+                Shipment.deleted_at.is_(None),
+                Project.deleted_at.is_(None),
             )
             .order_by(Booking.start_date)
         )

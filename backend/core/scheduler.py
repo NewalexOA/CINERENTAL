@@ -8,11 +8,13 @@ from typing import Callable
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.repositories import ScanSessionRepository
 from backend.services import ScanSessionService
+from backend.services.shipment_status import sync_shipment_statuses_job
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +59,16 @@ def setup_scheduler(
         args=[session_factory],
         id='clean_expired_scan_sessions',
         name='Clean expired scan sessions',
+        replace_existing=True,
+    )
+
+    # Recalculate time-based statuses of unfinished shipments every 10 seconds
+    scheduler.add_job(
+        sync_shipment_statuses_job,
+        trigger=IntervalTrigger(seconds=10),
+        args=[session_factory],
+        id='sync_shipment_statuses',
+        name='Sync shipment statuses',
         replace_existing=True,
     )
 

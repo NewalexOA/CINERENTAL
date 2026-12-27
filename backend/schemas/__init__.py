@@ -8,7 +8,9 @@ from backend.models.client import ClientStatus
 from backend.models.document import DocumentStatus, DocumentType
 from backend.models.equipment import EquipmentStatus
 from backend.models.project import ProjectStatus
+from backend.models.shipment import ShipmentStatus
 from backend.schemas.booking import (
+    BatchBookingCreate,
     BookingBase,
     BookingCreate,
     BookingPatch,
@@ -61,6 +63,7 @@ from backend.schemas.project import (
     ProjectResponse,
     ProjectUpdate,
     ProjectWithBookings,
+    ShipmentSummary,
 )
 from backend.schemas.scan_session import (
     EquipmentItemInput,
@@ -68,6 +71,13 @@ from backend.schemas.scan_session import (
     ScanSessionCreate,
     ScanSessionResponse,
     ScanSessionUpdate,
+)
+from backend.schemas.shipment import (
+    ShipmentBookingResponse,
+    ShipmentCreate,
+    ShipmentResponse,
+    ShipmentUpdate,
+    ShipmentWithBookings,
 )
 
 __all__ = [
@@ -79,7 +89,9 @@ __all__ = [
     'DocumentType',
     'EquipmentStatus',
     'ProjectStatus',
+    'ShipmentStatus',
     # Booking schemas
+    'BatchBookingCreate',
     'BookingBase',
     'BookingCreate',
     'BookingPatch',
@@ -128,6 +140,13 @@ __all__ = [
     'ProjectPrint',
     'DateFilterType',
     'ProjectBookingResponse',
+    'ShipmentSummary',
+    # Shipment schemas
+    'ShipmentBookingResponse',
+    'ShipmentCreate',
+    'ShipmentResponse',
+    'ShipmentUpdate',
+    'ShipmentWithBookings',
     # Scan Session
     'EquipmentItemInput',
     'EquipmentItemResponse',

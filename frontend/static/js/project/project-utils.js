@@ -106,12 +106,14 @@ export function formatCurrency(amount) {
  */
 export function getStatusText(status) {
     const statusMap = {
-        'draft': 'Черновик',
+        'tails': 'Хвосты',
+        'draft': 'Хвосты',
         'active': 'Активный',
         'completed': 'Завершен',
         'cancelled': 'Отменен'
     };
-    return statusMap[status] || status;
+    const normalized = String(status || '').toLowerCase();
+    return statusMap[normalized] || status;
 }
 
 /**
@@ -121,12 +123,13 @@ export function getStatusText(status) {
  */
 export function getStatusClass(status) {
     const classMap = {
-        'draft': 'secondary',
+        'tails': 'warning',
+        'draft': 'warning',
         'active': 'primary',
         'completed': 'success',
         'cancelled': 'danger'
     };
-    return classMap[status] || 'secondary';
+    return classMap[String(status || '').toLowerCase()] || 'secondary';
 }
 
 /**

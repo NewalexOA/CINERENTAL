@@ -50,10 +50,14 @@ class ProjectFactory(factory.Factory):
     client_id = factory.SubFactory('tests.factories.client.ClientFactory')
 
 
-class ProjectDraftFactory(ProjectFactory):
-    """Factory for DRAFT status projects."""
+class ProjectTailsFactory(ProjectFactory):
+    """Factory for TAILS status projects."""
 
-    status = ProjectStatus.DRAFT
+    status = ProjectStatus.TAILS
+
+
+# Backwards-compatible alias for older test imports.
+ProjectDraftFactory = ProjectTailsFactory
 
 
 class ProjectActiveFactory(ProjectFactory):

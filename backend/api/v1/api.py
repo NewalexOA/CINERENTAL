@@ -13,6 +13,7 @@ from backend.api.v1.endpoints import (
     health,
     projects,
     scan_sessions,
+    shipments,
 )
 
 api_router = APIRouter()
@@ -38,4 +39,9 @@ api_router.include_router(
 )
 api_router.include_router(
     scan_sessions.scan_sessions_router, prefix='/scan-sessions', tags=['Scan Sessions']
+)
+api_router.include_router(
+    shipments.shipments_router,
+    prefix='/projects/{project_id}/shipments',
+    tags=['Shipments'],
 )

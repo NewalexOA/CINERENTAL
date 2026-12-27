@@ -19,10 +19,17 @@
 <input type="hidden" id="project-id" value="{{ project_data.id }}">
 <input type="hidden" id="project-name" value="{{ project_data.name|e }}">
 <input type="hidden" id="project-client-id" value="{{ project_data.client_id }}">
-<input type="hidden" id="project-start-date" value="{{ project_data.start_date }}">
-<input type="hidden" id="project-end-date" value="{{ project_data.end_date }}">
-<input type="hidden" id="project-start-date-formatted" value="{{ project_data.start_date | format_date }}">
-<input type="hidden" id="project-end-date-formatted" value="{{ project_data.end_date | format_date }}">
+{% set number_one_shipments = project_data.shipments | selectattr('number', 'equalto', 1) | list if project_data.shipments else [] %}
+{% set status_names = {'TAILS': 'Хвосты', 'ACTIVE': 'Активный', 'COMPLETED': 'Завершенный', 'CANCELLED': 'Отмененный'} %}
+{% set status_badge_classes = {'TAILS': 'bg-warning', 'ACTIVE': 'bg-success', 'COMPLETED': 'bg-info', 'CANCELLED': 'bg-danger'} %}
+{% set unfinished_shipment_statuses = ['BOOKED', 'ACTIVE', 'OVERDUE'] %}
+{% set has_unfinished_shipments = (project_data.shipments if project_data.shipments else []) | selectattr('status', 'in', unfinished_shipment_statuses) | list | length > 0 %}
+{% set completion_blocked = has_unfinished_shipments and project_data.status != 'COMPLETED' %}
+{% set first_shipment = number_one_shipments[0] if number_one_shipments else none %}
+<input type="hidden" id="project-start-date" value="{{ (first_shipment.start_date if first_shipment else '') or project_data.start_date or '' }}">
+<input type="hidden" id="project-end-date" value="{{ (first_shipment.end_date if first_shipment else '') or project_data.end_date or '' }}">
+<input type="hidden" id="project-start-date-formatted" value="{{ (project_data.start_date | format_date) or '—' }}">
+<input type="hidden" id="project-end-date-formatted" value="{{ (project_data.end_date | format_date) or '—' }}">
 <input type="hidden" id="project-description" value="{{ project_data.description|default('')|e }}">
 <input type="hidden" id="project-notes" value="{{ project_data.notes|default('')|e }}">
 <input type="hidden" id="project-status" value="{{ project_data.status }}">
@@ -43,8 +50,8 @@
                         </h6>
                     </div>
                     <div>
-                        <span id="project-status-badge" class="badge bg-{{ project_data.status | lower }} fs-6">
-                            {{ project_data.status }}
+                        <span id="project-status-badge" class="badge {{ status_badge_classes.get(project_data.status, 'bg-secondary') }} fs-6">
+                            {{ status_names.get(project_data.status, project_data.status) }}
                         </span>
                         <span id="payment-status-badge" class="badge payment-status-badge payment-status-{{ project_data.payment_status | lower }} fs-6 ms-2">
                             {% if project_data.payment_status == 'PAID' %}Оплачен
@@ -62,7 +69,7 @@
                         <div class="card bg-light">
                             <div class="card-body">
                                 <h6 class="card-title">Период проекта</h6>
-                                <p class="card-text" id="project-dates-display">{{ project_data.start_date | format_datetime }} - {{ project_data.end_date | format_datetime }}</p>
+                                <p class="card-text" id="project-dates-display">{% if project_data.start_date and project_data.end_date %}{{ project_data.start_date | format_datetime }} – {{ project_data.end_date | format_datetime }}{% else %}—{% endif %}</p>
                             </div>
                         </div>
                     </div>
@@ -80,9 +87,6 @@
                 <div class="btn-group">
                     <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#editProjectModal">
                         <i class="fas fa-edit"></i> Редактировать
-                    </button>
-                    <button class="btn btn-outline-secondary" id="printProjectBtn" data-project-id="{{ project_data.id }}">
-                        <i class="fas fa-print"></i> Печать
                     </button>
                     <button class="btn btn-danger" data-bs-toggle="modal" data-bs-target="#deleteProjectModal">
                         <i class="fas fa-trash"></i> Удалить
@@ -194,7 +198,8 @@
                 <h5 class="card-title mb-0">Оборудование в проекте</h5>
                 <div class="d-flex align-items-center">
                     <div class="text-muted me-3" id="equipmentCount">{{ project_data.bookings|length }} позиций</div>
-                    <button id="addEquipmentBtn" class="btn btn-sm btn-success">
+                    <span id="createShipmentHint" class="text-muted small me-2 {% if first_shipment %}d-none{% endif %}">Создайте отгрузку</span>
+                    <button id="addEquipmentBtn" class="btn btn-sm btn-success" {% if not first_shipment %}disabled title="Создайте отгрузку"{% endif %}>
                         <i class="fas fa-plus"></i> Добавить позицию
                     </button>
                 </div>
@@ -286,9 +291,9 @@
                 <form id="statusForm">
                     <div class="mb-3">
                         <select class="form-select" id="projectStatus">
-                            <option value="DRAFT" {% if project_data.status == 'DRAFT' %}selected{% endif %}>Черновик</option>
+                            <option value="TAILS" {% if project_data.status == 'TAILS' %}selected{% endif %}>Хвосты</option>
                             <option value="ACTIVE" {% if project_data.status == 'ACTIVE' %}selected{% endif %}>Активный</option>
-                            <option value="COMPLETED" {% if project_data.status == 'COMPLETED' %}selected{% endif %}>Завершен</option>
+                            <option value="COMPLETED"{% if project_data.status == 'COMPLETED' %} selected{% endif %}{% if completion_blocked %} disabled title="Нельзя завершить проект: есть незавершённые отгрузки"{% endif %}>Завершен{% if completion_blocked %} — есть незавершённые отгрузки{% endif %}</option>
                             <option value="CANCELLED" {% if project_data.status == 'CANCELLED' %}selected{% endif %}>Отменен</option>
                         </select>
                     </div>
@@ -436,10 +441,9 @@
                     <div class="mb-3">
                         <label class="form-label" for="edit-project-dates">Период проекта</label>
                         <input type="text" class="form-control" id="edit-project-dates" name="project_dates"
-                               data-start-date="{{ project_data.start_date }}"
-                               data-end-date="{{ project_data.end_date }}"
-                               value="{{ project_data.start_date|format_datetime }} - {{ project_data.end_date|format_datetime }}"
-                               required>
+                               data-start-date="{{ project_data.start_date or '' }}"
+                               data-end-date="{{ project_data.end_date or '' }}"
+                               value="{% if project_data.start_date and project_data.end_date %}{{ project_data.start_date|format_datetime }} - {{ project_data.end_date|format_datetime }}{% endif %}">
                     </div>
                     <div class="mb-3">
                         <label class="form-label" for="edit-project-description">Описание</label>
@@ -505,7 +509,7 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', path='js/projects-common.js') }}"></script>
+<script src="{{ url_for('static', path='js/projects-common.js') }}" type="module"></script>
 <script src="{{ url_for('static', path='js/modules/print.js') }}"></script>
 <script src="{{ url_for('static', path='js/projects-view.js') }}" type="module"></script>
 {% endblock %}

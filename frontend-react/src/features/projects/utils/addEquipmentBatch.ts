@@ -1,12 +1,23 @@
 import { isSameMinute, parseISO } from 'date-fns';
 import {
-  Booking,
   BookingCreate,
   BookingStatus,
   BookingUpdate
 } from '../../../services/bookings';
 import { CartEntry, isSerialized, resolveEntryDates } from './equipmentCart';
 import { formatReturnDate } from './positionStatus';
+
+/** Existing position fields required for merge decisions inside one shipment. */
+export interface ExistingShipmentBooking {
+  id: number;
+  equipment_id: number;
+  shipment_id?: number | null;
+  actual_return_date?: string | null;
+  booking_status: string;
+  start_date: string;
+  end_date: string;
+  quantity: number;
+}
 
 /**
  * Bulk transfer of the staging cart into a project, porting the legacy
@@ -38,10 +49,11 @@ export interface BatchDeps {
 export interface BatchInput {
   entries: CartEntry[];
   projectId: number;
+  shipmentId: number;
   clientId: number;
   projectStart: string;
   projectEnd: string;
-  existingBookings: Booking[];
+  existingBookings: ExistingShipmentBooking[];
   deps: BatchDeps;
 }
 
@@ -58,7 +70,7 @@ export interface BatchResult {
   errors: BatchError[];
 }
 
-function samePeriod(booking: Booking, start: string, end: string): boolean {
+function samePeriod(booking: ExistingShipmentBooking, start: string, end: string): boolean {
   try {
     return (
       isSameMinute(parseISO(booking.start_date), parseISO(start)) &&
@@ -102,6 +114,7 @@ const NON_MERGEABLE_STATUSES: string[] = [
 export async function addEquipmentBatchToProject({
   entries,
   projectId,
+  shipmentId,
   clientId,
   projectStart,
   projectEnd,
@@ -110,6 +123,9 @@ export async function addEquipmentBatchToProject({
 }: BatchInput): Promise<BatchResult> {
   let successCount = 0;
   const errors: BatchError[] = [];
+  const shipmentBookings = existingBookings.filter(
+    (booking) => booking.shipment_id === shipmentId
+  );
 
   for (const entry of entries) {
     const { start, end } = resolveEntryDates(entry, projectStart, projectEnd);
@@ -131,6 +147,7 @@ export async function addEquipmentBatchToProject({
 
         await deps.createBooking({
           project_id: projectId,
+          shipment_id: shipmentId,
           client_id: clientId,
           equipment_id: entry.equipment_id,
           start_date: start,
@@ -142,7 +159,7 @@ export async function addEquipmentBatchToProject({
         continue;
       }
 
-      const mergeTarget = existingBookings.find(
+      const mergeTarget = shipmentBookings.find(
         (booking) =>
           booking.equipment_id === entry.equipment_id &&
           !booking.actual_return_date &&
@@ -152,11 +169,14 @@ export async function addEquipmentBatchToProject({
 
       if (mergeTarget) {
         await deps.updateBooking(mergeTarget.id, {
-          quantity: mergeTarget.quantity + entry.quantity
+          quantity: mergeTarget.quantity + entry.quantity,
+          project_id: projectId,
+          shipment_id: shipmentId
         });
       } else {
         await deps.createBooking({
           project_id: projectId,
+          shipment_id: shipmentId,
           client_id: clientId,
           equipment_id: entry.equipment_id,
           start_date: start,

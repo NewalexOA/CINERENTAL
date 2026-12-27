@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from loguru import logger
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from backend.core.config import settings
@@ -20,6 +21,7 @@ from backend.models.client import Client, ClientStatus
 from backend.models.core import Base
 from backend.models.equipment import Equipment, EquipmentStatus
 from backend.models.project import Project, ProjectStatus
+from backend.models.shipment import Shipment
 from backend.repositories.booking import BookingRepository
 from backend.repositories.category import CategoryRepository
 from backend.repositories.client import ClientRepository
@@ -27,6 +29,7 @@ from backend.repositories.equipment import EquipmentRepository
 from backend.repositories.project import ProjectRepository
 from backend.schemas import PaymentStatus
 from backend.services.barcode import BarcodeService
+from backend.services.shipment_status import status_for_period
 
 
 async def load_extended_data_from_json(session: AsyncSession) -> None:
@@ -290,6 +293,31 @@ async def load_equipment_from_json(
     return equipment_id_mapping
 
 
+PROJECT_STATUS_ALIASES = {
+    'DRAFT': ProjectStatus.TAILS,
+}
+
+
+def resolve_project_status(raw_status: Any, project_name: str) -> ProjectStatus:
+    """Map a seed-data project status to the current ProjectStatus enum.
+
+    Legacy ``DRAFT`` seeds map to ``TAILS``. An unknown or missing value raises
+    a clear ValueError instead of silently producing an ``ACTIVE`` project.
+    """
+    if not isinstance(raw_status, str) or not raw_status.strip():
+        raise ValueError(
+            f'Unknown project status {raw_status!r} for project {project_name!r}'
+        )
+    normalized = raw_status.strip().upper()
+    normalized = PROJECT_STATUS_ALIASES.get(normalized, normalized)
+    try:
+        return ProjectStatus[normalized]
+    except KeyError as exc:
+        raise ValueError(
+            f'Unknown project status {raw_status!r} for project {project_name!r}'
+        ) from exc
+
+
 async def load_projects_from_json(
     session: AsyncSession,
     projects_data: List[Dict[str, Any]],
@@ -333,7 +361,7 @@ async def load_projects_from_json(
                 if proj_data['end_date']
                 else None
             ),
-            status=getattr(ProjectStatus, proj_data['status'], ProjectStatus.DRAFT),
+            status=resolve_project_status(proj_data.get('status'), proj_data['name']),
             description=proj_data.get('description'),
             notes=proj_data.get('notes'),
         )
@@ -345,6 +373,34 @@ async def load_projects_from_json(
         'Project loading completed. Created mapping for {} projects', len(id_mapping)
     )
     return id_mapping
+
+
+async def _ensure_first_shipment(
+    session: AsyncSession, project_id: int
+) -> tuple[Shipment, Project]:
+    """Return the project's first shipment, creating it when absent."""
+    project = await session.get(Project, project_id)
+    if project is None:
+        raise ValueError(f'Project {project_id} not found')
+    shipment = await session.scalar(
+        select(Shipment).where(Shipment.project_id == project_id, Shipment.number == 1)
+    )
+    if shipment is not None:
+        return shipment, project
+    start = project.start_date or datetime.now(timezone.utc)
+    end = project.end_date or start + timedelta(days=1)
+    shipment = Shipment(
+        project_id=project.id,
+        number=1,
+        name='Отгрузка №1',
+        contact_client_id=project.client_id,
+        start_date=start,
+        end_date=end,
+        status=status_for_period(start, end),
+    )
+    session.add(shipment)
+    await session.flush()
+    return shipment, project
 
 
 async def load_bookings_from_json(
@@ -375,9 +431,15 @@ async def load_bookings_from_json(
         mapped_client_id = client_id_mapping[booking_data['client_id']]
         mapped_equipment_id = equipment_id_mapping[booking_data['equipment_id']]
 
-        # Handle project_id mapping safely
+        # Every booking belongs to a project shipment
         project_id = booking_data.get('project_id')
         mapped_project_id = project_id_mapping.get(project_id) if project_id else None
+        if mapped_project_id is None:
+            logger.warning(
+                'Booking references unknown project_id: {}. Skipping.',
+                project_id,
+            )
+            continue
 
         # Parse dates first for availability check
         try:
@@ -417,11 +479,14 @@ async def load_bookings_from_json(
         payment_key = booking_data.get('payment_status', 'PENDING')
         payment_status = getattr(PaymentStatus, payment_key, PaymentStatus.PENDING)
 
-        # Create booking
+        # Create booking inside the project's first shipment
+        shipment, project = await _ensure_first_shipment(session, mapped_project_id)
         booking = Booking(
             client_id=mapped_client_id,
+            contact_client_id=project.client_id,
             equipment_id=mapped_equipment_id,
             project_id=mapped_project_id,
+            shipment_id=shipment.id,
             start_date=start_date,
             end_date=end_date,
             booking_status=booking_status,
@@ -754,10 +819,25 @@ async def create_bookings(session: AsyncSession) -> None:
         )
         return
 
+    # Create the project and its first shipment for the sample booking
+    project = Project(
+        name='Seed project',
+        client_id=client.id,
+        start_date=start_date,
+        end_date=end_date,
+        status=ProjectStatus.ACTIVE,
+    )
+    session.add(project)
+    await session.flush()
+    shipment, project = await _ensure_first_shipment(session, project.id)
+
     # Create booking with equipment
     booking = Booking(
         client_id=client.id,
+        contact_client_id=project.client_id,
         equipment_id=equipment.id,
+        project_id=project.id,
+        shipment_id=shipment.id,
         booking_status=BookingStatus.CONFIRMED,
         payment_status=PaymentStatus.PENDING,
         start_date=start_date,

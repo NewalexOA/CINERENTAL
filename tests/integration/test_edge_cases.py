@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.exceptions.resource_exceptions import AvailabilityError, NotFoundError
 from backend.exceptions.state_exceptions import StatusTransitionError
+from backend.exceptions.validation_exceptions import DateError
 from backend.models import (
     BookingStatus,
     Client,
@@ -19,6 +20,8 @@ from backend.models import (
     Equipment,
     EquipmentStatus,
     PaymentStatus,
+    Project,
+    Shipment,
 )
 from backend.services import BookingService, ClientService, DocumentService
 from backend.services.equipment import EquipmentService
@@ -43,7 +46,12 @@ class TestBookingEdgeCases:
 
     @async_test
     async def test_booking_date_validation(
-        self, services: Dict[str, Any], test_client: Client, test_equipment: Equipment
+        self,
+        services: Dict[str, Any],
+        test_client: Client,
+        test_equipment: Equipment,
+        test_project: Project,
+        test_shipment: Shipment,
     ) -> None:
         """Test booking date validation edge cases."""
         # Past start date - now allowed
@@ -59,6 +67,8 @@ class TestBookingEdgeCases:
             end_date=datetime.now(timezone.utc) + timedelta(days=1),
             total_amount=total_amount,
             deposit_amount=deposit_amount,
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
         )
 
         # Verify booking was created successfully
@@ -68,7 +78,7 @@ class TestBookingEdgeCases:
         # End date before start date
         start_date = datetime.now(timezone.utc) + timedelta(days=1)
         end_date = start_date - timedelta(hours=1)
-        with pytest.raises(ValueError, match='End date must be after start date'):
+        with pytest.raises(DateError, match='End date must be after start date'):
             await services['booking'].create_booking(
                 client_id=test_client.id,
                 equipment_id=test_equipment.id,
@@ -76,11 +86,13 @@ class TestBookingEdgeCases:
                 end_date=end_date,
                 total_amount=total_amount,
                 deposit_amount=deposit_amount,
+                project_id=test_project.id,
+                shipment_id=test_shipment.id,
             )
 
         # Booking too far in future
         far_future = datetime.now(timezone.utc) + timedelta(days=366)
-        with pytest.raises(ValueError, match='Booking too far in advance'):
+        with pytest.raises(DateError, match='Booking too far in advance'):
             await services['booking'].create_booking(
                 client_id=test_client.id,
                 equipment_id=test_equipment.id,
@@ -88,6 +100,8 @@ class TestBookingEdgeCases:
                 end_date=far_future + timedelta(days=1),
                 total_amount=total_amount,
                 deposit_amount=deposit_amount,
+                project_id=test_project.id,
+                shipment_id=test_shipment.id,
             )
 
 
@@ -96,7 +110,12 @@ class TestDocumentEdgeCases:
 
     @async_test
     async def test_document_status_transitions(
-        self, services: Dict[str, Any], test_client: Client, test_equipment: Equipment
+        self,
+        services: Dict[str, Any],
+        test_client: Client,
+        test_equipment: Equipment,
+        test_project: Project,
+        test_shipment: Shipment,
     ) -> None:
         """Test document status transition edge cases."""
         # Create booking and document
@@ -112,6 +131,8 @@ class TestDocumentEdgeCases:
             end_date=end_date,
             total_amount=total_amount,
             deposit_amount=deposit_amount,
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
         )
 
         # Create document
@@ -164,7 +185,12 @@ class TestEquipmentEdgeCases:
 
     @async_test
     async def test_equipment_availability_edge_cases(
-        self, services: Dict[str, Any], test_client: Client, test_equipment: Equipment
+        self,
+        services: Dict[str, Any],
+        test_client: Client,
+        test_equipment: Equipment,
+        test_project: Project,
+        test_shipment: Shipment,
     ) -> None:
         """Test equipment availability edge cases."""
         # Create booking that ends exactly when another starts
@@ -180,6 +206,8 @@ class TestEquipmentEdgeCases:
             end_date=end1,
             total_amount=total_amount,
             deposit_amount=deposit_amount,
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
         )
 
         # This should succeed (back-to-back bookings allowed)
@@ -190,6 +218,8 @@ class TestEquipmentEdgeCases:
             end_date=end1 + timedelta(days=1),
             total_amount=total_amount,
             deposit_amount=deposit_amount,
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
         )
 
         assert booking1.id != booking2.id
@@ -287,7 +317,12 @@ class TestSoftDelete:
 
     @async_test
     async def test_delete_with_relations(
-        self, services: Dict[str, Any], test_client: Client, test_equipment: Equipment
+        self,
+        services: Dict[str, Any],
+        test_client: Client,
+        test_equipment: Equipment,
+        test_project: Project,
+        test_shipment: Shipment,
     ) -> None:
         """Test soft delete with related records."""
         # Create booking
@@ -300,6 +335,8 @@ class TestSoftDelete:
             end_date=end_date,
             total_amount=300.0,
             deposit_amount=200.0,
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
         )
 
         # Create document
@@ -393,7 +430,12 @@ class TestEquipmentStatus:
 
     @async_test
     async def test_booking_with_status_changes(
-        self, services: Dict[str, Any], test_client: Client, test_equipment: Equipment
+        self,
+        services: Dict[str, Any],
+        test_client: Client,
+        test_equipment: Equipment,
+        test_project: Project,
+        test_shipment: Shipment,
     ) -> None:
         """Test booking interactions with equipment status changes."""
         start_date = datetime.now(timezone.utc) + timedelta(days=1)
@@ -407,6 +449,8 @@ class TestEquipmentStatus:
             end_date=end_date,
             total_amount=300.0,
             deposit_amount=200.0,
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
         )
 
         # Equipment should be marked as rented when booking becomes active
@@ -434,7 +478,12 @@ class TestEquipmentStatus:
 
     @async_test
     async def test_booking_unavailable_equipment(
-        self, services: Dict[str, Any], test_client: Client, test_equipment: Equipment
+        self,
+        services: Dict[str, Any],
+        test_client: Client,
+        test_equipment: Equipment,
+        test_project: Project,
+        test_shipment: Shipment,
     ) -> None:
         """Test that unavailable equipment cannot be booked."""
         start_date = datetime.now(timezone.utc) + timedelta(days=1)
@@ -458,6 +507,8 @@ class TestEquipmentStatus:
                 end_date=end_date,
                 total_amount=300.0,
                 deposit_amount=200.0,
+                project_id=test_project.id,
+                shipment_id=test_shipment.id,
             )
 
         # Set equipment to broken
@@ -478,6 +529,8 @@ class TestEquipmentStatus:
                 end_date=end_date,
                 total_amount=300.0,
                 deposit_amount=200.0,
+                project_id=test_project.id,
+                shipment_id=test_shipment.id,
             )
 
         # Set equipment to retired
@@ -498,4 +551,6 @@ class TestEquipmentStatus:
                 end_date=end_date,
                 total_amount=300.0,
                 deposit_amount=200.0,
+                project_id=test_project.id,
+                shipment_id=test_shipment.id,
             )

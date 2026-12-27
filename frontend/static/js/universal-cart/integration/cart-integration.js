@@ -471,13 +471,18 @@ async function executeCartAction(options = {}) {
             return false;
         }
 
-        // Execute cart action using cart's executeAction method
+        if (!projectData.shipmentId) {
+            showToast('Создайте отгрузку', 'warning');
+            return false;
+        }
+
         const actionConfig = {
             type: 'add_to_project',
             projectId: projectData.projectId,
+            shipmentId: projectData.shipmentId,
             clientId: projectData.clientId,
-            startDate: bookingDates.startDate,
-            endDate: bookingDates.endDate,
+            startDate: bookingDates.startDate || projectData.shipmentStartDate,
+            endDate: bookingDates.endDate || projectData.shipmentEndDate,
             ...options
         };
 
@@ -525,16 +530,27 @@ function getProjectDataFromPage() {
             clientId = window.projectData.client.id;
         }
 
+        const shipments = Array.isArray(window.projectData?.shipments)
+            ? window.projectData.shipments
+            : [];
+        const shipment = shipments.find((item) => item.number === 1) || null;
+
         return {
             projectId,
-            clientId
+            clientId,
+            shipmentId: shipment ? shipment.id : null,
+            shipmentStartDate: shipment ? shipment.start_date : null,
+            shipmentEndDate: shipment ? shipment.end_date : null
         };
 
     } catch (error) {
         console.error('[CartIntegration] Failed to get project data:', error);
         return {
             projectId: null,
-            clientId: null
+            clientId: null,
+            shipmentId: null,
+            shipmentStartDate: null,
+            shipmentEndDate: null
         };
     }
 }

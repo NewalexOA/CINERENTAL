@@ -21,8 +21,10 @@ from backend.models import (
     PaymentStatus,
     Project,
     ProjectStatus,
+    Shipment,
+    ShipmentStatus,
 )
-from backend.repositories.base import BaseRepository
+from backend.repositories.booking import BookingRepository
 from backend.repositories.project import ProjectRepository
 
 FIRST_RETURN_DATE = datetime(2026, 5, 10, 9, 0, tzinfo=timezone.utc)
@@ -78,20 +80,46 @@ async def create_equipment(
     return equipment
 
 
+async def create_shipment(
+    db_session: AsyncSession,
+    client: Client,
+    project: Project,
+    number: int = 1,
+) -> Shipment:
+    """Create a shipment inside the project."""
+    start_date = datetime.now(timezone.utc) + timedelta(days=1)
+    shipment = Shipment(
+        project_id=project.id,
+        number=number,
+        name=f'Deletion atomicity shipment {uuid4().hex[:8]}',
+        contact_client_id=client.id,
+        start_date=start_date,
+        end_date=start_date + timedelta(days=3),
+        status=ShipmentStatus.ACTIVE,
+    )
+    db_session.add(shipment)
+    await db_session.commit()
+    await db_session.refresh(shipment)
+    return shipment
+
+
 async def create_booking(
     db_session: AsyncSession,
     client: Client,
     equipment: Equipment,
     project: Project,
+    shipment: Shipment,
     status: BookingStatus,
     actual_return_date: Optional[datetime],
 ) -> Booking:
-    """Create a booking linked to the project."""
+    """Create a booking linked to the project and shipment."""
     start_date = datetime.now(timezone.utc) + timedelta(days=1)
     booking = Booking(
         client_id=client.id,
         equipment_id=equipment.id,
         project_id=project.id,
+        shipment_id=shipment.id,
+        contact_client_id=client.id,
         start_date=start_date,
         end_date=start_date + timedelta(days=3),
         booking_status=status,
@@ -111,7 +139,12 @@ async def load_state(
     project_ids: List[int],
     booking_ids: List[int],
     equipment_ids: List[int],
-) -> Tuple[Dict[int, Project], Dict[int, Booking], Dict[int, Equipment]]:
+) -> Tuple[
+    Dict[int, Project],
+    Dict[int, Booking],
+    Dict[int, Equipment],
+    Dict[int, Shipment],
+]:
     """Read project state in a fresh PostgreSQL session."""
     session_factory = async_sessionmaker(engine)
     async with session_factory() as session:
@@ -124,51 +157,27 @@ async def load_state(
         equipments_result = await session.scalars(
             select(Equipment).where(Equipment.id.in_(equipment_ids))
         )
+        shipments_result = await session.scalars(
+            select(Shipment).where(Shipment.project_id.in_(project_ids))
+        )
         projects = {project.id: project for project in projects_result.all()}
         bookings = {booking.id: booking for booking in bookings_result.all()}
         equipments = {equipment.id: equipment for equipment in equipments_result.all()}
+        shipments = {shipment.id: shipment for shipment in shipments_result.all()}
     assert set(projects) == set(project_ids)
-    return projects, bookings, equipments
+    return projects, bookings, equipments, shipments
 
 
-def make_failing_second_soft_delete() -> Tuple[Any, Dict[str, Any]]:
-    """Wrap BaseRepository.soft_delete to raise on its second call."""
-    original_soft_delete = BaseRepository.soft_delete
-    calls: Dict[str, Any] = {'count': 0, 'commit_args': []}
+def make_failing_booking_soft_delete() -> Tuple[Any, Dict[str, Any]]:
+    """Wrap BookingRepository.soft_delete_for_project to fail after shipments."""
 
-    async def soft_delete(
-        repository: BaseRepository[Any],
-        entity_id: Any,
-        commit: bool = True,
-    ) -> Any:
-        calls['count'] += 1
-        calls['commit_args'].append(commit)
-        if calls['count'] == 2:
-            raise RuntimeError('injected second soft_delete failure')
-        if commit:
-            return await original_soft_delete(repository, entity_id)
-        return await original_soft_delete(repository, entity_id, commit=False)
+    async def soft_delete_for_project(
+        repository: BookingRepository,
+        project_id: int,
+    ) -> int:
+        raise RuntimeError('injected booking soft_delete failure')
 
-    return soft_delete, calls
-
-
-def make_recording_soft_delete() -> Tuple[Any, Dict[str, Any]]:
-    """Wrap BaseRepository.soft_delete to record the commit flag."""
-    original_soft_delete = BaseRepository.soft_delete
-    calls: Dict[str, Any] = {'count': 0, 'commit_args': []}
-
-    async def soft_delete(
-        repository: BaseRepository[Any],
-        entity_id: Any,
-        commit: bool = True,
-    ) -> Any:
-        calls['count'] += 1
-        calls['commit_args'].append(commit)
-        if commit:
-            return await original_soft_delete(repository, entity_id)
-        return await original_soft_delete(repository, entity_id, commit=False)
-
-    return soft_delete, calls
+    return soft_delete_for_project, {'count': 1}
 
 
 def make_project_delete_probe(
@@ -207,6 +216,7 @@ class TestProjectDeletionAtomicityFailure:
     ) -> None:
         """A failure on the second booking leaves project and bookings intact."""
         project = await create_project(db_session, test_client)
+        shipment = await create_shipment(db_session, test_client, project)
         equipment_one = await create_equipment(db_session)
         equipment_two = await create_equipment(db_session)
         booking_one = await create_booking(
@@ -214,6 +224,7 @@ class TestProjectDeletionAtomicityFailure:
             test_client,
             equipment_one,
             project,
+            shipment,
             BookingStatus.ACTIVE,
             FIRST_RETURN_DATE,
         )
@@ -222,11 +233,13 @@ class TestProjectDeletionAtomicityFailure:
             test_client,
             equipment_two,
             project,
+            shipment,
             BookingStatus.CONFIRMED,
             SECOND_RETURN_DATE,
         )
 
         project_id = project.id
+        shipment_id = shipment.id
         expected_project_status = project.status
         expected_bookings = {
             booking.id: (
@@ -245,21 +258,23 @@ class TestProjectDeletionAtomicityFailure:
 
         commit_spy = AsyncMock(wraps=db_session.commit)
         rollback_spy = AsyncMock(wraps=db_session.rollback)
-        failing_soft_delete, calls = make_failing_second_soft_delete()
+        failing_booking_soft_delete, _ = make_failing_booking_soft_delete()
 
         with (
             patch.object(db_session, 'commit', commit_spy),
             patch.object(db_session, 'rollback', rollback_spy),
-            patch.object(BaseRepository, 'soft_delete', failing_soft_delete),
+            patch.object(
+                BookingRepository,
+                'soft_delete_for_project',
+                failing_booking_soft_delete,
+            ),
         ):
             with pytest.raises(
-                RuntimeError, match='injected second soft_delete failure'
+                RuntimeError, match='injected booking soft_delete failure'
             ):
                 await async_client.delete(f'/api/v1/projects/{project_id}')
 
-        assert calls['count'] == 2
-
-        projects, booking_states, equipment_states = await load_state(
+        projects, booking_states, equipment_states, shipment_states = await load_state(
             engine,
             [project_id],
             booking_ids,
@@ -268,6 +283,7 @@ class TestProjectDeletionAtomicityFailure:
         project_state = projects[project_id]
         assert project_state.deleted_at is None
         assert project_state.status == expected_project_status
+        assert shipment_states[shipment_id].deleted_at is None
         for booking_id, (
             booking_status,
             deleted_at,
@@ -282,7 +298,6 @@ class TestProjectDeletionAtomicityFailure:
 
         assert commit_spy.await_count == 0
         assert rollback_spy.await_count == 1
-        assert calls['commit_args'] == [False, False]
 
 
 class TestProjectDeletionAtomicitySuccess:
@@ -303,6 +318,8 @@ class TestProjectDeletionAtomicitySuccess:
         other_project = await create_project(
             db_session, test_client, description='Other project description'
         )
+        target_shipment = await create_shipment(db_session, test_client, project)
+        other_shipment = await create_shipment(db_session, test_client, other_project)
         target_equipment_one = await create_equipment(db_session)
         target_equipment_two = await create_equipment(db_session)
         other_equipment = await create_equipment(db_session)
@@ -311,6 +328,7 @@ class TestProjectDeletionAtomicitySuccess:
             test_client,
             target_equipment_one,
             project,
+            target_shipment,
             BookingStatus.ACTIVE,
             FIRST_RETURN_DATE,
         )
@@ -319,6 +337,7 @@ class TestProjectDeletionAtomicitySuccess:
             test_client,
             target_equipment_two,
             project,
+            target_shipment,
             BookingStatus.CONFIRMED,
             SECOND_RETURN_DATE,
         )
@@ -327,6 +346,7 @@ class TestProjectDeletionAtomicitySuccess:
             test_client,
             other_equipment,
             other_project,
+            other_shipment,
             BookingStatus.ACTIVE,
             FIRST_RETURN_DATE,
         )
@@ -371,28 +391,24 @@ class TestProjectDeletionAtomicitySuccess:
 
         commit_spy = AsyncMock(wraps=db_session.commit)
         rollback_spy = AsyncMock(wraps=db_session.rollback)
-        recording_soft_delete, calls = make_recording_soft_delete()
         delete_probe, observed = make_project_delete_probe(commit_spy, rollback_spy)
 
         with (
             patch.object(db_session, 'commit', commit_spy),
             patch.object(db_session, 'rollback', rollback_spy),
-            patch.object(BaseRepository, 'soft_delete', recording_soft_delete),
             patch.object(ProjectRepository, 'delete', delete_probe),
         ):
             response = await async_client.delete(f'/api/v1/projects/{project_id}')
 
         assert response.status_code == 200, response.text
         assert response.json() is True
-        assert calls['count'] == 2
-        assert calls['commit_args'] == [False, False]
         assert observed['calls'] == 1
         assert observed['commit_delta'] == 0
         assert observed['rollback_delta'] == 0
         assert commit_spy.await_count == 1
         assert rollback_spy.await_count == 0
 
-        projects, booking_states, equipment_states = await load_state(
+        projects, booking_states, equipment_states, shipment_states = await load_state(
             engine,
             [project_id, other_project_id],
             all_booking_ids,
@@ -406,6 +422,8 @@ class TestProjectDeletionAtomicitySuccess:
         assert stored_other_project.deleted_at is None
         for field, expected_value in expected_other_project_fields.items():
             assert getattr(stored_other_project, field) == expected_value
+        assert shipment_states[target_shipment.id].deleted_at is not None
+        assert shipment_states[other_shipment.id].deleted_at is None
         for booking_id, (
             booking_status,
             return_date,
@@ -424,7 +442,8 @@ class TestProjectDeletionAtomicitySuccess:
             assert equipment_states[equipment_id].status == equipment_status
 
         repeated_response = await async_client.delete(f'/api/v1/projects/{project_id}')
-        assert repeated_response.status_code == 404
+        assert repeated_response.status_code == 200, repeated_response.text
+        assert repeated_response.json() is True
 
     @pytest.mark.asyncio
     async def test_project_without_bookings_is_deleted_in_one_commit(
@@ -451,5 +470,5 @@ class TestProjectDeletionAtomicitySuccess:
         assert commit_spy.await_count == 1
         assert rollback_spy.await_count == 0
 
-        projects, _, _ = await load_state(engine, [project_id], [], [])
+        projects, _, _, _ = await load_state(engine, [project_id], [], [])
         assert projects[project_id].deleted_at is not None

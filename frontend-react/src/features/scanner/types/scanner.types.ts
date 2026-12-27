@@ -3,6 +3,8 @@
  * Types for scan sessions, equipment items, and scanner state
  */
 
+import type { Booking } from '../../../services/bookings';
+
 // ============================================================================
 // Session Item Types
 // ============================================================================
@@ -135,17 +137,13 @@ export interface EquipmentTimelineEntry {
 }
 
 /**
- * Equipment booking for history display
+ * Equipment booking for history display.
+ *
+ * The scanner panel and EquipmentDetailsPage share the same
+ * `equipment.history(id)` cache key and backend response, so this is the
+ * exact shared Booking shape rather than a drifting duplicate interface.
  */
-export interface EquipmentBooking {
-  id: number;
-  project_id: number;
-  project_name: string;
-  client_name: string;
-  start_date: string;
-  end_date: string;
-  status: string;
-}
+export type EquipmentBooking = Booking;
 
 // ============================================================================
 // Panel State Types

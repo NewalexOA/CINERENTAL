@@ -265,7 +265,17 @@ export function useSessionSync({
     }, SCANNER_CONSTANTS.SYNC_DEBOUNCE_MS);
 
     return () => clearTimeout(timeoutId);
-  }, [enableAutoSync, session?.updatedAt, performSync, isDirty, session?.id, rescheduleVersion]);
+    // Re-arm the debounce only on relevant session fields and an explicit
+    // reschedule; depending on the whole session object would restart the
+    // timer on every render.
+  }, [
+    enableAutoSync,
+    session?.updatedAt,
+    performSync,
+    isDirty,
+    session?.id,
+    rescheduleVersion,
+  ]);
 
   /**
    * Sync on beforeunload

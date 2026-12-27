@@ -58,11 +58,13 @@ import { toast } from 'sonner';
 import { PaginationControls } from '../../../components/ui/pagination-controls';
 import { format, parseISO } from 'date-fns';
 import { DATE_FORMAT } from '../../../lib/date-formats';
+import { queryKeys } from '@/lib/queryKeys';
 import { cn } from '../../../lib/utils';
 import { useDebounce } from '../../../hooks/useDebounce';
 import { useUrlState } from '../../../hooks/useUrlState';
 import { useLocalStorage } from '../../../hooks/useLocalStorage';
 import { ProjectStatusBadge } from '../components/ProjectStatusBadge';
+import { resolveProjectPeriod } from '../utils/projectPeriod';
 import {
   getProjectPaymentStatusPresentation,
   projectPaymentStatusPresentation,
@@ -84,11 +86,61 @@ const projectsUrlSchema = {
 } as const;
 
 const statusOrder = [
-  ProjectStatus.DRAFT,
+  ProjectStatus.TAILS,
   ProjectStatus.ACTIVE,
   ProjectStatus.COMPLETED,
   ProjectStatus.CANCELLED
 ];
+
+const PROJECT_GROUP_DEFAULTS: Record<string, boolean> = {
+  TAILS: true,
+  ACTIVE: true,
+  COMPLETED: false,
+  CANCELLED: false,
+};
+
+/**
+ * Normalize saved card-group expansion keys. Older builds stored the first
+ * group as `DRAFT`; map it to `TAILS` unless `TAILS` is already present.
+ */
+function normalizeProjectGroupExpanded(
+  stored: Record<string, boolean>,
+): Record<string, boolean> {
+  const normalized: Record<string, boolean> = { ...PROJECT_GROUP_DEFAULTS };
+  for (const key of Object.keys(PROJECT_GROUP_DEFAULTS)) {
+    if (typeof stored[key] === 'boolean') normalized[key] = stored[key];
+  }
+  if (typeof stored.TAILS !== 'boolean' && typeof stored.DRAFT === 'boolean') {
+    normalized.TAILS = stored.DRAFT;
+  }
+  return normalized;
+}
+
+/**
+ * Older builds stored the first status as `DRAFT` in the saved filters and
+ * URLs; map it to the current `TAILS` value before querying the API.
+ */
+function normalizeProjectStatusFilter(value: string): string {
+  return value.trim().toUpperCase() === 'DRAFT' ? ProjectStatus.TAILS : value;
+}
+
+function formatProjectPeriod(
+  start: string | null | undefined,
+  end: string | null | undefined
+): string {
+  if (!start || !end) return '—';
+  try {
+    return `${format(parseISO(start), DATE_FORMAT)} - ${format(parseISO(end), DATE_FORMAT)}`;
+  } catch {
+    return '—';
+  }
+}
+
+function periodSortValue(value: string | null | undefined): number {
+  if (!value) return Number.MAX_SAFE_INTEGER;
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? Number.MAX_SAFE_INTEGER : parsed;
+}
 
 function PaymentStatusDot({ status }: { status: ProjectPaymentStatus }) {
   const presentation = getProjectPaymentStatusPresentation(status);
@@ -96,7 +148,7 @@ function PaymentStatusDot({ status }: { status: ProjectPaymentStatus }) {
   return (
     <span
       role="img"
-      aria-label={`Оплата: ${presentation.label}`}
+      aria-label={presentation.label}
       className={cn('h-3 w-3 shrink-0 rounded-full', presentation.dotClassName)}
       title={presentation.label}
     />
@@ -109,6 +161,7 @@ interface ProjectCardProps {
 }
 
 function ProjectCard({ project, onNavigate }: ProjectCardProps) {
+  const period = resolveProjectPeriod(project);
   return (
     <Card
       className="cursor-pointer hover:shadow-md transition-shadow h-full"
@@ -134,9 +187,7 @@ function ProjectCard({ project, onNavigate }: ProjectCardProps) {
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1 text-[0.625rem] text-muted-foreground">
             <Calendar className="h-3 w-3" />
-            <span>
-              {format(parseISO(project.start_date), DATE_FORMAT)} - {format(parseISO(project.end_date), DATE_FORMAT)}
-            </span>
+            <span>{formatProjectPeriod(period.start, period.end)}</span>
           </div>
           {project.payment_status && <PaymentStatusDot status={project.payment_status} />}
         </div>
@@ -191,7 +242,15 @@ export default function ProjectsPage() {
   const { values: urlState, setParams } = useUrlState(projectsUrlSchema, {
     storageKey: 'projects-filters',
   });
-  const { page, size, status, paymentStatus, clientId, clientName: selectedClientName } = urlState;
+  const { page, size, paymentStatus, clientId, clientName: selectedClientName } = urlState;
+  const status = normalizeProjectStatusFilter(urlState.status);
+
+  // Rewrite legacy `DRAFT` from a saved filter or URL to `TAILS` once.
+  useEffect(() => {
+    if (urlState.status !== status) {
+      setParams({ status });
+    }
+  }, [urlState.status, status, setParams]);
 
   const [searchInput, setSearchInput] = useState(urlState.search);
   const debouncedSearch = useDebounce(searchInput, 300);
@@ -220,9 +279,12 @@ export default function ProjectsPage() {
     const saved = localStorage.getItem(VIEW_STORAGE_KEY);
     return (saved === 'card' || saved === 'table') ? saved : 'table';
   });
-  const [groupExpanded, setGroupExpanded] = useLocalStorage<Record<string, boolean>>(
-    'projects-card-groups',
-    { DRAFT: true, ACTIVE: true, COMPLETED: false, CANCELLED: false }
+  const [storedGroupExpanded, setStoredGroupExpanded] = useLocalStorage<
+    Record<string, boolean>
+  >('projects-card-groups', PROJECT_GROUP_DEFAULTS);
+  const groupExpanded = useMemo(
+    () => normalizeProjectGroupExpanded(storedGroupExpanded),
+    [storedGroupExpanded],
   );
 
   useEffect(() => {
@@ -231,7 +293,7 @@ export default function ProjectsPage() {
 
   // Fetch clients for filter dropdown with server-side search
   const { data: clients, isFetching: isFetchingClients, isError: isClientsError } = useQuery({
-    queryKey: ['clients-search', debouncedClientSearch],
+    queryKey: queryKeys.clients.search(debouncedClientSearch),
     queryFn: () => clientsService.search({ query: debouncedClientSearch, limit: 20 }),
     placeholderData: keepPreviousData, // Keep previous results while fetching new ones
     enabled: clientPopoverOpen, // Only fetch when popover is open
@@ -239,7 +301,14 @@ export default function ProjectsPage() {
   });
 
   const { data, isLoading, error } = useQuery({
-    queryKey: ['projects', page, size, urlState.search, status, paymentStatus, clientId],
+    queryKey: queryKeys.projects.list({
+      page,
+      size,
+      search: urlState.search,
+      status,
+      paymentStatus,
+      clientId,
+    }),
     queryFn: () => projectsService.getPaginated({
       page,
       size,
@@ -253,7 +322,7 @@ export default function ProjectsPage() {
   const deleteMutation = useMutation({
     mutationFn: (id: number) => projectsService.delete(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['projects'] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.projects.all() });
       toast.success('Проект удален');
     },
     onError: (err) => {
@@ -279,7 +348,11 @@ export default function ProjectsPage() {
     return statusOrder.reduce((acc, statusKey) => {
       acc[statusKey] = data.items
         .filter((p) => p.status === statusKey)
-        .sort((a, b) => new Date(a.start_date).getTime() - new Date(b.start_date).getTime());
+        .sort((a, b) => {
+          const aPeriod = resolveProjectPeriod(a);
+          const bPeriod = resolveProjectPeriod(b);
+          return periodSortValue(aPeriod.start) - periodSortValue(bPeriod.start);
+        });
       return acc;
     }, {} as Record<ProjectStatus, Project[]>);
   }, [data?.items]);
@@ -459,7 +532,9 @@ export default function ProjectsPage() {
                 <TableRow>
                   <TableCell colSpan={5} className="h-24 text-center">Загрузка...</TableCell>
                 </TableRow>
-              ) : data?.items.map((item) => (
+              ) : data?.items.map((item) => {
+                const period = resolveProjectPeriod(item);
+                return (
                 <TableRow
                   key={item.id}
                   className="h-8 cursor-pointer hover:bg-muted/50"
@@ -474,7 +549,7 @@ export default function ProjectsPage() {
                   </TableCell>
                   <TableCell className="py-1">
                     <div className="text-[0.625rem] whitespace-nowrap">
-                      {format(parseISO(item.start_date), DATE_FORMAT)} - {format(parseISO(item.end_date), DATE_FORMAT)}
+                      {formatProjectPeriod(period.start, period.end)}
                     </div>
                   </TableCell>
                   <TableCell className="py-1">
@@ -497,7 +572,8 @@ export default function ProjectsPage() {
                     </div>
                   </TableCell>
                 </TableRow>
-              ))}
+                );
+              })}
               {!isLoading && data?.items.length === 0 && (
                 <TableRow>
                   <TableCell colSpan={5} className="h-24 text-center">
@@ -529,7 +605,14 @@ export default function ProjectsPage() {
                 projects={groupedProjects[statusKey] || []}
                 onNavigate={handleNavigate}
                 isOpen={groupExpanded[statusKey] ?? true}
-                onOpenChange={(open) => setGroupExpanded(prev => ({ ...prev, [statusKey]: open }))}
+                onOpenChange={(open) =>
+                  setStoredGroupExpanded((prev) =>
+                    normalizeProjectGroupExpanded({
+                      ...normalizeProjectGroupExpanded(prev),
+                      [statusKey]: open,
+                    }),
+                  )
+                }
               />
             ))
           )}

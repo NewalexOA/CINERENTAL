@@ -485,6 +485,7 @@ class UniversalCart {
             const config = {
                 type: actionConfig.type || this.config.type,
                 projectId: actionConfig.projectId,
+                shipmentId: actionConfig.shipmentId,
                 clientId: actionConfig.clientId,
                 startDate: actionConfig.startDate,
                 endDate: actionConfig.endDate,
@@ -495,6 +496,14 @@ class UniversalCart {
 
             if (!config.clientId) {
                 throw new Error('Client ID is required for booking creation');
+            }
+
+            if (!config.projectId) {
+                throw new Error('Project ID is required for booking creation');
+            }
+
+            if (!config.shipmentId) {
+                throw new Error('Shipment ID is required for booking creation');
             }
 
             if (!config.startDate || !config.endDate) {
@@ -689,10 +698,10 @@ class UniversalCart {
      */
     async _executeBookingCreation(bookingsData, config) {
         try {
-            let url = '/api/v1/bookings/batch';
-            if (config.projectId) {
-                url += `?project_id=${config.projectId}`;
-            }
+            const params = new URLSearchParams();
+            params.append('project_id', config.projectId);
+            params.append('shipment_id', config.shipmentId);
+            const url = `/api/v1/bookings/batch?${params.toString()}`;
 
             const response = await fetch(url, {
                 method: 'POST',

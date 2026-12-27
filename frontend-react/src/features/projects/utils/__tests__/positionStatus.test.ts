@@ -32,6 +32,11 @@ describe('formatReturnDate', () => {
     expect(formatReturnDate('2026-05-17')).toBe('17.05.2026');
   });
 
+  it('renders the accepted return date as DD.MM.YYYY', () => {
+    expect(formatReturnDate('2026-12-26T21:00:00+00:00')).toBe('27.12.2026');
+    expect(formatReturnDate('2026-12-27T00:00:00+00:00')).toBe('27.12.2026');
+  });
+
   it('returns null for an unparseable value', () => {
     expect(formatReturnDate('not-a-date')).toBeNull();
   });
@@ -74,6 +79,16 @@ describe('getPositionStatus', () => {
     ).toEqual({ label: 'Возвращено, 17.05.2026', tone: 'success' });
   });
 
+  it('formats the acceptance date 27.12.2026 as «Возвращено, 27.12.2026»', () => {
+    expect(
+      getPositionStatus(
+        ProjectStatus.ACTIVE,
+        BookingStatus.COMPLETED,
+        '2026-12-27T00:00:00+00:00',
+      ),
+    ).toEqual({ label: 'Возвращено, 27.12.2026', tone: 'success' });
+  });
+
   it('lets a filled date win over a cancelled project', () => {
     expect(
       getPositionStatus(ProjectStatus.CANCELLED, BookingStatus.COMPLETED, RETURNED_AT),
@@ -112,9 +127,9 @@ describe('getPositionStatus', () => {
     ).toEqual({ label: 'В аренде', tone: 'info' });
   });
 
-  it('reports a draft project position as rented', () => {
+  it('reports a TAILS project position as rented', () => {
     expect(
-      getPositionStatus(ProjectStatus.DRAFT, BookingStatus.PENDING, undefined),
+      getPositionStatus(ProjectStatus.TAILS, BookingStatus.PENDING, undefined),
     ).toEqual({ label: 'В аренде', tone: 'info' });
   });
 

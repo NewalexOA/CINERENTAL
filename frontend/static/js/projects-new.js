@@ -10,33 +10,15 @@
 
 // Import API client
 import { api } from './utils/api.js';
-import { DATERANGEPICKER_LOCALE } from './utils/common.js';
+import { DATERANGEPICKER_LOCALE, showToast } from './utils/common.js';
 import { clampStartIfDateOnly, clampEndIfDateOnly, toApiIso } from './utils/datetime.js';
+import { formatProjectDateTime } from './projects-common.js';
+import { scanStorage } from './scan-storage.js';
 
 // State variables
 let selectedEquipment = [];
 let equipmentCatalog = [];
 let sessionData = null;
-
-// Helper functions for formatting - use globals or locals appropriately
-const projectFormatDate = typeof window.formatDate === 'function' ? window.formatDate :
-                  (typeof formatProjectDate === 'function' ? formatProjectDate :
-                   date => new Date(date).toLocaleDateString('ru-RU'));
-
-const toast = typeof window.showToast === 'function' ? window.showToast :
-            (typeof showProjectToast === 'function' ? showProjectToast :
-             (msg, type) => { alert(`${type.toUpperCase()}: ${msg}`); });
-
-// Helper function that uses global formatCurrency without redeclaring it
-function formatCurrencyValue(amount) {
-    if (typeof window.formatCurrency === 'function') {
-        return window.formatCurrency(amount);
-    } else if (typeof formatProjectCurrency === 'function') {
-        return formatProjectCurrency(amount);
-    } else {
-        return new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB' }).format(amount);
-    }
-}
 
 // Initialize page
 document.addEventListener('DOMContentLoaded', () => {
@@ -101,7 +83,7 @@ async function loadClients() {
         }
     } catch (error) {
         console.error('Error loading clients:', error);
-        toast('Ошибка загрузки списка клиентов', 'danger');
+        showToast('Ошибка загрузки списка клиентов', 'danger');
     }
 }
 
@@ -143,7 +125,7 @@ async function loadEquipmentCatalog() {
         // No need to render list or categories here anymore
     } catch (error) {
         console.error('Error loading equipment catalog:', error);
-        toast('Ошибка загрузки каталога оборудования', 'danger');
+        showToast('Ошибка загрузки каталога оборудования', 'danger');
     }
 }
 
@@ -247,17 +229,29 @@ function updateEquipmentTable() {
 /**
  * Save project data to session storage
  */
+function getSelectedProjectDates() {
+    const inputValue = $('#projectDates').val();
+    const dateRange = $('#projectDates').data('daterangepicker');
+    if (!inputValue || !dateRange?.startDate?.isValid() || !dateRange?.endDate?.isValid()) {
+        return null;
+    }
+    return {
+        startDate: dateRange.startDate,
+        endDate: dateRange.endDate
+    };
+}
+
 function saveSessionData() {
     const formData = new FormData(document.getElementById('newProjectForm'));
-    const dateRange = $('#projectDates').data('daterangepicker');
+    const projectDates = getSelectedProjectDates();
 
     const sessionData = {
         name: formData.get('name') || '',
         client_id: formData.get('client_id') || '',
         description: formData.get('description') || '',
         notes: formData.get('notes') || '',
-        start_date: dateRange?.startDate?.isValid() ? toApiIso(clampStartIfDateOnly(dateRange.startDate)) : null,
-        end_date: dateRange?.endDate?.isValid() ? toApiIso(clampEndIfDateOnly(dateRange.endDate)) : null,
+        start_date: projectDates ? toApiIso(clampStartIfDateOnly(projectDates.startDate)) : null,
+        end_date: projectDates ? toApiIso(clampEndIfDateOnly(projectDates.endDate)) : null,
         bookings: selectedEquipment.map(item => ({
             equipment_id: item.id,
             equipment_name: item.name,
@@ -265,8 +259,8 @@ function saveSessionData() {
             category: item.category,
             serial_number: item.serial_number,
             quantity: item.quantity || 1,
-            start_date: item.booking_start || dateRange?.startDate?.format('YYYY-MM-DD') || null,
-            end_date: item.booking_end || dateRange?.endDate?.format('YYYY-MM-DD') || null
+            start_date: item.booking_start || (projectDates ? projectDates.startDate.format('YYYY-MM-DD') : null),
+            end_date: item.booking_end || (projectDates ? projectDates.endDate.format('YYYY-MM-DD') : null)
         }))
     };
 
@@ -287,13 +281,6 @@ function loadSessionData() {
         const sessionId = urlParams.get('session_id');
 
         if (sessionId) {
-            // Check if scanStorage is available
-            if (typeof scanStorage === 'undefined') {
-                console.warn('scanStorage is not available, trying to load from sessionStorage only');
-                loadProjectDataFromSessionStorage();
-                return;
-            }
-
             // Get scanning data from storage
             const scanSession = scanStorage.getSession(sessionId);
 
@@ -415,26 +402,26 @@ async function saveProject() {
         const result = await api.post('/projects/', payload);
 
         sessionStorage.removeItem('newProjectData');
-        toast('Проект успешно создан', 'success');
+        showToast('Проект успешно создан', 'success');
         setTimeout(() => {
             window.location.href = `/projects/${result.id}`;
         }, 1000);
     } catch (error) {
         console.error('Error creating project:', error);
         hideLoading();
-        toast(`Ошибка при создании проекта: ${error.message}`, 'danger');
+        showToast(`Ошибка при создании проекта: ${error.message}`, 'danger');
     }
 }
 
 /**
- * Save project as draft
+ * Save project with minimal required fields
  */
 async function saveProjectAsDraft() {
     const form = document.getElementById('newProjectForm');
 
     // Validate only required fields
     if (!form.elements.name.value) {
-        toast('Введите название проекта', 'warning');
+        showToast('Введите название проекта', 'warning');
         form.elements.name.focus();
         return;
     }
@@ -444,7 +431,11 @@ async function saveProjectAsDraft() {
         showLoading();
 
         // Create project payload
-        const payload = createProjectPayload('DRAFT');
+        const payload = createProjectPayload('ACTIVE');
+        if (!payload) {
+            hideLoading();
+            return;
+        }
 
         // Send API request
         const result = await api.post('/projects/', payload);
@@ -453,16 +444,16 @@ async function saveProjectAsDraft() {
         sessionStorage.removeItem('newProjectData');
 
         // Show success message
-        toast('Черновик проекта сохранен', 'success');
+        showToast('Проект успешно создан', 'success');
 
         // Redirect to project view
         setTimeout(() => {
             window.location.href = `/projects/${result.id}`;
         }, 1000);
     } catch (error) {
-        console.error('Error saving draft:', error);
+        console.error('Error creating project:', error);
         hideLoading();
-        toast('Ошибка при сохранении черновика', 'danger');
+        showToast('Ошибка при создании проекта', 'danger');
     }
 }
 
@@ -474,7 +465,7 @@ async function saveProjectAsDraft() {
 function createProjectPayload(status) {
     const form = document.getElementById('newProjectForm');
     const formData = new FormData(form);
-    const dateRange = $('#projectDates').data('daterangepicker');
+    const projectDates = getSelectedProjectDates();
 
     const payload = {
         name: formData.get('name'),
@@ -482,14 +473,14 @@ function createProjectPayload(status) {
         description: formData.get('description') || null,
         notes: formData.get('notes') || null,
         status: status,
-        start_date: dateRange?.startDate?.isValid() ? toApiIso(clampStartIfDateOnly(dateRange.startDate)) : null,
-        end_date: dateRange?.endDate?.isValid() ? toApiIso(clampEndIfDateOnly(dateRange.endDate)) : null,
+        start_date: projectDates ? toApiIso(clampStartIfDateOnly(projectDates.startDate)) : null,
+        end_date: projectDates ? toApiIso(clampEndIfDateOnly(projectDates.endDate)) : null,
         bookings: []
     };
 
     selectedEquipment.forEach(item => {
-        const bookingStartDate = item.booking_start || (dateRange?.startDate?.isValid() ? toApiIso(clampStartIfDateOnly(dateRange.startDate)) : null);
-        const bookingEndDate = item.booking_end || (dateRange?.endDate?.isValid() ? toApiIso(clampEndIfDateOnly(dateRange.endDate)) : null);
+        const bookingStartDate = item.booking_start || (projectDates ? toApiIso(clampStartIfDateOnly(projectDates.startDate)) : null);
+        const bookingEndDate = item.booking_end || (projectDates ? toApiIso(clampEndIfDateOnly(projectDates.endDate)) : null);
 
         const booking = {
             equipment_id: parseInt(item.id),
@@ -505,7 +496,7 @@ function createProjectPayload(status) {
     const bookingsWithoutDates = payload.bookings.filter(b => !b.start_date || !b.end_date);
     if (bookingsWithoutDates.length > 0) {
         console.error('Some bookings are missing dates:', bookingsWithoutDates.length, 'items');
-        toast('Ошибка: Не все позиции оборудования имеют установленные даты бронирования.', 'danger');
+        showToast('Ошибка: Не все позиции оборудования имеют установленные даты бронирования.', 'danger');
         return null;
     }
 
@@ -521,31 +512,20 @@ function validateNewProjectForm() {
 
     // Project name
     if (!form.elements.name.value) {
-        toast('Введите название проекта', 'warning');
+        showToast('Введите название проекта', 'warning');
         form.elements.name.focus();
         return false;
     }
 
     // Client selection
     if (!form.elements.client_id.value) {
-        toast('Выберите клиента', 'warning');
+        showToast('Выберите клиента', 'warning');
         form.elements.client_id.focus();
         return false;
     }
 
-    // Date range
-    if (!$('#projectDates').val()) {
-        toast('Выберите период проекта', 'warning');
-        $('#projectDates').focus();
-        return false;
-    }
-
-    // Equipment selection
-    if (selectedEquipment.length === 0) {
-        toast('Добавьте оборудование в проект', 'warning');
-        return false;
-    }
-
+    // Planned dates and equipment are optional: a project can be saved
+    // with only a name and main client (no shipments).
     return true;
 }
 
@@ -599,7 +579,7 @@ function addEquipmentItemEventListeners() {
                     selectedEquipment.splice(index, 1);
                     updateEquipmentTable();
                     saveSessionData();
-                    toast('Оборудование удалено из проекта', 'success');
+                    showToast('Оборудование удалено из проекта', 'success');
                 }
             }
         });
@@ -673,11 +653,15 @@ function addEquipmentItemEventListeners() {
 
 // New function to apply project dates to all equipment items
 async function applyProjectDatesToAllItems() {
-    const projectDateRangePicker = $('#projectDates').data('daterangepicker');
-    if (!projectDateRangePicker || !projectDateRangePicker.startDate || !projectDateRangePicker.endDate) {
-        toast('Сначала выберите период проекта', 'warning');
+    const projectDates = getSelectedProjectDates();
+    if (!projectDates) {
+        showToast('Сначала выберите период проекта', 'warning');
         return;
     }
+    const projectDateRangePicker = {
+        startDate: projectDates.startDate,
+        endDate: projectDates.endDate
+    };
 
     // Apply normalization: keep explicit time, end defaults to 23:59 if date-only
     const projectStartDate = toApiIso(clampStartIfDateOnly(projectDateRangePicker.startDate));
@@ -686,7 +670,7 @@ async function applyProjectDatesToAllItems() {
     const equipmentItemsToCheck = [...selectedEquipment]; // Clone array
 
     if (equipmentItemsToCheck.length === 0) {
-        toast('В проекте нет оборудования для применения дат', 'info');
+        showToast('В проекте нет оборудования для применения дат', 'info');
         return;
     }
 
@@ -739,7 +723,7 @@ async function applyProjectDatesToAllItems() {
         hideLoading(); // Hide loading after all checks
 
         if (conflictsFound.length > 0) {
-            toast(`Найдены конфликты бронирования для ${conflictsFound.length} позиций.`, 'warning');
+            showToast(`Найдены конфликты бронирования для ${conflictsFound.length} позиций.`, 'warning');
 
             displayConflictsInfo(conflictsFound, projectStartDate, projectEndDate);
         } else {
@@ -751,7 +735,7 @@ async function applyProjectDatesToAllItems() {
 
             updateEquipmentTable(); // Re-render table with new dates
             saveSessionData();
-            toast('Даты проекта успешно применены ко всем позициям', 'success');
+            showToast('Даты проекта успешно применены ко всем позициям', 'success');
             hideConflictsInfo();
         }
 
@@ -759,7 +743,7 @@ async function applyProjectDatesToAllItems() {
         // Catch potential errors in the loop setup or general logic
         hideLoading();
         console.error('General error during availability check loop:', error);
-        toast(`Произошла общая ошибка при проверке доступности: ${error.message}`, 'danger');
+        showToast(`Произошла общая ошибка при проверке доступности: ${error.message}`, 'danger');
     }
 }
 
@@ -894,7 +878,7 @@ function openEquipmentPeriodModal(index) {
             saveSessionData();
             modal.hide();
         } else {
-            toast('Выберите период бронирования', 'warning');
+            showToast('Выберите период бронирования', 'warning');
         }
     });
 

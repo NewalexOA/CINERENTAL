@@ -15,6 +15,9 @@ from backend.models import (
     Equipment,
     EquipmentStatus,
     PaymentStatus,
+    Project,
+    Shipment,
+    ShipmentStatus,
 )
 from backend.repositories import EquipmentRepository
 from backend.services import BookingService, CategoryService, ClientService
@@ -108,6 +111,26 @@ class TestBookingService:
         total_amount = float(300.00)
         deposit_amount = float(200.00)  # 20% of replacement cost
 
+        project = Project(
+            name='Test Project',
+            client_id=client.id,
+            start_date=start_date,
+            end_date=end_date,
+        )
+        db_session.add(project)
+        await db_session.flush()
+        shipment = Shipment(
+            project_id=project.id,
+            number=1,
+            name='Отгрузка №1',
+            contact_client_id=client.id,
+            start_date=start_date,
+            end_date=end_date,
+            status=ShipmentStatus.BOOKED,
+        )
+        db_session.add(shipment)
+        await db_session.commit()
+
         return await booking_service.create_booking(
             client_id=client.id,
             equipment_id=equipment.id,
@@ -115,6 +138,8 @@ class TestBookingService:
             end_date=end_date,
             total_amount=total_amount,
             deposit_amount=deposit_amount,
+            project_id=project.id,
+            shipment_id=shipment.id,
             notes='Test booking',
         )
 
@@ -124,6 +149,8 @@ class TestBookingService:
         booking_service: BookingService,
         test_client: Client,
         test_equipment: Equipment,
+        test_project: Project,
+        test_shipment: Shipment,
         db_session: AsyncSession,
     ) -> None:
         """Test creating a new booking."""
@@ -141,6 +168,8 @@ class TestBookingService:
             end_date=end_date,
             total_amount=total_amount,
             deposit_amount=deposit_amount,
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
             notes='Test booking',
         )
 
@@ -169,6 +198,8 @@ class TestBookingService:
                     end_date=end_date,
                     total_amount=total_amount,
                     deposit_amount=deposit_amount,
+                    project_id=test_project.id,
+                    shipment_id=test_shipment.id,
                     notes='Another booking',
                 )
             assert 'not available' in str(excinfo.value)
@@ -179,6 +210,8 @@ class TestBookingService:
         booking_service: BookingService,
         test_client: Client,
         test_equipment: Equipment,
+        test_project: Project,
+        test_shipment: Shipment,
     ) -> None:
         """Test getting a booking by ID."""
         # Create a test booking first
@@ -191,6 +224,8 @@ class TestBookingService:
             end_date=end_date,
             total_amount=300.00,
             deposit_amount=200.00,
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
             notes='Test booking',
         )
 
@@ -220,6 +255,8 @@ class TestBookingService:
         booking_service: BookingService,
         test_client: Client,
         test_equipment: Equipment,
+        test_project: Project,
+        test_shipment: Shipment,
     ) -> None:
         """Test updating a booking."""
         # Create a test booking first
@@ -232,6 +269,8 @@ class TestBookingService:
             end_date=end_date,
             total_amount=300.00,
             deposit_amount=200.00,
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
             notes='Test booking',
         )
 
@@ -423,6 +462,8 @@ class TestBookingService:
         db_session: AsyncSession,
         client: Client,
         equipment: Equipment,
+        test_project: Project,
+        test_shipment: Shipment,
     ) -> None:
         """Test getting bookings by status."""
         # Create a new booking with PENDING status explicitly
@@ -430,6 +471,9 @@ class TestBookingService:
         end_date = start_date + timedelta(days=3)
         pending_booking = Booking(
             client_id=client.id,
+            contact_client_id=client.id,
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
             equipment_id=equipment.id,
             start_date=start_date,
             end_date=end_date,
@@ -472,6 +516,8 @@ class TestBookingService:
         db_session: AsyncSession,
         client: Client,
         equipment: Equipment,
+        test_project: Project,
+        test_shipment: Shipment,
     ) -> None:
         """Test getting overdue bookings."""
         # Create a booking with dates in the past specifically for testing overdue
@@ -482,6 +528,9 @@ class TestBookingService:
         # Create booking directly with past dates (bypassing validation)
         overdue_booking = Booking(
             client_id=client.id,
+            contact_client_id=client.id,
+            project_id=test_project.id,
+            shipment_id=test_shipment.id,
             equipment_id=equipment.id,
             start_date=start_date,
             end_date=end_date,

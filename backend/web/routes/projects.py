@@ -5,8 +5,7 @@ This module contains routes for project management web pages.
 
 import json
 import traceback
-from datetime import datetime, timezone
-from typing import Optional, Tuple, Union
+from typing import Union
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import HTMLResponse
@@ -16,8 +15,6 @@ from starlette.requests import Request
 
 from backend.core.database import get_db
 from backend.core.templates import templates
-from backend.schemas import ClientInfo, EquipmentPrintItem, ProjectResponse
-from backend.services.category import CategoryService
 from backend.services.project import ProjectService
 
 router = APIRouter()
@@ -150,137 +147,4 @@ async def view_project(
                 'project_id': str(project_id),  # Ensure it's a string
                 'error': str(e),
             },
-        )
-
-
-@router.get('/{project_id}/print', response_class=HTMLResponse)
-async def print_project(
-    request: Request,
-    project_id: int,
-    db: AsyncSession = Depends(get_db),
-) -> HTMLResponse:
-    """Render project print form.
-
-    Args:
-        request: FastAPI request object
-        project_id: Project ID
-        db: Database session
-
-    Returns:
-        Rendered template for project print form
-    """
-    logger.debug(f'Request to print project: ID={project_id}')
-    try:
-        project_service = ProjectService(db)
-        category_service = CategoryService(db)
-
-        project = await project_service.get_project(project_id, with_bookings=True)
-        await db.refresh(project, ['client'])
-
-        project_response = ProjectResponse.model_validate(project, from_attributes=True)
-        client_info = ClientInfo(
-            id=project.client.id,
-            name=project.client.name,
-            company=project.client.company or '',
-            phone=project.client.phone or '',
-        )
-
-        equipment_items_data = []
-        total_liability = 0.0
-        show_dates_column = False
-
-        for booking in project.bookings:
-            await db.refresh(booking, ['equipment'])
-            equipment = booking.equipment
-            if not equipment:
-                logger.warning(f'Booking ID {booking.id} has no equipment. Skipping.')
-                continue
-
-            serial_number = getattr(equipment, 'serial_number', None) or ''
-            replacement_cost = getattr(equipment, 'replacement_cost', 0) or 0.0
-            quantity = getattr(booking, 'quantity', 1) or 1
-            booking_liability = replacement_cost * quantity
-
-            # Check if booking dates differ from project dates
-            # (compare only dates, not time)
-            booking_start_date = booking.start_date.date()
-            booking_end_date = booking.end_date.date()
-            project_start_date = project.start_date.date()
-            project_end_date = project.end_date.date()
-
-            has_different_dates = (
-                booking_start_date != project_start_date
-                or booking_end_date != project_end_date
-            )
-
-            # If any equipment has different dates, we need to show the dates column
-            if has_different_dates:
-                show_dates_column = True
-
-            original_direct_category_id = getattr(equipment, 'category_id', None)
-
-            # Correctly call get_print_hierarchy_and_sort_path
-            sort_path, printable_categories = (
-                await category_service.get_print_hierarchy_and_sort_path(
-                    original_direct_category_id
-                )
-            )
-
-            # Correctly initialize EquipmentPrintItem with printable_categories
-            equipment_item_schema = EquipmentPrintItem(
-                id=equipment.id,
-                name=equipment.name,
-                description=getattr(equipment, 'description', None),
-                serial_number=serial_number,
-                liability_amount=replacement_cost,
-                quantity=quantity,
-                printable_categories=printable_categories,
-                start_date=booking.start_date,
-                end_date=booking.end_date,
-                has_different_dates=has_different_dates,
-            )
-
-            # Add sort_path to the dict for sorting
-            item_dict_for_sorting = equipment_item_schema.model_dump()
-            item_dict_for_sorting['sort_path'] = sort_path
-            equipment_items_data.append(item_dict_for_sorting)
-
-            total_liability += booking_liability
-
-        equipment_items_data.sort(key=lambda item: item.get('name', '').lower())
-
-        def serial_sort_key_desc(serial_value: Optional[str]) -> Tuple[int, str]:
-            if serial_value is None or serial_value == '':
-                return (1, ' ')
-            return (0, serial_value.lower())
-
-        equipment_items_data.sort(
-            key=lambda item: serial_sort_key_desc(item.get('serial_number')),
-            reverse=True,
-        )
-
-        equipment_items_data.sort(key=lambda item: item.get('sort_path', []))
-
-        print_data = {
-            'project': project_response.model_dump(),
-            'client': client_info.model_dump(),
-            'equipment': equipment_items_data,
-            'total_items': len(equipment_items_data),
-            'total_liability': total_liability,
-            'generated_at': datetime.now(timezone.utc),
-            'show_dates_column': show_dates_column,
-        }
-
-        return templates.TemplateResponse(
-            request,
-            'print/project.html',
-            {'request': request, **print_data},
-        )
-    except Exception as e:
-        logger.error(f'Error printing project {project_id}: {str(e)}')
-        logger.error(f'Error traceback: {traceback.format_exc()}')
-        return templates.TemplateResponse(
-            request,
-            'print/error.html',
-            {'request': request, 'error': str(e)},
         )

@@ -2,7 +2,9 @@ import type { ReactNode } from 'react';
 import { cn } from '@/lib/utils';
 
 interface PageHeaderProps {
-  title: string;
+  title: ReactNode;
+  /** Plain-text fallback for the heading title attribute. */
+  titleText?: string;
   description?: ReactNode;
   meta?: ReactNode;
   actions?: ReactNode;
@@ -11,16 +13,20 @@ interface PageHeaderProps {
 
 export function PageHeader({
   title,
+  titleText,
   description,
   meta,
   actions,
   className,
 }: PageHeaderProps) {
+  const titleAttribute =
+    titleText ?? (typeof title === 'string' ? title : undefined);
+
   return (
     <header className={cn('@container', className)}>
       <div className="flex flex-col gap-3 @2xl:flex-row @2xl:items-start @2xl:justify-between">
         <div className="min-w-0 space-y-1">
-          <h1 className="truncate text-xl font-semibold tracking-tight text-foreground" title={title}>
+          <h1 className="truncate text-xl font-semibold tracking-tight text-foreground" title={titleAttribute}>
             {title}
           </h1>
           {description ? (

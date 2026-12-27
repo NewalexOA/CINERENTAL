@@ -1,4 +1,4 @@
-"""Integration tests for the project acceptance endpoint."""
+"""Integration tests for the shipment-scoped acceptance endpoint."""
 
 import asyncio
 from datetime import datetime, timedelta, timezone
@@ -9,7 +9,7 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 from httpx import AsyncClient, Response
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -25,6 +25,8 @@ from backend.models import (
     PaymentStatus,
     Project,
     ProjectStatus,
+    Shipment,
+    ShipmentStatus,
 )
 
 ACCEPTANCE_DATE = datetime(2026, 11, 20, 0, 0, tzinfo=timezone.utc)
@@ -97,10 +99,31 @@ async def create_booking_for_acceptance(
 ) -> Booking:
     """Create a booking in the requested acceptance state."""
     start_date = datetime.now(timezone.utc) + timedelta(days=1)
+    shipment = await db_session.scalar(
+        select(Shipment).where(Shipment.project_id == project.id, Shipment.number == 1)
+    )
+    if shipment is None:
+        shipment = Shipment(
+            project_id=project.id,
+            number=1,
+            name='Отгрузка №1',
+            contact_client_id=project.client_id,
+            start_date=project.start_date or start_date,
+            end_date=project.end_date or start_date + timedelta(days=3),
+            status=(
+                ShipmentStatus.COMPLETED
+                if project.status == ProjectStatus.COMPLETED
+                else ShipmentStatus.ACTIVE
+            ),
+        )
+        db_session.add(shipment)
+        await db_session.flush()
     booking = Booking(
         client_id=client.id,
+        contact_client_id=client.id,
         equipment_id=equipment.id,
         project_id=project.id,
+        shipment_id=shipment.id,
         start_date=start_date,
         end_date=start_date + timedelta(days=3),
         booking_status=status,
@@ -126,16 +149,51 @@ async def soft_delete_client(db_session: AsyncSession, client: Client) -> None:
     await db_session.commit()
 
 
+async def ensure_shipment_for_acceptance(
+    db_session: AsyncSession,
+    project: Project,
+    status: ShipmentStatus = ShipmentStatus.ACTIVE,
+) -> Shipment:
+    """Return the project's shipment number 1, creating it if absent."""
+    shipment = await db_session.scalar(
+        select(Shipment).where(Shipment.project_id == project.id, Shipment.number == 1)
+    )
+    if shipment is None:
+        start_date = project.start_date or (
+            datetime.now(timezone.utc) + timedelta(days=1)
+        )
+        shipment = Shipment(
+            project_id=project.id,
+            number=1,
+            name='Отгрузка №1',
+            contact_client_id=project.client_id,
+            start_date=start_date,
+            end_date=project.end_date or start_date + timedelta(days=3),
+            status=status,
+        )
+        db_session.add(shipment)
+        await db_session.commit()
+        await db_session.refresh(shipment)
+    return shipment
+
+
 async def post_acceptance(
     async_client: AsyncClient,
     project_id: int,
     accepted_booking_ids: Optional[list[int]] = None,
     reverted_booking_ids: Optional[list[int]] = None,
     acceptance_date: datetime = ACCEPTANCE_DATE,
+    shipment_id: Optional[int] = None,
 ) -> Response:
-    """Send an acceptance request and return the HTTP response."""
+    """Send a shipment acceptance request and return the HTTP response."""
+    if shipment_id is None:
+        detail = await async_client.get(f'/api/v1/projects/{project_id}')
+        shipments = (
+            detail.json().get('shipments', []) if detail.status_code == 200 else []
+        )
+        shipment_id = shipments[0]['id'] if shipments else 0
     return await async_client.post(
-        f'/api/v1/projects/{project_id}/acceptance',
+        f'/api/v1/projects/{project_id}/shipments/{shipment_id}/acceptance',
         json={
             'acceptance_date': acceptance_date.isoformat(),
             'accepted_booking_ids': accepted_booking_ids or [],
@@ -165,15 +223,14 @@ class TestProjectAcceptanceAPI:
             actual_return_date=PREVIOUS_ACCEPTANCE_DATE,
         )
         path = f'/api/v1/bookings/{booking.id}'
-        for method, url in [('PUT', path), ('PATCH', path + '/status')]:
-            result = await async_client.request(
-                method, url, json={'booking_status': 'ACTIVE'}
-            )
-            assert result.status_code == 400, result.text
-            assert 'откатите возврат' in result.text
-            await db_session.refresh(booking)
-            assert booking.actual_return_date == PREVIOUS_ACCEPTANCE_DATE
-            assert booking.booking_status == BookingStatus.COMPLETED
+        result = await async_client.patch(
+            path + '/status', json={'booking_status': 'ACTIVE'}
+        )
+        assert result.status_code == 400, result.text
+        assert 'откатите возврат' in result.text
+        await db_session.refresh(booking)
+        assert booking.actual_return_date == PREVIOUS_ACCEPTANCE_DATE
+        assert booking.booking_status == BookingStatus.COMPLETED
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -270,7 +327,7 @@ class TestProjectAcceptanceAPI:
         result = await post_acceptance(
             async_client, project.id, reverted_booking_ids=[row.id for row in rows]
         )
-        assert result.status_code == (400 if overlap else 200), result.text
+        assert result.status_code == (409 if overlap else 200), result.text
         for row in rows:
             await db_session.refresh(row)
             assert row.booking_status == (
@@ -379,7 +436,10 @@ class TestProjectAcceptanceAPI:
             )
             bookings.append(booking)
         first, second = bookings
-        path = f'/api/v1/projects/{project.id}/acceptance'
+        path = (
+            f'/api/v1/projects/{project.id}/shipments/'
+            f'{first.shipment_id}/acceptance'
+        )
         payload = {
             'acceptance_date': ACCEPTANCE_DATE.isoformat(),
             'accepted_booking_ids': [first.id, second.id],
@@ -444,7 +504,7 @@ class TestProjectAcceptanceAPI:
 
         assert response.status_code == 200
         data = response.json()
-        assert data['id'] == project.id
+        assert data['project_id'] == project.id
         returned = {item['id']: item for item in data['bookings']}
         assert returned[booking.id]['booking_status'] == 'COMPLETED'
 
@@ -659,24 +719,50 @@ class TestProjectAcceptanceAPI:
         assert own_equipment.status == EquipmentStatus.RENTED
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        'project_status', [ProjectStatus.DRAFT, ProjectStatus.CANCELLED]
-    )
-    async def test_invalid_project_status_rejected(
+    @pytest.mark.parametrize('shipment_status', [ShipmentStatus.CANCELLED])
+    async def test_invalid_shipment_status_rejected(
         self,
         async_client: AsyncClient,
         db_session: AsyncSession,
         test_client: Client,
-        project_status: ProjectStatus,
+        shipment_status: ShipmentStatus,
     ) -> None:
-        """Only ACTIVE and COMPLETED projects accept equipment."""
-        project = await create_project_for_acceptance(
-            db_session, test_client, status=project_status
+        """Only ACTIVE and COMPLETED shipments accept equipment."""
+        project = await create_project_for_acceptance(db_session, test_client)
+        shipment = await ensure_shipment_for_acceptance(
+            db_session, project, status=shipment_status
         )
 
-        response = await post_acceptance(async_client, project.id)
+        response = await post_acceptance(
+            async_client, project.id, shipment_id=shipment.id
+        )
 
         assert response.status_code == 400
+
+    @pytest.mark.asyncio
+    async def test_project_status_does_not_gate_shipment_acceptance(
+        self,
+        async_client: AsyncClient,
+        db_session: AsyncSession,
+        test_client: Client,
+        acceptance_category: Category,
+    ) -> None:
+        """Shipment status controls acceptance; the project status is independent."""
+        project = await create_project_for_acceptance(
+            db_session, test_client, status=ProjectStatus.CANCELLED
+        )
+        equipment = await create_equipment_for_acceptance(
+            db_session, acceptance_category, EquipmentStatus.RENTED
+        )
+        booking = await create_booking_for_acceptance(
+            db_session, test_client, equipment, project, BookingStatus.ACTIVE
+        )
+
+        response = await post_acceptance(
+            async_client, project.id, accepted_booking_ids=[booking.id]
+        )
+
+        assert response.status_code == 200, response.text
 
     @pytest.mark.asyncio
     async def test_deleted_project_returns_404(
@@ -689,8 +775,11 @@ class TestProjectAcceptanceAPI:
         project = await create_project_for_acceptance(
             db_session, test_client, deleted=True
         )
+        shipment = await ensure_shipment_for_acceptance(db_session, project)
 
-        response = await post_acceptance(async_client, project.id)
+        response = await post_acceptance(
+            async_client, project.id, shipment_id=shipment.id
+        )
 
         assert response.status_code == 404
 
@@ -832,7 +921,7 @@ class TestProjectAcceptanceAPI:
             async_client, project.id, reverted_booking_ids=[booking.id]
         )
 
-        assert response.status_code == 400
+        assert response.status_code == 409
         await db_session.refresh(conflict)
         assert conflict.booking_status == conflict_status
         await db_session.refresh(booking)
@@ -869,7 +958,7 @@ class TestProjectAcceptanceAPI:
         test_client: Client,
         acceptance_category: Category,
     ) -> None:
-        """Soft-deleted bookings of a completed project can be reverted."""
+        """Soft-deleted bookings of a completed shipment can be reverted."""
         project = await create_project_for_acceptance(
             db_session, test_client, status=ProjectStatus.COMPLETED
         )
@@ -942,8 +1031,8 @@ class TestProjectAcceptanceAPI:
 
         assert response.status_code == 200, response.text
         data = response.json()
-        assert data['id'] == project.id
-        assert data['client_name'] == test_client.name
+        assert data['project_id'] == project.id
+        assert data['contact_client_name'] == test_client.name
         returned = {item['id']: item for item in data['bookings']}
         assert returned[booking.id]['booking_status'] == 'ACTIVE'
         assert returned[booking.id]['actual_return_date'] is None
@@ -982,8 +1071,8 @@ class TestProjectAcceptanceAPI:
 
         assert response.status_code == 200, response.text
         data = response.json()
-        assert data['id'] == project.id
-        assert data['client_name'] == test_client.name
+        assert data['project_id'] == project.id
+        assert data['contact_client_name'] == test_client.name
         returned = {item['id']: item for item in data['bookings']}
         assert returned[booking.id]['booking_status'] == 'COMPLETED'
         returned_date = returned[booking.id]['actual_return_date']
@@ -1125,7 +1214,7 @@ class TestProjectAcceptanceAPI:
             reverted_booking_ids=[reverted.id],
         )
 
-        assert response.status_code == 400, response.text
+        assert response.status_code == 409, response.text
         await db_session.refresh(accepted)
         await db_session.refresh(accepted_equipment)
         assert accepted.booking_status == BookingStatus.ACTIVE

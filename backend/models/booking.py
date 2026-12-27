@@ -9,7 +9,16 @@ from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, List, Optional
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, Numeric, String
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    Numeric,
+    String,
+)
 from sqlalchemy.dialects.postgresql import ENUM
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -21,6 +30,7 @@ if TYPE_CHECKING:
     from backend.models.document import Document
     from backend.models.equipment import Equipment
     from backend.models.project import Project
+    from backend.models.shipment import Shipment
 
 
 class BookingStatus(str, enum.Enum):
@@ -70,7 +80,10 @@ class Booking(TimestampMixin, SoftDeleteMixin, Base):
         client_id: Reference to client
         equipment_id: Reference to equipment
         quantity: Quantity of equipment items in this booking
-        project_id: Reference to project (optional)
+        project_id: Reference to project (required)
+        shipment_id: Reference to shipment inside the project (required)
+        contact_client_id: Contact person snapshot from the shipment
+        removed_from_shipment_at: Explicit position removal marker
         start_date: Rental start date
         end_date: Rental end date
         actual_return_date: Actual return date recorded at equipment acceptance
@@ -81,9 +94,11 @@ class Booking(TimestampMixin, SoftDeleteMixin, Base):
         paid_amount: Amount paid so far
         notes: Optional booking notes
         client: Client relationship
+        contact_client: Shipment contact relationship
         equipment: Equipment relationship
         documents: Documents relationship
         project: Project relationship
+        shipment: Shipment relationship
     """
 
     __tablename__ = 'bookings'
@@ -93,6 +108,14 @@ class Booking(TimestampMixin, SoftDeleteMixin, Base):
             'BETWEEN 2020 AND 2100',
             name='bookings_actual_return_date_year_chk',
         ),
+        ForeignKeyConstraint(
+            ['project_id', 'shipment_id'],
+            ['shipments.project_id', 'shipments.id'],
+            name='fk_bookings_project_shipment_shipments',
+            ondelete='RESTRICT',
+            onupdate='RESTRICT',
+        ),
+        Index('ix_bookings_project_shipment_id', 'project_id', 'shipment_id'),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -108,10 +131,23 @@ class Booking(TimestampMixin, SoftDeleteMixin, Base):
         default=1,
         comment='Quantity of equipment items in this booking',
     )
-    project_id: Mapped[Optional[int]] = mapped_column(
-        ForeignKey('projects.id', ondelete='CASCADE'),
-        nullable=True,
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey('projects.id', ondelete='RESTRICT'),
+        nullable=False,
         index=True,
+    )
+    shipment_id: Mapped[int] = mapped_column(
+        ForeignKey('shipments.id', ondelete='RESTRICT'),
+        nullable=False,
+        index=True,
+    )
+    contact_client_id: Mapped[int] = mapped_column(
+        ForeignKey('clients.id', ondelete='RESTRICT'),
+        nullable=False,
+        index=True,
+    )
+    removed_from_shipment_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
     start_date: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
@@ -140,10 +176,18 @@ class Booking(TimestampMixin, SoftDeleteMixin, Base):
     notes: Mapped[Optional[str]] = mapped_column(String(1000))
 
     # Relationships
-    client: Mapped['Client'] = relationship(back_populates='bookings')
+    client: Mapped['Client'] = relationship(
+        back_populates='bookings', foreign_keys=[client_id]
+    )
+    contact_client: Mapped['Client'] = relationship(
+        back_populates='contact_bookings', foreign_keys=[contact_client_id]
+    )
     equipment: Mapped['Equipment'] = relationship(back_populates='bookings')
     documents: Mapped[List['Document']] = relationship(back_populates='booking')
-    project: Mapped[Optional['Project']] = relationship(back_populates='bookings')
+    project: Mapped['Project'] = relationship(back_populates='bookings')
+    shipment: Mapped['Shipment'] = relationship(
+        back_populates='bookings', foreign_keys=[shipment_id]
+    )
 
     def is_active(self) -> bool:
         """Check if booking is active.

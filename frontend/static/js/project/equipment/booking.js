@@ -174,10 +174,16 @@ export async function addSelectedEquipmentToProject() {
             return;
         }
 
+        const shipment = (projectData.shipments || []).find((item) => item.number === 1);
+        if (!shipment) {
+            showToast('Создайте отгрузку', 'warning');
+            return;
+        }
+
         const dateRange = document.getElementById('newBookingPeriod');
         const dates = $(dateRange).data('daterangepicker');
-        const startDate = dates.startDate.format('YYYY-MM-DDTHH:mm:ss');
-        const endDate = dates.endDate.format('YYYY-MM-DDTHH:mm:ss');
+        const startDate = dates ? dates.startDate.format('YYYY-MM-DDTHH:mm:ss') : shipment.start_date;
+        const endDate = dates ? dates.endDate.format('YYYY-MM-DDTHH:mm:ss') : shipment.end_date;
         const quantity = parseInt(document.getElementById('newBookingQuantity').value) || 1;
 
         const equipment = await api.get(`/equipment/${equipmentId}`);
@@ -189,7 +195,8 @@ export async function addSelectedEquipmentToProject() {
         if (!hasSerialNumber && projectData.bookings && Array.isArray(projectData.bookings)) {
             const existingBooking = projectData.bookings.find(booking => {
                 const bookingEquipmentId = booking.equipment_id || (booking.equipment && booking.equipment.id);
-                return bookingEquipmentId === equipmentId &&
+                const sameShipment = !booking.shipment_id || booking.shipment_id === shipment.id;
+                return sameShipment && bookingEquipmentId === equipmentId &&
                        (!booking.serial_number || booking.serial_number.trim().length === 0);
             });
 
@@ -220,6 +227,8 @@ export async function addSelectedEquipmentToProject() {
         const total_amount = equipment.replacement_cost * 0.01 * days * quantity;
 
         const bookingPayload = {
+            project_id: parseInt(projectId),
+            shipment_id: shipment.id,
             client_id: projectData.client_id,
             equipment_id: equipmentId,
             start_date: startDate,
@@ -229,8 +238,7 @@ export async function addSelectedEquipmentToProject() {
             total_amount: total_amount
         };
 
-        const booking = await api.post('/bookings/', bookingPayload);
-        await api.post(`/projects/${projectId}/bookings/${booking.id}`);
+        await api.post('/bookings/', bookingPayload);
 
         await refreshProjectData(updateProjectData);
 

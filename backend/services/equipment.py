@@ -22,7 +22,10 @@ from backend.exceptions import (
 )
 from backend.models.booking import Booking, BookingStatus
 from backend.models.equipment import Equipment, EquipmentStatus
+from backend.models.project import Project
+from backend.models.shipment import Shipment
 from backend.repositories import BookingRepository, EquipmentRepository
+from backend.repositories.locking import lock_equipment_rows
 from backend.schemas import EquipmentResponse
 from backend.services.barcode import BarcodeService
 
@@ -652,9 +655,7 @@ class EquipmentService:
         # Serialize status changes on this equipment row. Concurrent releases
         # must see each other's committed bookings, otherwise both keep the
         # equipment rented; the lock is held until the transaction commits.
-        await self.session.execute(
-            select(Equipment.id).where(Equipment.id == equipment_id).with_for_update()
-        )
+        await lock_equipment_rows(self.session, [equipment_id])
         # Re-read after the lock is acquired so the status is not stale.
         await self.session.refresh(equipment)
 
@@ -707,12 +708,20 @@ class EquipmentService:
         # with autoflush=False, so the changing booking is excluded by ID
         # instead of relying on its in-memory status being flushed.
         if new_status == EquipmentStatus.AVAILABLE:
-            occupied_query = select(Booking.id).where(
-                Booking.equipment_id == equipment_id,
-                Booking.deleted_at.is_(None),
-                Booking.booking_status.in_(
-                    [BookingStatus.ACTIVE, BookingStatus.OVERDUE]
-                ),
+            occupied_query = (
+                select(Booking.id)
+                .join(Shipment, Booking.shipment_id == Shipment.id)
+                .join(Project, Booking.project_id == Project.id)
+                .where(
+                    Booking.equipment_id == equipment_id,
+                    Booking.deleted_at.is_(None),
+                    Booking.removed_from_shipment_at.is_(None),
+                    Shipment.deleted_at.is_(None),
+                    Project.deleted_at.is_(None),
+                    Booking.booking_status.in_(
+                        [BookingStatus.ACTIVE, BookingStatus.OVERDUE]
+                    ),
+                )
             )
             if exclude_booking_id is not None:
                 occupied_query = occupied_query.where(Booking.id != exclude_booking_id)

@@ -133,4 +133,32 @@ describe('useGlobalScanCapture', () => {
     pressEnter(window);
     expect(onScan).toHaveBeenCalledTimes(1);
   });
+
+  it('ignores keystrokes aimed at an opted-out target', () => {
+    const input = document.createElement('input');
+    input.id = 'shipment-name';
+    document.body.appendChild(input);
+    const onScan = vi.fn();
+    const onInvalid = vi.fn();
+    renderHook(() =>
+      useGlobalScanCapture({
+        onScan,
+        onInvalid,
+        shouldIgnore: (target) =>
+          target instanceof HTMLElement && target.id === 'shipment-name'
+      })
+    );
+
+    typeInto(input, '00000000101', 5);
+    const enter = pressEnter(input);
+
+    expect(onScan).not.toHaveBeenCalled();
+    expect(onInvalid).not.toHaveBeenCalled();
+    expect(enter.defaultPrevented).toBe(false);
+
+    // The ignored target does not leave a partial buffer for the next scan.
+    typeInto(window, '00000000101', 5);
+    pressEnter(window);
+    expect(onScan).toHaveBeenCalledWith('00000000101');
+  });
 });

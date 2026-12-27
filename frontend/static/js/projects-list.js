@@ -12,6 +12,12 @@
 import { api } from './utils/api.js';
 import { showToast, DATERANGEPICKER_LOCALE } from './utils/common.js';
 import { Pagination } from './utils/pagination.js';
+import {
+    getPaymentStatusBadgeClass,
+    getPaymentStatusName,
+    getStatusColor,
+    getStatusName
+} from './projects-common.js';
 
 // Global pagination instance
 let projectsPagination = null;
@@ -32,6 +38,23 @@ let projectsData = []; // Cached projects data
 
 // Search debouncing timer
 let searchDebounceTimer;
+
+// Planned project dates are nullable: show an em dash when they are absent.
+function formatProjectPeriod(start, end) {
+    if (!start && !end) return '—';
+    const fmt = (value) => {
+        if (!value) return '—';
+        const d = new Date(value);
+        return Number.isNaN(d.getTime()) ? '—' : d.toLocaleDateString('ru-RU');
+    };
+    return `${fmt(start)} - ${fmt(end)}`;
+}
+
+function projectPeriodSortValue(value) {
+    if (!value) return Number.MAX_SAFE_INTEGER;
+    const ts = new Date(value).getTime();
+    return Number.isNaN(ts) ? Number.MAX_SAFE_INTEGER : ts;
+}
 
 // Initialize collapse icons animation
 function initCollapseAnimations() {
@@ -247,11 +270,7 @@ async function loadClients() {
         }
     } catch (error) {
         console.error('Error loading clients:', error);
-        if (typeof showToast === 'function') {
-            showToast('Ошибка загрузки списка клиентов', 'danger');
-        } else if (typeof showProjectToast === 'function') {
-            showProjectToast('Ошибка загрузки списка клиентов', 'danger');
-        }
+        showToast('Ошибка загрузки списка клиентов', 'danger');
     }
 }
 
@@ -465,11 +484,7 @@ async function loadProjectsData(page, size) {
         };
     } catch (error) {
         console.error('Error loading projects:', error);
-        if (typeof showToast === 'function') {
-            showToast('Ошибка загрузки проектов', 'danger');
-        } else if (typeof showProjectToast === 'function') {
-            showProjectToast('Ошибка загрузки проектов', 'danger');
-        }
+        showToast('Ошибка загрузки проектов', 'danger');
 
         projectsList.innerHTML = `
             <tr>
@@ -488,6 +503,7 @@ async function loadProjectsData(page, size) {
             </div>
         `;
         document.getElementById('draftProjectsList').innerHTML = errorMessage;
+        // group containers keep their legacy ids
         document.getElementById('activeProjectsList').innerHTML = errorMessage;
         document.getElementById('completedProjectsList').innerHTML = errorMessage;
         document.getElementById('cancelledProjectsList').innerHTML = errorMessage;
@@ -511,7 +527,7 @@ function renderProjects(projects) {
 }
 
 // Render table view
-function renderTableView(projects) {
+export function renderTableView(projects) {
     const projectsList = document.getElementById('projectsList');
     projectsList.innerHTML = '';
 
@@ -529,9 +545,9 @@ function renderTableView(projects) {
 
     // Sort projects by status first, then by start date
     const sortedProjects = [...projects].sort((a, b) => {
-        // Status priority: DRAFT > ACTIVE > COMPLETED > CANCELLED
+        // Status priority: TAILS > ACTIVE > COMPLETED > CANCELLED
         const statusPriority = {
-            'DRAFT': 1,
+            'TAILS': 1,
             'ACTIVE': 2,
             'COMPLETED': 3,
             'CANCELLED': 4
@@ -545,40 +561,27 @@ function renderTableView(projects) {
         }
 
         // Within same status, sort by start date (chronological order)
-        return new Date(a.start_date) - new Date(b.start_date);
+        return projectPeriodSortValue(a.start_date) - projectPeriodSortValue(b.start_date);
     });
 
-    // Formatting functions
-    const formatDate = typeof formatProjectDate === 'function' ? formatProjectDate :
-                       (typeof window.formatDate === 'function' ? window.formatDate :
-                        d => new Date(d).toLocaleDateString());
-
     sortedProjects.forEach(project => {
-        const statusColor = typeof getStatusColor === 'function' ? getStatusColor(project.status) :
-                           (project.status === 'ACTIVE' ? 'success' :
-                            project.status === 'COMPLETED' ? 'info' :
-                            project.status === 'CANCELLED' ? 'danger' : 'secondary');
+        const statusColor = getStatusColor(project.status);
 
         const tr = document.createElement('tr');
         tr.style.cursor = 'pointer';
         tr.dataset.projectId = project.id;
 
-        const paymentStatusBadgeClass = typeof getPaymentStatusBadgeClass === 'function'
-            ? getPaymentStatusBadgeClass(project.payment_status)
-            : `payment-status-badge payment-status-${(project.payment_status || '').toLowerCase()}`;
-        const paymentStatusName = typeof getPaymentStatusName === 'function'
-            ? getPaymentStatusName(project.payment_status)
-            : (project.payment_status === 'PAID' ? 'Оплачен' :
-               project.payment_status === 'PARTIALLY_PAID' ? 'Частично оплачен' : 'Не оплачен');
+        const paymentStatusBadgeClass = getPaymentStatusBadgeClass(project.payment_status);
+        const paymentStatusName = getPaymentStatusName(project.payment_status);
 
         tr.innerHTML = `
             <td>
                 <strong>${project.name}</strong>
             </td>
             <td>${project.client_name}</td>
-            <td>${formatDate(project.start_date)} - ${formatDate(project.end_date)}</td>
+            <td>${formatProjectPeriod(project.start_date, project.end_date)}</td>
             <td>
-                <span class="badge bg-${statusColor}">${project.status}</span>
+                <span class="badge bg-${statusColor}">${getStatusName(project.status)}</span>
                 <span class="badge ${paymentStatusBadgeClass} ms-1">${paymentStatusName}</span>
             </td>
             <td>
@@ -607,57 +610,44 @@ function renderTableView(projects) {
 }
 
 // Render card view with accordion grouping
-function renderCardView(projects) {
+export function renderCardView(projects) {
     // Get group containers
-    const draftProjectsList = document.getElementById('draftProjectsList');
+    const tailsProjectsList = document.getElementById('draftProjectsList');
     const activeProjectsList = document.getElementById('activeProjectsList');
     const completedProjectsList = document.getElementById('completedProjectsList');
     const cancelledProjectsList = document.getElementById('cancelledProjectsList');
 
-    if (!draftProjectsList || !activeProjectsList || !completedProjectsList || !cancelledProjectsList) {
+    if (!tailsProjectsList || !activeProjectsList || !completedProjectsList || !cancelledProjectsList) {
         console.error('One or more project list containers not found');
         return;
     }
 
     // Clear containers
-    draftProjectsList.innerHTML = '';
+    tailsProjectsList.innerHTML = '';
     activeProjectsList.innerHTML = '';
     completedProjectsList.innerHTML = '';
     cancelledProjectsList.innerHTML = '';
 
     // Group and sort projects by status, then by date
-    const draftProjects = projects.filter(p => p.status === 'DRAFT').sort((a, b) => new Date(a.start_date) - new Date(b.start_date));
-    const activeProjects = projects.filter(p => p.status === 'ACTIVE').sort((a, b) => new Date(a.start_date) - new Date(b.start_date));
-    const completedProjects = projects.filter(p => p.status === 'COMPLETED').sort((a, b) => new Date(a.start_date) - new Date(b.start_date));
-    const cancelledProjects = projects.filter(p => p.status === 'CANCELLED').sort((a, b) => new Date(a.start_date) - new Date(b.start_date));
-
-    // Date formatting
-    const formatDate = typeof formatProjectDate === 'function' ? formatProjectDate :
-                       (typeof window.formatDate === 'function' ? window.formatDate :
-                        d => new Date(d).toLocaleDateString());
+    const tailsProjects = projects.filter(p => p.status === 'TAILS').sort((a, b) => projectPeriodSortValue(a.start_date) - projectPeriodSortValue(b.start_date));
+    const activeProjects = projects.filter(p => p.status === 'ACTIVE').sort((a, b) => projectPeriodSortValue(a.start_date) - projectPeriodSortValue(b.start_date));
+    const completedProjects = projects.filter(p => p.status === 'COMPLETED').sort((a, b) => projectPeriodSortValue(a.start_date) - projectPeriodSortValue(b.start_date));
+    const cancelledProjects = projects.filter(p => p.status === 'CANCELLED').sort((a, b) => projectPeriodSortValue(a.start_date) - projectPeriodSortValue(b.start_date));
 
     // Display empty group messages
-    document.getElementById('emptyDraftMessage').classList.toggle('d-none', draftProjects.length > 0);
+    document.getElementById('emptyDraftMessage').classList.toggle('d-none', tailsProjects.length > 0);
     document.getElementById('emptyActiveMessage').classList.toggle('d-none', activeProjects.length > 0);
     document.getElementById('emptyCompletedMessage').classList.toggle('d-none', completedProjects.length > 0);
     document.getElementById('emptyCancelledMessage').classList.toggle('d-none', cancelledProjects.length > 0);
 
     // Project card creation function
     function createProjectCard(project) {
-        const statusColor = typeof getStatusColor === 'function' ? getStatusColor(project.status) :
-                           (project.status === 'ACTIVE' ? 'success' :
-                            project.status === 'COMPLETED' ? 'info' :
-                            project.status === 'CANCELLED' ? 'danger' : 'secondary');
+        const statusColor = getStatusColor(project.status);
 
         const bookingCount = project.booking_count || 0;
 
-        const paymentStatusBadgeClass = typeof getPaymentStatusBadgeClass === 'function'
-            ? getPaymentStatusBadgeClass(project.payment_status)
-            : `payment-status-badge payment-status-${(project.payment_status || '').toLowerCase()}`;
-        const paymentStatusName = typeof getPaymentStatusName === 'function'
-            ? getPaymentStatusName(project.payment_status)
-            : (project.payment_status === 'PAID' ? 'Оплачен' :
-               project.payment_status === 'PARTIALLY_PAID' ? 'Частично оплачен' : 'Не оплачен');
+        const paymentStatusBadgeClass = getPaymentStatusBadgeClass(project.payment_status);
+        const paymentStatusName = getPaymentStatusName(project.payment_status);
 
         const col = document.createElement('div');
         col.className = 'col-12 col-md-6 col-lg-4';
@@ -667,13 +657,13 @@ function renderCardView(projects) {
                 <div class="card-body">
                     <div class="d-flex justify-content-between align-items-start mb-2">
                         <h5 class="card-title">${project.name}</h5>
-                        <span class="badge bg-${statusColor}">${project.status}</span>
+                        <span class="badge bg-${statusColor}">${getStatusName(project.status)}</span>
                     </div>
                     <p class="card-text mb-2">${project.client_name}</p>
                     <div class="d-flex justify-content-between align-items-center mt-3">
                         <p class="project-period text-muted mb-0">
                             <i class="fa-solid fa-calendar-alt me-1"></i>
-                            ${formatDate(project.start_date)} - ${formatDate(project.end_date)}
+                            ${formatProjectPeriod(project.start_date, project.end_date)}
                         </p>
                         <span class="badge ${paymentStatusBadgeClass}">${paymentStatusName}</span>
                     </div>
@@ -691,8 +681,8 @@ function renderCardView(projects) {
     }
 
     // Fill groups with projects
-    draftProjects.forEach(project => {
-        draftProjectsList.appendChild(createProjectCard(project));
+    tailsProjects.forEach(project => {
+        tailsProjectsList.appendChild(createProjectCard(project));
     });
 
     activeProjects.forEach(project => {
@@ -708,7 +698,7 @@ function renderCardView(projects) {
     });
 
     // Hide empty accordion sections
-    document.getElementById('draftProjects').classList.toggle('d-none', draftProjects.length === 0);
+    document.getElementById('draftProjects').classList.toggle('d-none', tailsProjects.length === 0);
     document.getElementById('activeProjects').classList.toggle('d-none', activeProjects.length === 0);
     document.getElementById('completedProjects').classList.toggle('d-none', completedProjects.length === 0);
     document.getElementById('cancelledProjects').classList.toggle('d-none', cancelledProjects.length === 0);

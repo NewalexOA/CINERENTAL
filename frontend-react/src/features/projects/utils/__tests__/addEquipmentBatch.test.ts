@@ -25,6 +25,7 @@ function makeBooking(overrides: Partial<Booking> = {}): Booking {
   return {
     id: 500,
     project_id: 10,
+    shipment_id: 1,
     client_id: 3,
     equipment_id: 1,
     start_date: PROJECT_START,
@@ -54,6 +55,7 @@ function run(entries: CartEntry[], existingBookings: Booking[], deps: BatchDeps)
   return addEquipmentBatchToProject({
     entries,
     projectId: 10,
+    shipmentId: 1,
     clientId: 3,
     projectStart: PROJECT_START,
     projectEnd: PROJECT_END,
@@ -71,13 +73,31 @@ describe('addEquipmentBatchToProject', () => {
     });
   });
 
+  it('counts a custom period differing only in seconds as the project period', () => {
+    const entry = makeEntry({
+      use_project_dates: false,
+      custom_start: '2026-08-01T10:00:30.000Z',
+      custom_end: '2026-08-10T18:00:45.000Z'
+    });
+    expect(cartBreakdown([entry], PROJECT_START, PROJECT_END)).toMatchObject({
+      projectDatePositions: 1,
+      customDatePositions: 0
+    });
+  });
+
   it('creates a booking for a non-serialized item with no match', async () => {
     const deps = makeDeps();
     const result = await run([makeEntry({ quantity: 3 })], [], deps);
 
     expect(result).toEqual({ successCount: 1, errorCount: 0, errors: [] });
     expect(deps.createBooking).toHaveBeenCalledWith(
-      expect.objectContaining({ equipment_id: 1, quantity: 3, start_date: PROJECT_START })
+      expect.objectContaining({
+        project_id: 10,
+        shipment_id: 1,
+        equipment_id: 1,
+        quantity: 3,
+        start_date: PROJECT_START
+      })
     );
     expect(deps.checkAvailability).not.toHaveBeenCalled();
   });
@@ -87,8 +107,43 @@ describe('addEquipmentBatchToProject', () => {
     const result = await run([makeEntry({ quantity: 3 })], [makeBooking()], deps);
 
     expect(result.successCount).toBe(1);
-    expect(deps.updateBooking).toHaveBeenCalledWith(500, { quantity: 5 });
+    expect(deps.updateBooking).toHaveBeenCalledWith(500, {
+      quantity: 5,
+      project_id: 10,
+      shipment_id: 1
+    });
     expect(deps.createBooking).not.toHaveBeenCalled();
+  });
+
+  it('does not merge into a booking of another shipment', async () => {
+    const deps = makeDeps();
+    const otherShipment = makeBooking({ id: 501, shipment_id: 2 });
+
+    const result = await run([makeEntry({ quantity: 3 })], [otherShipment], deps);
+
+    expect(result.successCount).toBe(1);
+    expect(deps.updateBooking).not.toHaveBeenCalled();
+    expect(deps.createBooking).toHaveBeenCalledWith(
+      expect.objectContaining({
+        project_id: 10,
+        shipment_id: 1,
+        equipment_id: 1,
+        quantity: 3,
+      })
+    );
+  });
+
+  it('does not merge into a booking without a matching shipment_id', async () => {
+    const deps = makeDeps();
+    const legacyBooking = makeBooking({ id: 502 });
+    delete (legacyBooking as Partial<Booking>).shipment_id;
+
+    await run([makeEntry({ quantity: 3 })], [legacyBooking], deps);
+
+    expect(deps.updateBooking).not.toHaveBeenCalled();
+    expect(deps.createBooking).toHaveBeenCalledWith(
+      expect.objectContaining({ shipment_id: 1, quantity: 3 })
+    );
   });
 
   it.each([
@@ -111,7 +166,13 @@ describe('addEquipmentBatchToProject', () => {
     // must not move a fresh quantity onto it.
     expect(deps.updateBooking).not.toHaveBeenCalled();
     expect(deps.createBooking).toHaveBeenCalledWith(
-      expect.objectContaining({ equipment_id: 1, quantity: 3, start_date: PROJECT_START })
+      expect.objectContaining({
+        project_id: 10,
+        shipment_id: 1,
+        equipment_id: 1,
+        quantity: 3,
+        start_date: PROJECT_START
+      })
     );
   });
 

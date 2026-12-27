@@ -1,6 +1,8 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { bookingsService, BookingStatus, PaymentStatus } from '../../../services/bookings';
+import { queryKeys } from '@/lib/queryKeys';
 import {
   Table,
   TableBody,
@@ -47,7 +49,17 @@ export default function BookingsPage() {
   const [endDate, setEndDate] = useState('');
 
   const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ['bookings', page, size, clientSearch, equipmentSearch, bookingStatus, paymentStatus, activeOnly, startDate, endDate],
+    queryKey: queryKeys.bookings.list({
+      page,
+      size,
+      query: clientSearch,
+      equipmentQuery: equipmentSearch,
+      bookingStatus,
+      paymentStatus,
+      activeOnly,
+      startDate,
+      endDate,
+    }),
     queryFn: () => bookingsService.getPaginated({
       page,
       size,
@@ -190,6 +202,8 @@ export default function BookingsPage() {
               <TableHead className="h-8 py-0">Оборудование</TableHead>
               <TableHead className="h-8 py-0">Период</TableHead>
               <TableHead className="h-8 py-0">Проект</TableHead>
+              <TableHead className="h-8 py-0">Отгрузка</TableHead>
+              <TableHead className="h-8 py-0">Контакт</TableHead>
               <TableHead className="h-8 py-0">Статус</TableHead>
               <TableHead className="h-8 py-0">Оплата</TableHead>
             </TableRow>
@@ -197,7 +211,7 @@ export default function BookingsPage() {
           <TableBody>
             {error ? (
               <TableRow>
-                <TableCell colSpan={6} className="h-32">
+                <TableCell colSpan={8} className="h-32">
                   <div className="flex flex-col items-center justify-center gap-2">
                     <p className="text-sm font-medium text-destructive-subtle-foreground">
                       Не удалось загрузить бронирования
@@ -212,7 +226,7 @@ export default function BookingsPage() {
                 </TableCell>
               </TableRow>
             ) : isLoading ? (
-               <TableRow><TableCell colSpan={6} className="h-24 text-center">Загрузка...</TableCell></TableRow>
+               <TableRow><TableCell colSpan={8} className="h-24 text-center">Загрузка...</TableCell></TableRow>
             ) : data?.items.map((item) => (
               <TableRow key={item.id} className="h-8">
                 <TableCell className="py-1 font-medium">
@@ -233,11 +247,23 @@ export default function BookingsPage() {
                   </div>
                 </TableCell>
                 <TableCell className="py-1">
-                  {item.project_name ? (
-                     <a href={`/projects/${item.project_id}`} className="text-primary hover:underline underline-offset-4 truncate max-w-[150px] block">
-                       {item.project_name}
-                     </a>
-                  ) : '-'}
+                  <Link
+                    to={`/projects/${item.project_id}`}
+                    className="text-primary hover:underline underline-offset-4 truncate max-w-[150px] block"
+                  >
+                    {item.project_name?.trim() ? item.project_name : `Проект #${item.project_id}`}
+                  </Link>
+                </TableCell>
+                <TableCell className="py-1">
+                  <Link
+                    to={`/projects/${item.project_id}/shipments/${item.shipment_id}`}
+                    className="text-primary hover:underline underline-offset-4 truncate max-w-[150px] block"
+                  >
+                    {item.shipment_name?.trim() ? item.shipment_name : `Отгрузка #${item.shipment_id}`}
+                  </Link>
+                </TableCell>
+                <TableCell className="py-1 text-[0.625rem] text-muted-foreground">
+                  {item.contact_client_name?.trim() ? item.contact_client_name : '—'}
                 </TableCell>
                 <TableCell className="py-1">
                   <BookingStatusBadge status={item.booking_status} />
@@ -248,7 +274,7 @@ export default function BookingsPage() {
               </TableRow>
             ))}
             {!isLoading && data?.items.length === 0 && (
-              <TableRow><TableCell colSpan={6} className="h-24 text-center">Бронирования не найдены</TableCell></TableRow>
+              <TableRow><TableCell colSpan={8} className="h-24 text-center">Бронирования не найдены</TableCell></TableRow>
             )}
           </TableBody>
         </Table>

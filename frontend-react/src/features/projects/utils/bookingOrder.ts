@@ -5,7 +5,7 @@ import { Booking } from '../../../services/bookings';
  *
  * The print route sorts server-side with three stable passes, so the effective
  * priority is sort_path, then serial number, then name
- * (backend/web/routes/projects.py):
+ * (backend/api/v1/endpoints/shipments.py):
  *
  *   sort(key=name.lower())
  *   sort(key=serial_key, reverse=True)

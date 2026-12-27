@@ -3,7 +3,6 @@
  * Shows status timeline and booking history for equipment
  */
 
-import { useState } from 'react';
 import { format } from 'date-fns';
 import { ru } from 'date-fns/locale';
 import { motion } from 'framer-motion';
@@ -33,10 +32,10 @@ import {
   Package,
   User,
 } from 'lucide-react';
-import type {
-  EquipmentTimelineEntry,
-  EquipmentBooking,
-} from '../../types/scanner.types';
+import {
+  useEquipmentBookings,
+  useEquipmentTimeline,
+} from '../../api/equipmentApi';
 
 interface EquipmentHistoryPanelProps {
   open: boolean;
@@ -45,31 +44,28 @@ interface EquipmentHistoryPanelProps {
   equipmentName?: string;
 }
 
-// Mock hooks - Replace with actual hooks from API layer
-function useEquipmentTimeline(_equipmentId: number | null) {
-  // TODO: Implement actual API hook
-  const [isLoading] = useState(false);
-  const [timeline] = useState<EquipmentTimelineEntry[]>([]);
-
-  return { timeline, isLoading };
-}
-
-function useEquipmentBookings(_equipmentId: number | null) {
-  // TODO: Implement actual API hook
-  const [isLoading] = useState(false);
-  const [bookings] = useState<EquipmentBooking[]>([]);
-
-  return { bookings, isLoading };
-}
-
 export function EquipmentHistoryPanel({
   open,
   onOpenChange,
   equipmentId,
   equipmentName,
 }: EquipmentHistoryPanelProps) {
-  const { timeline, isLoading: timelineLoading } = useEquipmentTimeline(equipmentId);
-  const { bookings, isLoading: bookingsLoading } = useEquipmentBookings(equipmentId);
+  const {
+    data: timeline = [],
+    isLoading: timelineLoading,
+    isError: timelineError,
+    refetch: refetchTimeline,
+  } = useEquipmentTimeline(equipmentId, {
+    enabled: open && equipmentId != null && equipmentId > 0,
+  });
+  const {
+    data: bookings = [],
+    isLoading: bookingsLoading,
+    isError: bookingsError,
+    refetch: refetchBookings,
+  } = useEquipmentBookings(equipmentId, {
+    enabled: open && equipmentId != null && equipmentId > 0,
+  });
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -109,6 +105,20 @@ export function EquipmentHistoryPanel({
                   {timelineLoading ? (
                     <div className="flex items-center justify-center py-12">
                       <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+                    </div>
+                  ) : timelineError ? (
+                    <div className="flex flex-col items-center justify-center py-12 text-center">
+                      <p className="text-sm text-destructive-subtle-foreground">
+                        Не удалось загрузить историю статусов
+                      </p>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="mt-3 h-7 text-xs"
+                        onClick={() => refetchTimeline()}
+                      >
+                        Повторить
+                      </Button>
                     </div>
                   ) : timeline.length === 0 ? (
                     <div className="flex flex-col items-center justify-center py-12 text-center">
@@ -189,6 +199,20 @@ export function EquipmentHistoryPanel({
                     <div className="flex items-center justify-center py-12">
                       <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
                     </div>
+                  ) : bookingsError ? (
+                    <div className="flex flex-col items-center justify-center py-12 text-center">
+                      <p className="text-sm text-destructive-subtle-foreground">
+                        Не удалось загрузить историю бронирований
+                      </p>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="mt-3 h-7 text-xs"
+                        onClick={() => refetchBookings()}
+                      >
+                        Повторить
+                      </Button>
+                    </div>
                   ) : bookings.length === 0 ? (
                     <div className="flex flex-col items-center justify-center py-12 text-center">
                       <Calendar className="h-12 w-12 text-muted-foreground mb-3" />
@@ -210,32 +234,50 @@ export function EquipmentHistoryPanel({
                           className="bg-muted/50 rounded-lg p-4 space-y-3"
                         >
                           {/* Project Info */}
-                          <div className="flex items-start justify-between">
-                            <div className="space-y-1">
-                              <div className="flex items-center gap-2">
-                                <h4 className="font-medium">
-                                  {booking.project_name}
-                                </h4>
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  asChild
-                                  className="h-auto p-0"
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="space-y-1 min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-xs text-muted-foreground">
+                                  Проект:
+                                </span>
+                                <a
+                                  href={`/projects/${booking.project_id}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="font-medium text-primary hover:underline inline-flex items-center gap-1"
                                 >
-                                  <a
-                                    href={`/projects/${booking.project_id}`}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                  >
-                                    <ExternalLink className="h-3 w-3" />
-                                  </a>
-                                </Button>
+                                  {booking.project_name?.trim()
+                                    ? booking.project_name
+                                    : `Проект #${booking.project_id}`}
+                                  <ExternalLink className="h-3 w-3" />
+                                </a>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-xs text-muted-foreground">
+                                  Отгрузка:
+                                </span>
+                                <a
+                                  href={`/projects/${booking.project_id}/shipments/${booking.shipment_id}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="font-medium text-primary hover:underline inline-flex items-center gap-1"
+                                >
+                                  {booking.shipment_name?.trim()
+                                    ? booking.shipment_name
+                                    : `Отгрузка #${booking.shipment_id}`}
+                                  <ExternalLink className="h-3 w-3" />
+                                </a>
                               </div>
                               <p className="text-sm text-muted-foreground">
                                 Клиент: {booking.client_name}
                               </p>
+                              <p className="text-sm text-muted-foreground">
+                                Контакт: {booking.contact_client_name?.trim()
+                                  ? booking.contact_client_name
+                                  : '—'}
+                              </p>
                             </div>
-                            <BookingStatusBadge status={booking.status.toUpperCase()} />
+                            <BookingStatusBadge status={booking.booking_status} />
                           </div>
 
                           {/* Dates */}
