@@ -100,8 +100,8 @@ export function ShipmentInlineHeader({
       className="shrink-0 rounded-[10px] border bg-card p-3.5"
       data-testid={headerTestId}
     >
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div className="min-w-0 flex-1" data-testid={leftTestId}>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-[2fr_1fr] sm:items-start sm:gap-0">
+        <div className="min-w-0" data-testid={leftTestId}>
           <h1 className="text-xl font-bold tracking-tight">{title}</h1>
           <div
             className="mt-1 text-sm text-muted-foreground"
@@ -196,7 +196,7 @@ export function ShipmentInlineHeader({
         </div>
 
         <div
-          className="w-full shrink-0 border-t border-border pt-3 sm:w-56 sm:border-l sm:border-t-0 sm:pl-4 sm:pt-0 lg:w-64"
+          className="min-w-0 border-t border-border pt-3 sm:border-l sm:border-t-0 sm:pl-4 sm:pt-0"
           data-testid="shipment-header-notes"
         >
           <div className="text-[0.6875rem] font-medium leading-none text-muted-foreground">
@@ -212,7 +212,7 @@ export function ShipmentInlineHeader({
               multiline
               disabled={notes.disabled}
               displayClassName="block w-full whitespace-pre-wrap break-words text-xs leading-relaxed text-foreground"
-              inputClassName="min-h-[60px] w-full min-w-[180px] text-xs"
+              inputClassName="min-h-[60px] w-full min-w-0 text-xs"
               testId="shipment-notes"
               savingTestId="shipment-notes-saving"
             />
