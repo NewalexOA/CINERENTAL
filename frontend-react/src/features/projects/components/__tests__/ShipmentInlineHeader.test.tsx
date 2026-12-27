@@ -43,7 +43,7 @@ function StatefulHeader({
 }
 
 describe('ShipmentInlineHeader', () => {
-  it('splits the desktop header into 2fr left and 1fr notes columns', () => {
+  it('splits the desktop header into 3fr left and 2fr notes columns', () => {
     render(<StatefulHeader />);
 
     const header = screen.getByTestId('shipment-editor-header');
@@ -51,7 +51,7 @@ describe('ShipmentInlineHeader', () => {
     const left = screen.getByTestId('header-left');
     const notes = screen.getByTestId('shipment-header-notes');
 
-    expect(grid).toHaveClass('grid', 'grid-cols-1', 'sm:grid-cols-[2fr_1fr]');
+    expect(grid).toHaveClass('grid', 'grid-cols-1', 'sm:grid-cols-[3fr_2fr]');
     expect(grid).toHaveClass('sm:gap-0');
     expect(grid.children).toHaveLength(2);
     expect(grid.children[0]).toBe(left);

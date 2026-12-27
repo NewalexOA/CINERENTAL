@@ -100,7 +100,7 @@ export function ShipmentInlineHeader({
       className="shrink-0 rounded-[10px] border bg-card p-3.5"
       data-testid={headerTestId}
     >
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-[2fr_1fr] sm:items-start sm:gap-0">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-[3fr_2fr] sm:items-start sm:gap-0">
         <div className="min-w-0" data-testid={leftTestId}>
           <h1 className="text-xl font-bold tracking-tight">{title}</h1>
           <div
