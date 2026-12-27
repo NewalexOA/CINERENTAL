@@ -71,12 +71,27 @@ describe('ShipmentInlineHeader', () => {
     const notes = screen.getByTestId('shipment-header-notes');
     const trigger = within(notes).getByTestId('shipment-notes');
     expect(trigger).toHaveTextContent('Добавить заметки');
+    expect(trigger).toHaveClass('text-muted-foreground');
+    expect(within(notes).queryByRole('textbox')).not.toBeInTheDocument();
 
     fireEvent.click(trigger);
 
     const textarea = within(notes).getByLabelText('Заметки');
     expect(textarea.tagName).toBe('TEXTAREA');
-    expect(textarea).toHaveClass('w-full', 'min-w-0');
+    expect(textarea).toHaveClass(
+      'w-full',
+      'min-w-0',
+      'resize-none',
+      'leading-relaxed',
+      'border-0',
+      'bg-transparent',
+      'px-0',
+      'py-0',
+      'focus-visible:ring-0',
+      'focus-visible:ring-offset-0',
+    );
+    expect(textarea).not.toHaveClass('focus-visible:ring-2');
+    expect(textarea.parentElement).toHaveClass('flex', 'w-full');
 
     fireEvent.change(textarea, { target: { value: 'Забрать утром' } });
     fireEvent.blur(textarea);

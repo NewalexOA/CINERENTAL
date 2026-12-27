@@ -29,6 +29,10 @@ export interface InlineEditableTextProps {
   onDraftChange?: (draft: string | null) => void;
 }
 
+/** Editing controls look like the displayed text: no box, resize or focus ring. */
+const INLINE_EDITOR_CLASS =
+  'border-0 bg-transparent px-0 py-0 shadow-none focus-visible:ring-0 focus-visible:ring-offset-0';
+
 /**
  * Click-to-edit text field. Clicking the displayed value switches to an input
  * (or textarea); blur commits a changed non-empty value, Enter commits a
@@ -131,7 +135,14 @@ export function InlineEditableText({
 
   if (editing) {
     return (
-      <span className={cn('inline-flex max-w-full items-center gap-1', className)}>
+      <span
+        className={cn(
+          multiline
+            ? 'flex w-full items-start gap-1'
+            : 'inline-flex max-w-full items-center gap-1',
+          className,
+        )}
+      >
         {multiline ? (
           <Textarea
             ref={(node) => {
@@ -147,7 +158,12 @@ export function InlineEditableText({
             }}
             onBlur={() => void commit()}
             onKeyDown={handleKeyDown}
-            className={inputClassName}
+            className={cn(
+              INLINE_EDITOR_CLASS,
+              'min-w-0 flex-1 resize-none',
+              inputClassName,
+              'leading-relaxed',
+            )}
           />
         ) : (
           <Input
@@ -164,7 +180,7 @@ export function InlineEditableText({
             }}
             onBlur={() => void commit()}
             onKeyDown={handleKeyDown}
-            className={inputClassName}
+            className={cn(INLINE_EDITOR_CLASS, inputClassName)}
           />
         )}
         {saving && (
@@ -187,8 +203,9 @@ export function InlineEditableText({
       data-testid={testId}
       title={`Изменить: ${label}`}
       className={cn(
-        'max-w-full cursor-text rounded-sm text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+        'max-w-full cursor-text rounded-sm text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40 focus-visible:ring-offset-0',
         displayClassName,
+        !value && 'text-muted-foreground',
       )}
     >
       {value ? value : (emptyText ?? '—')}
