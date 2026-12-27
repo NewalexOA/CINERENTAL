@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -198,18 +198,29 @@ function createButton() {
 }
 
 describe('NewShipmentPage — unified create editor', () => {
-  it('renders the project header, inline shipment fields and reference metadata', async () => {
+  it('renders the project header, inline shipment fields and notes on the right', async () => {
     renderPage();
     const name = await screen.findByTestId('shipment-name');
     expect(name).toHaveTextContent('Отгрузка №2');
     expect(screen.queryByLabelText('Название отгрузки')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading')).toHaveTextContent('Новая отгрузка');
     expect(screen.getByTestId('shipment-header-project')).toHaveTextContent('Проект: Проект RENTAL');
-    // The prefilled plan period (May 2026) is already in the past at test time.
-    expect(screen.getByTestId('shipment-status')).toHaveTextContent('Просрочено');
-    expect(screen.getByTestId('shipment-positions-count')).toHaveTextContent('0');
+    expect(screen.queryByTestId('shipment-status')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('shipment-positions-count')).not.toBeInTheDocument();
+    const meta = screen.getByTestId('shipment-header-meta');
+    expect(meta).toHaveTextContent('Клиент:');
+    expect(meta).toHaveTextContent('Отгрузка:');
+    expect(meta).toHaveTextContent('Период отгрузки:');
     expect(screen.getByLabelText('Клиент')).toBeInTheDocument();
     expect(screen.getByLabelText('Даты отгрузки')).toBeInTheDocument();
-    expect(screen.getByTestId('shipment-notes')).toHaveTextContent('Добавить заметки');
+    const notesColumn = screen.getByTestId('shipment-header-notes');
+    expect(within(notesColumn).getByText('Заметки')).toBeInTheDocument();
+    expect(within(notesColumn).getByTestId('shipment-notes')).toHaveTextContent(
+      'Добавить заметки',
+    );
+    expect(
+      meta.compareDocumentPosition(notesColumn) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     expect(screen.queryByLabelText('Заметки')).not.toBeInTheDocument();
     const header = screen.getByTestId('shipment-editor-header');
     expect(header.querySelectorAll('input, textarea')).toHaveLength(0);
@@ -217,28 +228,13 @@ describe('NewShipmentPage — unified create editor', () => {
     expect(screen.queryByRole('button', { name: /Применить даты ко всем/ })).not.toBeInTheDocument();
   });
 
-  it('previews BOOKED for a future plan period', async () => {
-    const start = new Date(Date.now() + 2 * 24 * 3600 * 1000).toISOString();
-    const end = new Date(Date.now() + 4 * 24 * 3600 * 1000).toISOString();
-    vi.spyOn(projectsService, 'getById').mockResolvedValue({
-      ...projectFixture,
-      start_date: start,
-      end_date: end,
-    } as never);
+  it('keeps status badges and the position counter out of the create header', async () => {
     renderPage();
-    expect(await screen.findByTestId('shipment-status')).toHaveTextContent('Бронь');
-  });
-
-  it('previews ACTIVE for the current plan period', async () => {
-    const start = new Date(Date.now() - 3600 * 1000).toISOString();
-    const end = new Date(Date.now() + 3 * 3600 * 1000).toISOString();
-    vi.spyOn(projectsService, 'getById').mockResolvedValue({
-      ...projectFixture,
-      start_date: start,
-      end_date: end,
-    } as never);
-    renderPage();
-    expect(await screen.findByTestId('shipment-status')).toHaveTextContent('Активен');
+    await screen.findByTestId('shipment-editor-header');
+    expect(screen.queryByTestId('shipment-status')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('shipment-positions-count')).not.toBeInTheDocument();
+    expect(screen.getByTestId('shipment-editor-header')).not.toHaveTextContent('Статус:');
+    expect(screen.getByTestId('shipment-editor-header')).not.toHaveTextContent('Позиций:');
   });
 
   it('falls back to the highest existing shipment number when next_shipment_number is absent', async () => {
@@ -326,7 +322,7 @@ describe('NewShipmentPage — unified create editor', () => {
     await screen.findByTestId('shipment-name');
     await waitForPrefilledContact();
     await addEquipment();
-    expect(screen.getByTestId('shipment-positions-count')).toHaveTextContent('1');
+    expect(screen.queryByTestId('shipment-positions-count')).not.toBeInTheDocument();
     await setInlineNotes('Забрать утром');
 
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
@@ -488,7 +484,7 @@ describe('NewShipmentPage — unified create editor', () => {
     expect(screen.queryByLabelText('Название отгрузки')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Заметки')).not.toBeInTheDocument();
     expect(screen.getByText('Камера Sony')).toBeInTheDocument();
-    expect(screen.getByTestId('shipment-positions-count')).toHaveTextContent('1');
+    expect(screen.queryByTestId('shipment-positions-count')).not.toBeInTheDocument();
   });
 
   it('updates default position dates with the shipment period while preserving custom dates', async () => {

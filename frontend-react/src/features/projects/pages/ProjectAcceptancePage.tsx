@@ -1,12 +1,68 @@
 import { useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
+import { toast } from 'sonner';
 
 import { Button } from '../../../components/ui/button';
 import { EquipmentAcceptancePanel } from '../components/EquipmentAcceptancePanel';
-import { ProjectStatusBadge } from '../components/ProjectStatusBadge';
+import { ShipmentInlineHeader } from '../components/ShipmentInlineHeader';
 import { useSelectedShipment } from '../hooks/useSelectedShipment';
-import { formatPeriod } from '../utils/addEquipmentSummary';
+import { useShipmentHeaderEditor } from '../hooks/useShipmentHeaderEditor';
+import type { Project } from '../../../types/project';
+import type { ShipmentWithBookings } from '../../../types/shipment';
+
+function AcceptanceHeader({
+  project,
+  shipment,
+}: {
+  project: Project;
+  shipment: ShipmentWithBookings;
+}) {
+  const header = useShipmentHeaderEditor({ projectId: project.id, shipment });
+
+  return (
+    <ShipmentInlineHeader
+      title="Приёмка оборудования"
+      projectName={project.name}
+      headerTestId="acceptance-header"
+      leftTestId="acceptance-page-meta"
+      name={{
+        value: header.name,
+        onSave: header.saveName,
+        disabled: header.isFieldSaving('name'),
+        onInvalid: (message) => toast.error(message),
+      }}
+      contact={{
+        open: header.clientOpen,
+        onOpenChange: header.setClientOpen,
+        clients: header.activeClients,
+        selectedId: header.contactId,
+        selectedName: header.selectedClientName,
+        onSelect: header.selectClient,
+        loading: header.clientsFetching,
+        error: header.clientsLoadFailed,
+        onRetry: () => void header.refetchClients(),
+        saving: header.isFieldSaving('contact'),
+        disabled: header.isFieldSaving('contact'),
+      }}
+      period={{
+        start: header.period.start,
+        end: header.period.end,
+        onSave: header.savePeriod,
+        validate: header.validatePeriod,
+        disabled: !header.datesEditable || header.isFieldSaving('period'),
+        locked: !header.datesEditable,
+      }}
+      notes={{
+        value: header.notes,
+        onSave: header.saveNotes,
+        disabled: header.isFieldSaving('notes'),
+      }}
+      conflicts={header.periodConflicts}
+      bookings={header.bookings}
+    />
+  );
+}
 
 /**
  * Acceptance of equipment of a selected shipment as a full page.
@@ -22,7 +78,6 @@ export default function ProjectAcceptancePage() {
     project,
     shipment,
     shipmentDetail,
-    shipmentStatus,
     isProjectLoading,
     projectError,
     isShipmentLoading,
@@ -68,9 +123,6 @@ export default function ProjectAcceptancePage() {
     );
   }
 
-  const effectiveStatus = shipmentStatus ?? shipment.status;
-  const clientName = project.client_name ?? project.client?.name;
-
   return (
     <div className="flex h-full flex-col gap-4">
       <div className="flex shrink-0 flex-col gap-2">
@@ -84,36 +136,9 @@ export default function ProjectAcceptancePage() {
           <ArrowLeft className="mr-1 h-3 w-3" /> Назад к отгрузке
         </Button>
 
-        <div className="min-w-0">
-          <h1 className="text-2xl font-bold tracking-tight">Приёмка оборудования</h1>
-          <div
-            className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground"
-            data-testid="acceptance-page-meta"
-          >
-            <span className="text-muted-foreground">Проект:</span>
-            <span className="font-semibold text-foreground">{project.name}</span>
-            <ProjectStatusBadge status={effectiveStatus} className="text-xs" />
-            {clientName && (
-              <>
-                <span aria-hidden="true" className="text-border">
-                  ·
-                </span>
-                <span className="text-muted-foreground">Клиент:</span>
-                <span>{clientName}</span>
-              </>
-            )}
-            <span aria-hidden="true" className="text-border">
-              ·
-            </span>
-            <span className="text-muted-foreground">Отгрузка:</span>
-            <span>{shipment.name}</span>
-            <span aria-hidden="true" className="text-border">
-              ·
-            </span>
-            <span className="text-muted-foreground">Период отгрузки:</span>
-            <span>{formatPeriod(shipment.start_date, shipment.end_date)}</span>
-          </div>
-        </div>
+        {!shipmentError && !isShipmentLoading && shipmentDetail && (
+          <AcceptanceHeader project={project} shipment={shipmentDetail} />
+        )}
       </div>
 
       <div className="min-h-0 flex-1">

@@ -542,7 +542,7 @@ function makeExistingBooking(
 }
 
 describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
-  it('renders the shared header inline with project name, values, actual status and position count', async () => {
+  it('renders the shared inline header without statuses or position count and with notes on the right', async () => {
     const project = makeProject();
     const shipment = makeShipment(project);
     shipment.status = ShipmentStatus.ACTIVE;
@@ -553,16 +553,33 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
     renderPanel(project, shipment);
 
     const header = await screen.findByTestId('shipment-editor-header');
+    expect(within(header).getByRole('heading')).toHaveTextContent('Добавить оборудование');
     expect(screen.getByTestId('shipment-header-project')).toHaveTextContent('Проект: Шахты');
-    expect(screen.getByTestId('shipment-status')).toHaveTextContent('Активен');
-    expect(screen.getByTestId('shipment-positions-count')).toHaveTextContent('2');
+    expect(screen.queryByTestId('shipment-status')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('shipment-positions-count')).not.toBeInTheDocument();
+    expect(header).not.toHaveTextContent('Позиций:');
+    expect(header).not.toHaveTextContent('Статус:');
+    const meta = screen.getByTestId('shipment-header-meta');
+    expect(meta).toHaveTextContent('Клиент:');
+    expect(meta).toHaveTextContent('Черных Максим');
+    expect(meta).toHaveTextContent('Отгрузка:');
+    expect(meta).toHaveTextContent('Отгрузка №1');
+    expect(meta).toHaveTextContent('Период отгрузки:');
+    expect(meta).toHaveTextContent(/12\.02\.2026/);
     expect(screen.getByTestId('shipment-name')).toHaveTextContent('Отгрузка №1');
     await waitFor(() =>
       expect(screen.getByLabelText('Клиент')).toHaveTextContent('Черных Максим'),
     );
     expect(screen.getByLabelText('Даты отгрузки')).toBeEnabled();
     expect(screen.getByTestId('shipment-period')).toHaveTextContent(/12\.02\.2026/);
-    expect(screen.getByTestId('shipment-notes')).toHaveTextContent('Добавить заметки');
+    const notesColumn = screen.getByTestId('shipment-header-notes');
+    expect(within(notesColumn).getByText('Заметки')).toBeInTheDocument();
+    expect(within(notesColumn).getByTestId('shipment-notes')).toHaveTextContent(
+      'Добавить заметки',
+    );
+    expect(
+      meta.compareDocumentPosition(notesColumn) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     // Inline values are text until clicked: no permanently open form fields.
     expect(within(header).queryByRole('textbox')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Название отгрузки')).not.toBeInTheDocument();
@@ -1223,10 +1240,8 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
       bookings: [refreshedBooking]
     });
 
-    await waitFor(() =>
-      expect(screen.getByTestId('shipment-positions-count')).toHaveTextContent('1'),
-    );
-    expect(screen.getByTestId('shipment-status')).toHaveTextContent('Активен');
+    expect(screen.queryByTestId('shipment-positions-count')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('shipment-status')).not.toBeInTheDocument();
     await waitFor(() =>
       expect(screen.getByTestId('shipment-notes')).toHaveTextContent('Новые заметки'),
     );
@@ -1258,7 +1273,9 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
     await waitFor(() =>
       expect(screen.getByTestId('add-to-project')).toBeDisabled(),
     );
-    expect(screen.getByTestId('shipment-status')).toHaveTextContent('Завершен');
+    expect(screen.queryByTestId('shipment-status')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Даты отгрузки')).toBeDisabled();
+    expect(screen.getByTestId('shipment-period-locked')).toBeInTheDocument();
   });
 
   it('rejects an empty inline name on blur without PATCH and restores the saved value', async () => {

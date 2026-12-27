@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { DateRange } from 'react-day-picker';
-import { isSameMinute, parseISO } from 'date-fns';
 import { toast } from 'sonner';
 import {
   AlertTriangle,
@@ -52,9 +51,7 @@ import { bookingsService } from '../../../services/bookings';
 import { shipmentsService } from '../../../services/shipments';
 import { EquipmentPicker } from '../../equipment/components/EquipmentPicker';
 import { useGlobalScanCapture } from '../hooks/useGlobalScanCapture';
-import { ClientCombobox } from './ClientCombobox';
-import { InlineEditableText } from './InlineEditableText';
-import { InlinePeriodPicker } from './InlinePeriodPicker';
+import { ShipmentInlineHeader } from './ShipmentInlineHeader';
 import { ProjectScanBar } from './ProjectScanBar';
 
 import {
@@ -76,10 +73,14 @@ import {
   positionsGenitive,
   positionsWord
 } from '../utils/addEquipmentSummary';
+import { isShipmentMutableStatus } from '../utils/statusPresentation';
 import {
-  getShipmentStatusPresentation,
-  isShipmentMutableStatus
-} from '../utils/statusPresentation';
+  invalidateShipmentHeaderCaches,
+  isValidShipmentPeriodRange,
+  sameShipmentPeriod,
+  shipmentHeaderErrorMessage,
+  validateShipmentHeaderPeriod
+} from '../utils/shipmentHeader';
 
 export interface CreateShipmentEditorProps {
   mode: 'create';
@@ -106,9 +107,6 @@ interface ShipmentPeriod {
   end: string | null;
 }
 
-const MIN_PERIOD_MS = 60 * 60 * 1000;
-const MAX_PERIOD_MS = 365 * 24 * 60 * 60 * 1000;
-
 function defaultShipmentName(project: Project): string {
   const highestExistingNumber = Math.max(
     0,
@@ -116,56 +114,6 @@ function defaultShipmentName(project: Project): string {
   );
   const nextNumber = project.next_shipment_number ?? highestExistingNumber + 1;
   return `Отгрузка №${nextNumber}`;
-}
-
-function previewCreateStatus(period: ShipmentPeriod): ShipmentStatus {
-  if (!period.start || !period.end) return ShipmentStatus.BOOKED;
-  const start = parseISO(period.start);
-  const end = parseISO(period.end);
-  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
-    return ShipmentStatus.BOOKED;
-  }
-  const now = new Date();
-  if (now < start) return ShipmentStatus.BOOKED;
-  if (now >= end) return ShipmentStatus.OVERDUE;
-  return ShipmentStatus.ACTIVE;
-}
-
-function isValidPeriodRange(
-  start: string | null | undefined,
-  end: string | null | undefined
-): boolean {
-  if (!start || !end) return false;
-  const startDate = parseISO(start);
-  const endDate = parseISO(end);
-  if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime())) return false;
-  const duration = endDate.getTime() - startDate.getTime();
-  return duration >= MIN_PERIOD_MS && duration <= MAX_PERIOD_MS;
-}
-
-/** Period equality at minute precision, matching the shipment PATCH rule (AD-5). */
-function samePeriod(
-  startA: string | null | undefined,
-  endA: string | null | undefined,
-  startB: string | null | undefined,
-  endB: string | null | undefined
-): boolean {
-  if (!startA || !endA || !startB || !endB) {
-    return (startA ?? null) === (startB ?? null) && (endA ?? null) === (endB ?? null);
-  }
-  const fromA = parseISO(startA);
-  const toA = parseISO(endA);
-  const fromB = parseISO(startB);
-  const toB = parseISO(endB);
-  if (
-    Number.isNaN(fromA.getTime()) ||
-    Number.isNaN(toA.getTime()) ||
-    Number.isNaN(fromB.getTime()) ||
-    Number.isNaN(toB.getTime())
-  ) {
-    return false;
-  }
-  return isSameMinute(fromA, fromB) && isSameMinute(toA, toB);
 }
 
 type HeaderField = 'name' | 'notes' | 'contact' | 'period';
@@ -179,39 +127,6 @@ function shouldIgnoreHeaderScan(target: EventTarget | null): boolean {
   return Boolean(target.closest('[data-testid="shipment-editor-header"]'));
 }
 
-/** Inline period validation for the add-mode PATCH; create validates on submit. */
-function validatePeriodForPatch(
-  start: string | null,
-  end: string | null
-): string | null {
-  if (!start || !end) return 'Укажите обе даты периода отгрузки';
-  if (!isValidPeriodRange(start, end)) {
-    return 'Укажите корректный период отгрузки: от 1 часа до 365 дней';
-  }
-  return null;
-}
-
-const DATE_CONFLICT_REASON_LABELS: Record<string, string> = {
-  equipment_unavailable: 'Оборудование недоступно на выбранный период'
-};
-
-function conflictReasonLabel(reason: string): string {
-  return DATE_CONFLICT_REASON_LABELS[reason] ?? reason;
-}
-
-function SavingIndicator({ testId }: { testId: string }) {
-  return (
-    <span
-      role="status"
-      data-testid={testId}
-      className="inline-flex items-center gap-1 text-[0.6875rem] text-muted-foreground"
-    >
-      <Loader2 aria-hidden="true" className="h-3 w-3 animate-spin" />
-      Сохранение…
-    </span>
-  );
-}
-
 /** Effective booking dates of a cart row, or null when they are incomplete/invalid. */
 function resolveEntryPeriod(
   entry: CartEntry,
@@ -219,12 +134,12 @@ function resolveEntryPeriod(
   projectEnd: string | null
 ): ShipmentPeriod | null {
   if (entry.use_project_dates) {
-    return isValidPeriodRange(projectStart, projectEnd)
+    return isValidShipmentPeriodRange(projectStart, projectEnd)
       ? { start: projectStart, end: projectEnd }
       : null;
   }
   if (!entry.custom_start || !entry.custom_end) return null;
-  return isValidPeriodRange(entry.custom_start, entry.custom_end)
+  return isValidShipmentPeriodRange(entry.custom_start, entry.custom_end)
     ? { start: entry.custom_start, end: entry.custom_end }
     : null;
 }
@@ -796,7 +711,7 @@ export function ShipmentEquipmentEditor(props: ShipmentEquipmentEditorProps) {
 
     if (name === savedName) setName(nextName);
     if (notes === savedNotes) setNotes(nextNotes);
-    if (samePeriod(period.start, period.end, savedPeriod.start, savedPeriod.end)) {
+    if (sameShipmentPeriod(period.start, period.end, savedPeriod.start, savedPeriod.end)) {
       setPeriod(nextPeriod);
     }
     if (contactSelection === savedContactId) setContactSelection(nextContactId);
@@ -960,36 +875,10 @@ export function ShipmentEquipmentEditor(props: ShipmentEquipmentEditorProps) {
    * Header PATCH invalidation (AD-16/AD-19): shipment families plus the
    * history of every position of the shipment, including completed rows.
    */
-  const invalidateHeaderCaches = async (
+  const invalidateHeaderCaches = (
     shipmentId: number,
     equipmentIds: Iterable<number>
-  ) => {
-    const invalidations = [
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.shipment.bookings(project.id, shipmentId),
-      }),
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.shipment.detail(project.id, shipmentId),
-      }),
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.shipments.list(project.id),
-      }),
-      queryClient.invalidateQueries({
-        queryKey: queryKeys.project.detail(project.id),
-      }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.projects.all() }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.bookings.all() }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.clients.projects() }),
-    ];
-    for (const equipmentId of new Set(equipmentIds)) {
-      invalidations.push(
-        queryClient.invalidateQueries({
-          queryKey: queryKeys.equipment.history(equipmentId),
-        })
-      );
-    }
-    await Promise.all(invalidations);
-  };
+  ) => invalidateShipmentHeaderCaches(queryClient, project.id, shipmentId, equipmentIds);
 
   const patchShipment = (
     shipmentId: number,
@@ -1021,11 +910,7 @@ export function ShipmentEquipmentEditor(props: ShipmentEquipmentEditorProps) {
       await invalidateHeaderCaches(addShipment.id, shipmentEquipmentIds(updated));
     } catch (error) {
       setName(savedName);
-      toast.error(
-        error instanceof Error && error.message
-          ? error.message
-          : 'Ошибка сохранения отгрузки'
-      );
+      toast.error(shipmentHeaderErrorMessage(error));
       console.error(error);
     } finally {
       markFieldSaving('name', false);
@@ -1044,11 +929,7 @@ export function ShipmentEquipmentEditor(props: ShipmentEquipmentEditorProps) {
       await invalidateHeaderCaches(addShipment.id, shipmentEquipmentIds(updated));
     } catch (error) {
       setNotes(savedNotes);
-      toast.error(
-        error instanceof Error && error.message
-          ? error.message
-          : 'Ошибка сохранения отгрузки'
-      );
+      toast.error(shipmentHeaderErrorMessage(error));
       console.error(error);
     } finally {
       markFieldSaving('notes', false);
@@ -1071,11 +952,7 @@ export function ShipmentEquipmentEditor(props: ShipmentEquipmentEditorProps) {
       await invalidateHeaderCaches(addShipment.id, shipmentEquipmentIds(updated));
     } catch (error) {
       setContactSelection(savedContactId);
-      toast.error(
-        error instanceof Error && error.message
-          ? error.message
-          : 'Ошибка сохранения отгрузки'
-      );
+      toast.error(shipmentHeaderErrorMessage(error));
       console.error(error);
     } finally {
       markFieldSaving('contact', false);
@@ -1103,11 +980,7 @@ export function ShipmentEquipmentEditor(props: ShipmentEquipmentEditorProps) {
       }
     } catch (error) {
       setPeriod(savedPeriod);
-      toast.error(
-        error instanceof Error && error.message
-          ? error.message
-          : 'Ошибка сохранения отгрузки'
-      );
+      toast.error(shipmentHeaderErrorMessage(error));
       console.error(error);
     } finally {
       markFieldSaving('period', false);
@@ -1150,7 +1023,7 @@ export function ShipmentEquipmentEditor(props: ShipmentEquipmentEditorProps) {
     void saveContact(client.id, client.name);
   };
 
-  const periodValid = isValidPeriodRange(period.start, period.end);
+  const periodValid = isValidShipmentPeriodRange(period.start, period.end);
   const contactValid =
     contactId !== null && activeClients?.some((client) => client.id === contactId);
   const canCreate =
@@ -1434,9 +1307,6 @@ export function ShipmentEquipmentEditor(props: ShipmentEquipmentEditorProps) {
     headerSaving ||
     !shipmentStart ||
     !shipmentEnd;
-  const statusLabel = getShipmentStatusPresentation(
-    isCreate ? previewCreateStatus(period) : savedStatus
-  ).label;
 
   return (
     <fieldset disabled={isSubmitting} aria-busy={isSubmitting} className="flex min-h-0 min-w-0 flex-col gap-3 xl:h-full">
@@ -1450,184 +1320,45 @@ export function ShipmentEquipmentEditor(props: ShipmentEquipmentEditorProps) {
           : ''}
       </span>
 
-      <header
-        className="shrink-0 rounded-[10px] border bg-card p-3.5"
-        data-testid="shipment-editor-header"
-      >
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0">
-            <h1 className="text-xl font-bold tracking-tight">
-              {isCreate ? 'Новая отгрузка' : 'Добавить оборудование'}
-            </h1>
-            <div
-              className="mt-1 text-sm text-muted-foreground"
-              data-testid="shipment-header-project"
-            >
-              Проект:{' '}
-              <span className="font-semibold text-foreground">{project.name}</span>
-            </div>
-          </div>
-          <div
-            className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
-            data-testid="shipment-header-meta"
-          >
-            <span className="inline-flex items-center gap-1">
-              Статус:
-              <Badge variant="secondary" data-testid="shipment-status">
-                {statusLabel}
-              </Badge>
-            </span>
-            <span className="inline-flex items-center gap-1">
-              Позиций:
-              <span
-                className="font-semibold text-foreground"
-                data-testid="shipment-positions-count"
-              >
-                {isCreate ? entries.length : savedBookings.length}
-              </span>
-            </span>
-          </div>
-        </div>
-
-        <div className="mt-3 grid gap-x-4 gap-y-2.5 sm:grid-cols-2 xl:grid-cols-4">
-          <div className="min-w-0 space-y-0.5">
-            <div className="text-[0.6875rem] font-medium leading-none text-muted-foreground">
-              Название отгрузки
-            </div>
-            <InlineEditableText
-              value={name}
-              onSave={isCreate ? handleCreateNameSave : saveName}
-              label="Название отгрузки"
-              placeholder="Например: Камера 1"
-              required
-              requiredMessage="Введите название отгрузки"
-              onInvalid={(message) => toast.error(message)}
-              disabled={!isCreate && isFieldSaving('name')}
-              displayClassName="text-sm font-semibold text-foreground"
-              inputClassName="h-7 w-full min-w-[180px] text-sm"
-              testId="shipment-name"
-              savingTestId="shipment-name-saving"
-            />
-          </div>
-
-          <div className="min-w-0 space-y-0.5">
-            <div className="flex items-center gap-1.5 text-[0.6875rem] font-medium leading-none text-muted-foreground">
-              <span>Клиент</span>
-              {isFieldSaving('contact') && (
-                <SavingIndicator testId="shipment-contact-saving" />
-              )}
-            </div>
-            <ClientCombobox
-              open={clientOpen}
-              onOpenChange={setClientOpen}
-              clients={activeClients}
-              selectedId={contactId}
-              selectedName={selectedClientName}
-              onSelect={handleSelectClient}
-              loading={clientsFetching}
-              error={Boolean(clientsLoadFailed)}
-              disabled={!isCreate && isFieldSaving('contact')}
-              triggerLabel="Клиент"
-              testId="shipment-contact"
-            />
-            {clientsLoadFailed && (
-              <div
-                className="flex items-center justify-between gap-2 text-[0.6875rem] text-destructive"
-                data-testid="shipment-clients-error"
-              >
-                <span>Не удалось загрузить клиентов</span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="h-auto px-1 py-0 text-[0.6875rem]"
-                  disabled={clientsFetching}
-                  onClick={() => void refetchClients()}
-                >
-                  Повторить
-                </Button>
-              </div>
-            )}
-          </div>
-
-          <div className="min-w-0 space-y-0.5">
-            <div className="text-[0.6875rem] font-medium leading-none text-muted-foreground">
-              Даты отгрузки
-            </div>
-            <InlinePeriodPicker
-              label="Даты отгрузки"
-              start={period.start}
-              end={period.end}
-              onSave={handleInlinePeriodSave}
-              validate={isCreate ? () => null : validatePeriodForPatch}
-              allowClear={isCreate}
-              disabled={!isCreate && (!datesEditable || isFieldSaving('period'))}
-              triggerClassName="text-xs font-medium text-foreground"
-              testId="shipment-period"
-              savingTestId="shipment-period-saving"
-            >
-              {formatPeriod(period.start, period.end)}
-            </InlinePeriodPicker>
-            {!isCreate && !datesEditable && (
-              <p
-                className="text-[0.6875rem] leading-snug text-muted-foreground"
-                data-testid="shipment-period-locked"
-              >
-                Даты нельзя изменить для отгрузки в этом статусе.
-              </p>
-            )}
-          </div>
-
-          <div className="min-w-0 space-y-0.5">
-            <div className="text-[0.6875rem] font-medium leading-none text-muted-foreground">
-              Заметки
-            </div>
-            <InlineEditableText
-              value={notes}
-              onSave={isCreate ? handleCreateNotesSave : saveNotes}
-              label="Заметки"
-              placeholder="Заметки отгрузки"
-              emptyText="Добавить заметки"
-              multiline
-              disabled={!isCreate && isFieldSaving('notes')}
-              displayClassName="block w-full whitespace-pre-wrap break-words text-xs leading-relaxed text-foreground"
-              inputClassName="min-h-[60px] w-full min-w-[180px] text-xs"
-              testId="shipment-notes"
-              savingTestId="shipment-notes-saving"
-            />
-          </div>
-        </div>
-
-        {!isCreate && periodConflicts.length > 0 && (
-          <div
-            data-testid="shipment-date-conflicts"
-            role="status"
-            className="mt-3 flex items-start gap-2 rounded-lg border border-warning-border bg-warning-subtle px-3 py-2 text-[0.6875rem] leading-snug text-warning-subtle-foreground"
-          >
-            <AlertTriangle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <div className="min-w-0 space-y-1">
-              <div className="font-semibold">
-                Период обновлён, но часть позиций сохранена с прежними датами.
-              </div>
-              <ul className="space-y-0.5">
-                {periodConflicts.map((conflict) => {
-                  const booking =
-                    savedBookings.find((item) => item.id === conflict.booking_id) ??
-                    savedBookings.find(
-                      (item) => item.equipment_id === conflict.equipment_id
-                    );
-                  const name = booking?.equipment_name ?? `Позиция №${conflict.booking_id}`;
-                  return (
-                    <li key={conflict.booking_id}>
-                      {name}: {conflictReasonLabel(conflict.reason)}
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          </div>
-        )}
-      </header>
+      <ShipmentInlineHeader
+        title={isCreate ? 'Новая отгрузка' : 'Добавить оборудование'}
+        projectName={project.name}
+        name={{
+          value: name,
+          onSave: isCreate ? handleCreateNameSave : saveName,
+          disabled: !isCreate && isFieldSaving('name'),
+          onInvalid: (message) => toast.error(message),
+        }}
+        contact={{
+          open: clientOpen,
+          onOpenChange: setClientOpen,
+          clients: activeClients,
+          selectedId: contactId,
+          selectedName: selectedClientName,
+          onSelect: handleSelectClient,
+          loading: clientsFetching,
+          error: Boolean(clientsLoadFailed),
+          onRetry: () => void refetchClients(),
+          saving: isFieldSaving('contact'),
+          disabled: !isCreate && isFieldSaving('contact'),
+        }}
+        period={{
+          start: period.start,
+          end: period.end,
+          onSave: handleInlinePeriodSave,
+          validate: isCreate ? () => null : validateShipmentHeaderPeriod,
+          allowClear: isCreate,
+          disabled: !isCreate && (!datesEditable || isFieldSaving('period')),
+          locked: !isCreate && !datesEditable,
+        }}
+        notes={{
+          value: notes,
+          onSave: isCreate ? handleCreateNotesSave : saveNotes,
+          disabled: !isCreate && isFieldSaving('notes'),
+        }}
+        conflicts={isCreate ? [] : periodConflicts}
+        bookings={savedBookings}
+      />
 
       {/* The same scan bar as the acceptance page: one shared component. */}
       <ProjectScanBar

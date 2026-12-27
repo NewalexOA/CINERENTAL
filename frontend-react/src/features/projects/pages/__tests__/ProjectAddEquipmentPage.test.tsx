@@ -207,13 +207,16 @@ afterEach(() => {
 });
 
 describe('ProjectAddEquipmentPage — unified add editor', () => {
-  it('renders the shared header with project name, editable fields, actual status and position count', async () => {
+  it('renders the shared inline header without statuses or position count and with notes on the right', async () => {
     renderPage(makeProject());
 
     const header = await screen.findByTestId('shipment-editor-header');
+    expect(within(header).getByRole('heading')).toHaveTextContent('Добавить оборудование');
     expect(screen.getByTestId('shipment-header-project')).toHaveTextContent('Проект: Шахты');
-    expect(screen.getByTestId('shipment-status')).toHaveTextContent('Бронь');
-    expect(screen.getByTestId('shipment-positions-count')).toHaveTextContent('3');
+    expect(screen.queryByTestId('shipment-status')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('shipment-positions-count')).not.toBeInTheDocument();
+    expect(header).not.toHaveTextContent('Статус:');
+    expect(header).not.toHaveTextContent('Позиций:');
     expect(screen.getByTestId('shipment-name')).toHaveTextContent('Отгрузка №1');
     expect(within(header).queryByRole('textbox')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Название отгрузки')).not.toBeInTheDocument();
@@ -222,13 +225,23 @@ describe('ProjectAddEquipmentPage — unified add editor', () => {
     );
     expect(screen.getByLabelText('Даты отгрузки')).toBeInTheDocument();
     expect(screen.getByTestId('shipment-period')).toHaveTextContent(/12\.02\.2026/);
-    expect(screen.getByTestId('shipment-notes')).toHaveTextContent('Добавить заметки');
+    const meta = screen.getByTestId('shipment-header-meta');
+    expect(meta).toHaveTextContent('Клиент:');
+    expect(meta).toHaveTextContent('Черных Максим');
+    expect(meta).toHaveTextContent('Отгрузка:');
+    expect(meta).toHaveTextContent('Отгрузка №1');
+    expect(meta).toHaveTextContent('Период отгрузки:');
+    const notesColumn = screen.getByTestId('shipment-header-notes');
+    expect(within(notesColumn).getByText('Заметки')).toBeInTheDocument();
+    expect(within(notesColumn).getByTestId('shipment-notes')).toHaveTextContent(
+      'Добавить заметки',
+    );
+    expect(
+      meta.compareDocumentPosition(notesColumn) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     expect(screen.queryByLabelText('Заметки')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Описание')).not.toBeInTheDocument();
     expect(screen.queryByTestId('add-equipment-page-meta')).not.toBeInTheDocument();
-    expect(screen.getByTestId('shipment-header-meta')).not.toHaveTextContent(
-      'Черных Максим',
-    );
   });
 
   it('shows the loading state before the shipment detail arrives', async () => {
@@ -239,7 +252,7 @@ describe('ProjectAddEquipmentPage — unified add editor', () => {
     expect(screen.queryByTestId('shipment-editor-header')).not.toBeInTheDocument();
   });
 
-  it('shows the selected shipment detail status in the header badge', async () => {
+  it('does not show status badges in the header for an active shipment', async () => {
     renderPage(
       makeProject({ status: ProjectStatus.ACTIVE }),
       '/projects/10/add-equipment',
@@ -247,8 +260,9 @@ describe('ProjectAddEquipmentPage — unified add editor', () => {
     );
 
     await screen.findByTestId('add-equipment-cart');
-    expect(screen.getByTestId('shipment-status')).toHaveTextContent('Активен');
-    expect(screen.getByTestId('shipment-status')).not.toHaveTextContent('Бронь');
+    expect(screen.queryByTestId('shipment-status')).not.toBeInTheDocument();
+    expect(screen.getByTestId('shipment-editor-header')).not.toHaveTextContent('Активен');
+    expect(screen.getByTestId('shipment-editor-header')).not.toHaveTextContent('Бронь');
   });
 
   it('returns to the shipment from «Назад к отгрузке»', async () => {
@@ -265,10 +279,11 @@ describe('ProjectAddEquipmentPage — unified add editor', () => {
 
     await screen.findByTestId('shipment-editor-header');
     expect(screen.getByTestId('shipment-name')).toHaveTextContent('Вторая отгрузка');
+    expect(screen.getByTestId('shipment-header-meta')).toHaveTextContent('Вторая отгрузка');
     const periodTrigger = screen.getByLabelText('Даты отгрузки');
     expect(periodTrigger).toHaveTextContent('01.06.2026');
     expect(periodTrigger).toHaveTextContent('05.06.2026');
-    expect(screen.getByTestId('shipment-positions-count')).toHaveTextContent('1');
+    expect(screen.queryByTestId('shipment-positions-count')).not.toBeInTheDocument();
   });
 
   it('keeps the destination context in the editor header, not the cart', async () => {
@@ -277,10 +292,33 @@ describe('ProjectAddEquipmentPage — unified add editor', () => {
     const cart = await screen.findByTestId('add-equipment-cart');
     expect(screen.getByTestId('shipment-header-project')).toHaveTextContent('Шахты');
     expect(screen.getByLabelText('Даты отгрузки')).toBeInTheDocument();
-    expect(screen.getByTestId('shipment-positions-count')).toHaveTextContent('3');
+    expect(screen.queryByTestId('shipment-positions-count')).not.toBeInTheDocument();
     expect(screen.getByLabelText('Клиент')).toHaveTextContent('Черных Максим');
     expect(cart).not.toHaveTextContent('Шахты');
     expect(cart).not.toHaveTextContent('Черных Максим');
+  });
+
+  it('saves inline notes on blur from the add page header', async () => {
+    const project = makeProject();
+    const update = vi.spyOn(shipmentsService, 'update').mockResolvedValue({
+      ...makeShipmentDetail(project, 101),
+      notes: 'Забрать вечером',
+    });
+    renderPage(project, '/projects/10/shipments/101/add-equipment');
+
+    fireEvent.click(await screen.findByTestId('shipment-notes'));
+    const notes = screen.getByLabelText('Заметки');
+    fireEvent.change(notes, { target: { value: 'Забрать вечером' } });
+    expect(update).not.toHaveBeenCalled();
+    fireEvent.blur(notes);
+
+    await waitFor(() =>
+      expect(update).toHaveBeenCalledWith(10, 101, { notes: 'Забрать вечером' }),
+    );
+    expect(update).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(screen.getByTestId('shipment-notes')).toHaveTextContent('Забрать вечером'),
+    );
   });
 
   it('saves a changed header field through PATCH from the add page', async () => {
