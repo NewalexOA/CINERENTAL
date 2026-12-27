@@ -116,6 +116,14 @@ function normalizeProjectGroupExpanded(
   return normalized;
 }
 
+/**
+ * Older builds stored the first status as `DRAFT` in the saved filters and
+ * URLs; map it to the current `TAILS` value before querying the API.
+ */
+function normalizeProjectStatusFilter(value: string): string {
+  return value === 'DRAFT' ? ProjectStatus.TAILS : value;
+}
+
 function formatProjectPeriod(
   start: string | null | undefined,
   end: string | null | undefined
@@ -234,7 +242,15 @@ export default function ProjectsPage() {
   const { values: urlState, setParams } = useUrlState(projectsUrlSchema, {
     storageKey: 'projects-filters',
   });
-  const { page, size, status, paymentStatus, clientId, clientName: selectedClientName } = urlState;
+  const { page, size, paymentStatus, clientId, clientName: selectedClientName } = urlState;
+  const status = normalizeProjectStatusFilter(urlState.status);
+
+  // Rewrite legacy `DRAFT` from a saved filter or URL to `TAILS` once.
+  useEffect(() => {
+    if (urlState.status !== status) {
+      setParams({ status });
+    }
+  }, [urlState.status, status, setParams]);
 
   const [searchInput, setSearchInput] = useState(urlState.search);
   const debouncedSearch = useDebounce(searchInput, 300);

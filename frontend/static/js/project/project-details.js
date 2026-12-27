@@ -17,6 +17,7 @@ import {
 } from './project-utils.js';
 import { updateProjectStatus, deleteProject } from './project-actions.js';
 import { initPaymentStatusChanger } from './payment-status.js';
+import { getStatusBadgeClass, getStatusName } from '../projects-common.js';
 
 // Project data state
 export let projectData = {};
@@ -218,12 +219,41 @@ export function renderProjectDetails(project) {
     const projectDatesDisplay = document.getElementById('project-dates-display');
     if (projectDatesDisplay) projectDatesDisplay.textContent = projectPeriodText;
 
+    const projectStatusBadge = document.getElementById('project-status-badge');
+    if (projectStatusBadge) {
+        projectStatusBadge.className = `badge ${getStatusBadgeClass(project.status)} fs-6`;
+        projectStatusBadge.textContent = getStatusName(project.status);
+    }
+
+    const projectStatusHidden = document.getElementById('project-status');
+    if (projectStatusHidden) {
+        projectStatusHidden.value = project.status || '';
+    }
+
     const projectStatus = document.getElementById('projectStatus');
     if (projectStatus) {
         if (projectStatus.tagName === 'SELECT') {
             const option = projectStatus.querySelector(`option[value="${project.status}"]`);
             if (option) {
                 option.selected = true;
+            }
+            const shipments = Array.isArray(project.shipments) ? project.shipments : [];
+            const hasUnfinishedShipments = shipments.some((shipment) =>
+                ['BOOKED', 'ACTIVE', 'OVERDUE'].includes(
+                    String(shipment.status || '').toUpperCase()
+                )
+            );
+            const completedOption = projectStatus.querySelector('option[value="COMPLETED"]');
+            if (completedOption) {
+                const completionBlocked =
+                    hasUnfinishedShipments && project.status !== 'COMPLETED';
+                completedOption.disabled = completionBlocked;
+                completedOption.title = completionBlocked
+                    ? 'Нельзя завершить проект: есть незавершённые отгрузки'
+                    : '';
+                completedOption.textContent = completionBlocked
+                    ? 'Завершен — есть незавершённые отгрузки'
+                    : 'Завершен';
             }
         } else {
             projectStatus.textContent = getStatusText(project.status);

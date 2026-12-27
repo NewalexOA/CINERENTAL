@@ -248,7 +248,6 @@ describe('ProjectAcceptancePage — header', () => {
     renderPage(makeProject());
     const header = await screen.findByTestId('acceptance-header');
     expect(within(header).getByRole('heading')).toHaveTextContent('Приёмка оборудования');
-    expect(within(header).getByRole('heading')).toHaveTextContent('Приёмка оборудования');
     const meta = screen.getByTestId('acceptance-page-meta');
     expect(meta).toHaveTextContent('Проект:');
     expect(meta).toHaveTextContent('Шахты');
@@ -302,6 +301,11 @@ describe('ProjectAcceptancePage — header', () => {
     expect(meta).toHaveTextContent('Отгрузка №1');
     expect(meta).toHaveTextContent('17.05.2026');
     expect(header.querySelectorAll('input, textarea')).toHaveLength(0);
+    const fallbackNotes = within(header).getByTestId('shipment-notes');
+    expect(fallbackNotes).toBeDisabled();
+    expect(fallbackNotes).toHaveTextContent('—');
+    expect(fallbackNotes).not.toHaveTextContent('Добавить заметки');
+    expect(fallbackNotes).not.toHaveAttribute('title');
 
     await act(async () => {
       pending.resolve(makeShipmentDetail(project, 101));

@@ -920,7 +920,7 @@ describe('ShipmentPage inline period editing', () => {
     );
   });
 
-  it('sends a period PATCH when only the seconds of the stored period differ', async () => {
+  it('does not send a PATCH or truncate stored seconds when the picker is blurred unchanged', async () => {
     currentShipment = {
       ...currentShipment,
       start_date: '2026-05-10T09:00:30.000Z',
@@ -932,10 +932,37 @@ describe('ShipmentPage inline period editing', () => {
     const periodInput = await screen.findByPlaceholderText('Выберите период');
     fireEvent.blur(periodInput);
 
+    expect(shipmentsService.update).not.toHaveBeenCalled();
+    expect(currentShipment.start_date).toBe('2026-05-10T09:00:30.000Z');
+    expect(currentShipment.end_date).toBe('2026-05-17T12:00:45.000Z');
+  });
+
+  it('sends a PATCH with the new minute and keeps the unchanged end seconds', async () => {
+    currentShipment = {
+      ...currentShipment,
+      start_date: '2026-05-10T09:00:30.000Z',
+      end_date: '2026-05-17T12:00:45.000Z',
+    };
+    const storedStart = parseISO('2026-05-10T09:00:30.000Z');
+    const storedEnd = parseISO('2026-05-17T12:00:45.000Z');
+    const changedStart = new Date(storedStart);
+    changedStart.setSeconds(0, 0);
+    changedStart.setMinutes(changedStart.getMinutes() + 1);
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    fireEvent.click(screen.getByTestId('shipment-period'));
+    const periodInput = await screen.findByPlaceholderText('Выберите период');
+    fireEvent.change(periodInput, {
+      target: {
+        value: `${format(changedStart, DATE_TIME_FORMAT)} - ${format(storedEnd, DATE_TIME_FORMAT)}`,
+      },
+    });
+    fireEvent.blur(periodInput);
+
     await waitFor(() => expect(shipmentsService.update).toHaveBeenCalledTimes(1));
     expect(shipmentsService.update).toHaveBeenCalledWith(10, 101, {
-      start_date: new Date('2026-05-10T09:00:00.000Z').toISOString(),
-      end_date: new Date('2026-05-17T12:00:00.000Z').toISOString(),
+      start_date: changedStart.toISOString(),
+      end_date: '2026-05-17T12:00:45.000Z',
     });
   });
 

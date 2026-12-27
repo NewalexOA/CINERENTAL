@@ -19,6 +19,13 @@ export async function updateProjectStatus(projectId, status) {
         showToast('Статус проекта обновлен', 'success');
     } catch (error) {
         console.error('Error updating project status:', error);
+        const statusSelect = document.getElementById('projectStatus');
+        const currentStatus =
+            document.getElementById('project-status')?.value ||
+            window.projectData?.status;
+        if (statusSelect && currentStatus) {
+            statusSelect.value = currentStatus;
+        }
         showToast(error.message || 'Ошибка при обновлении статуса', 'danger');
     }
 }

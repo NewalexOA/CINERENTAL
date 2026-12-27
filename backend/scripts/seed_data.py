@@ -293,6 +293,31 @@ async def load_equipment_from_json(
     return equipment_id_mapping
 
 
+PROJECT_STATUS_ALIASES = {
+    'DRAFT': ProjectStatus.TAILS,
+}
+
+
+def resolve_project_status(raw_status: Any, project_name: str) -> ProjectStatus:
+    """Map a seed-data project status to the current ProjectStatus enum.
+
+    Legacy ``DRAFT`` seeds map to ``TAILS``. An unknown or missing value raises
+    a clear ValueError instead of silently producing an ``ACTIVE`` project.
+    """
+    if not isinstance(raw_status, str) or not raw_status.strip():
+        raise ValueError(
+            f'Unknown project status {raw_status!r} for project {project_name!r}'
+        )
+    normalized = raw_status.strip().upper()
+    normalized = PROJECT_STATUS_ALIASES.get(normalized, normalized)
+    try:
+        return ProjectStatus[normalized]
+    except KeyError as exc:
+        raise ValueError(
+            f'Unknown project status {raw_status!r} for project {project_name!r}'
+        ) from exc
+
+
 async def load_projects_from_json(
     session: AsyncSession,
     projects_data: List[Dict[str, Any]],
@@ -336,7 +361,7 @@ async def load_projects_from_json(
                 if proj_data['end_date']
                 else None
             ),
-            status=getattr(ProjectStatus, proj_data['status'], ProjectStatus.ACTIVE),
+            status=resolve_project_status(proj_data.get('status'), proj_data['name']),
             description=proj_data.get('description'),
             notes=proj_data.get('notes'),
         )

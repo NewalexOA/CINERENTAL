@@ -5,6 +5,7 @@
 
 import { api } from './utils/api.js';
 import { showToast } from './utils/common.js';
+import { getStatusText } from './project/project-utils.js';
 
 document.addEventListener('DOMContentLoaded', function() {
     // Get client ID from URL
@@ -67,7 +68,7 @@ function groupBookingsByProject(bookings) {
  * @param {Object} project - Project data
  * @returns {string} HTML string
  */
-function createProjectRow(project) {
+export function createProjectRow(project) {
         const statusColors = {
         'PENDING': 'warning',
         'CONFIRMED': 'primary',
@@ -89,8 +90,8 @@ function createProjectRow(project) {
     const totalItems = project.equipment.reduce((sum, eq) => sum + (eq.quantity || 1), 0);
 
     // Get status color with fallback
-    const statusColor = statusColors[project.status] || 'secondary';
-    const statusText = project.status || 'UNKNOWN';
+    const statusColor = statusColors[String(project.status || '').toUpperCase()] || 'secondary';
+    const statusText = project.status ? getStatusText(project.status) : 'UNKNOWN';
 
     return `
         <tr>

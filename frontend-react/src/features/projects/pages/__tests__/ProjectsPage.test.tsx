@@ -277,6 +277,37 @@ describe('ProjectsPage search and filters', () => {
     });
   });
 
+  it('maps a saved DRAFT filter to TAILS when reading localStorage', async () => {
+    localStorage.setItem('projects-filters', JSON.stringify({ status: 'DRAFT' }));
+    renderPage([project({ id: 1, name: 'Камера' })]);
+
+    await waitFor(() =>
+      expect(projectsService.getPaginated).toHaveBeenCalledWith(
+        expect.objectContaining({ project_status: 'TAILS' }),
+      ),
+    );
+    expect(await screen.findByText('Камера')).toBeInTheDocument();
+    expect(projectsService.getPaginated).not.toHaveBeenCalledWith(
+      expect.objectContaining({ project_status: 'DRAFT' }),
+    );
+  });
+
+  it('maps a legacy status=DRAFT URL to TAILS', async () => {
+    renderPage([project({ id: 1, name: 'Камера' })], {
+      initialEntry: '/projects?status=DRAFT',
+    });
+
+    await waitFor(() =>
+      expect(projectsService.getPaginated).toHaveBeenCalledWith(
+        expect.objectContaining({ project_status: 'TAILS' }),
+      ),
+    );
+    expect(await screen.findByText('Камера')).toBeInTheDocument();
+    expect(projectsService.getPaginated).not.toHaveBeenCalledWith(
+      expect.objectContaining({ project_status: 'DRAFT' }),
+    );
+  });
+
   it('filters projects by the TAILS status', async () => {
     renderPage([project({ id: 1, name: 'Камера' })], {
       initialEntry: '/projects?page=3',

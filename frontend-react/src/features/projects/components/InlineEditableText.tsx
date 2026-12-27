@@ -29,9 +29,9 @@ export interface InlineEditableTextProps {
   onDraftChange?: (draft: string | null) => void;
 }
 
-/** Editing controls look like the displayed text: no box, resize or focus ring. */
+/** Editing controls look like the displayed text: no box, resize or heavy focus ring. */
 const INLINE_EDITOR_CLASS =
-  'border-0 bg-transparent px-0 py-0 shadow-none focus-visible:ring-0 focus-visible:ring-offset-0';
+  'border-0 bg-transparent px-0 py-0 shadow-none focus-visible:ring-1 focus-visible:ring-ring/40 focus-visible:ring-offset-0';
 
 /**
  * Click-to-edit text field. Clicking the displayed value switches to an input
@@ -201,9 +201,12 @@ export function InlineEditableText({
       onClick={startEditing}
       disabled={disabled}
       data-testid={testId}
-      title={`Изменить: ${label}`}
+      title={disabled ? undefined : `Изменить: ${label}`}
       className={cn(
-        'max-w-full cursor-text rounded-sm text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40 focus-visible:ring-offset-0',
+        'max-w-full rounded-sm text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40 focus-visible:ring-offset-0',
+        disabled
+          ? 'cursor-default'
+          : 'cursor-text hover:bg-muted/50',
         displayClassName,
         !value && 'text-muted-foreground',
       )}

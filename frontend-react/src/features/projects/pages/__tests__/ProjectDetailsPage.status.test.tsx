@@ -148,6 +148,45 @@ describe('ProjectDetailsPage status select', () => {
     },
   );
 
+  it.each([ShipmentStatus.BOOKED, ShipmentStatus.ACTIVE, ShipmentStatus.OVERDUE])(
+    'keeps TAILS, ACTIVE and CANCELLED available with an unfinished %s shipment and sends TAILS',
+    async (status) => {
+      const { updateSpy } = renderPage(
+        makeProject({ shipments: [makeShipment({ status })] }),
+      );
+      await screen.findByText('Проект RENTAL');
+
+      openStatusSelect();
+      for (const label of ['Хвосты', 'Активен', 'Отменен']) {
+        const option = await screen.findByRole('option', { name: label });
+        expect(option).not.toHaveAttribute('aria-disabled', 'true');
+      }
+      fireEvent.click(screen.getByRole('option', { name: 'Хвосты' }));
+
+      await waitFor(() =>
+        expect(updateSpy).toHaveBeenCalledWith(10, {
+          status: ProjectStatus.TAILS,
+        }),
+      );
+    },
+  );
+
+  it('keeps COMPLETED available when resaving an already completed project with a live shipment', async () => {
+    renderPage(
+      makeProject({
+        status: ProjectStatus.COMPLETED,
+        shipments: [makeShipment({ status: ShipmentStatus.ACTIVE })],
+      }),
+    );
+    await screen.findByText('Проект RENTAL');
+
+    openStatusSelect();
+    const option = await screen.findByRole('option', { name: 'Завершен' });
+    expect(option).not.toHaveAttribute('aria-disabled', 'true');
+    expect(option).not.toHaveTextContent('есть незавершённые отгрузки');
+    expect(option).not.toHaveAttribute('title');
+  });
+
   it('allows choosing COMPLETED when shipments are completed or cancelled', async () => {
     const { updateSpy } = renderPage(
       makeProject({

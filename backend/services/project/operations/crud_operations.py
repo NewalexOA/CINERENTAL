@@ -271,9 +271,11 @@ class CrudOperations:
         )
 
         try:
-            # Check if project exists
-            project = await self.repository.get_by_id(project_id)
-            if project is None:
+            # Check if project exists. The row lock (AD-7: project first)
+            # serializes the completion guard with concurrent shipment and
+            # booking writes that take the same project lock.
+            project = await lock_project_row(self.db_session, project_id)
+            if project is None or project.deleted_at is not None:
                 log.warning(ProjectLogMessages.PROJECT_NOT_FOUND, project_id)
                 raise NotFoundError(
                     ProjectErrorMessages.PROJECT_NOT_FOUND.format(project_id),

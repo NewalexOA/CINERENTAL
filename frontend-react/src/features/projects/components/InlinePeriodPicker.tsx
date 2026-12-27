@@ -11,7 +11,7 @@ import {
   PopoverTrigger,
 } from '../../../components/ui/popover';
 import { cn } from '../../../lib/utils';
-import { sameShipmentPeriod } from '../utils/shipmentHeader';
+import { resolveShipmentPeriodChange } from '../utils/shipmentHeader';
 
 export interface InlinePeriodPickerProps {
   /** Accessible name of the period trigger. */
@@ -94,21 +94,23 @@ export function InlinePeriodPicker({
       return;
     }
 
-    const error = validate(nextStart, nextEnd);
+    const resolved = resolveShipmentPeriodChange(nextStart, nextEnd, start, end);
+    const error = validate(resolved.start, resolved.end);
     if (error) {
       toast.error(error);
       resetPicker();
       return;
     }
 
-    if (sameShipmentPeriod(nextStart, nextEnd, start, end)) {
-      // A blur caused by opening the calendar must not close the popover.
+    if (!resolved.changed) {
+      // A blur caused by opening the calendar must not close the popover and
+      // must not truncate stored seconds when the visible minutes match.
       return;
     }
 
     setSaving(true);
     try {
-      await onSave(nextStart, nextEnd);
+      await onSave(resolved.start, resolved.end);
       setOpen(false);
     } catch {
       resetPicker();

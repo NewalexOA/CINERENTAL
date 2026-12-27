@@ -62,8 +62,13 @@ describe('InlineEditableText', () => {
     expect(textarea.tagName).toBe('TEXTAREA');
     expect(textarea).toHaveClass('resize-none', 'w-full', 'min-w-0', 'leading-relaxed');
     expect(textarea).toHaveClass('border-0', 'bg-transparent', 'px-0', 'py-0');
-    expect(textarea).toHaveClass('focus-visible:ring-0', 'focus-visible:ring-offset-0');
+    expect(textarea).toHaveClass(
+      'focus-visible:ring-1',
+      'focus-visible:ring-ring/40',
+      'focus-visible:ring-offset-0',
+    );
     expect(textarea).not.toHaveClass('focus-visible:ring-2');
+    expect(textarea).not.toHaveClass('focus-visible:ring-0');
     expect(textarea.parentElement).toHaveClass('flex', 'w-full', 'items-start');
 
     fireEvent.change(textarea, { target: { value: 'Новые заметки' } });
@@ -115,11 +120,37 @@ describe('InlineEditableText', () => {
 
     expect(input.tagName).toBe('INPUT');
     expect(input).toHaveClass('border-0', 'bg-transparent', 'px-0', 'py-0');
-    expect(input).toHaveClass('focus-visible:ring-0', 'focus-visible:ring-offset-0');
+    expect(input).toHaveClass(
+      'focus-visible:ring-1',
+      'focus-visible:ring-ring/40',
+      'focus-visible:ring-offset-0',
+    );
+    expect(input).not.toHaveClass('focus-visible:ring-0');
+    expect(input).not.toHaveClass('focus-visible:ring-2');
 
     fireEvent.change(input, { target: { value: 'Отгрузка №2' } });
     fireEvent.keyDown(input, { key: 'Enter' });
 
     await waitFor(() => expect(onSave).toHaveBeenCalledWith('Отгрузка №2'));
+  });
+
+  it('renders a disabled fallback without an edit tooltip or click-to-edit affordance', () => {
+    render(
+      <InlineEditableText
+        value=""
+        onSave={vi.fn()}
+        label="Заметки"
+        emptyText="—"
+        disabled
+        testId="notes"
+      />,
+    );
+
+    const trigger = screen.getByTestId('notes');
+    expect(trigger).toBeDisabled();
+    expect(trigger).toHaveTextContent('—');
+    expect(trigger).not.toHaveAttribute('title');
+    expect(trigger).toHaveClass('cursor-default');
+    expect(trigger).not.toHaveClass('cursor-text');
   });
 });

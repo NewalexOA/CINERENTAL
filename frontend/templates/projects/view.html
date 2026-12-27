@@ -20,6 +20,11 @@
 <input type="hidden" id="project-name" value="{{ project_data.name|e }}">
 <input type="hidden" id="project-client-id" value="{{ project_data.client_id }}">
 {% set number_one_shipments = project_data.shipments | selectattr('number', 'equalto', 1) | list if project_data.shipments else [] %}
+{% set status_names = {'TAILS': 'Хвосты', 'ACTIVE': 'Активный', 'COMPLETED': 'Завершенный', 'CANCELLED': 'Отмененный'} %}
+{% set status_badge_classes = {'TAILS': 'bg-warning', 'ACTIVE': 'bg-success', 'COMPLETED': 'bg-info', 'CANCELLED': 'bg-danger'} %}
+{% set unfinished_shipment_statuses = ['BOOKED', 'ACTIVE', 'OVERDUE'] %}
+{% set has_unfinished_shipments = (project_data.shipments if project_data.shipments else []) | selectattr('status', 'in', unfinished_shipment_statuses) | list | length > 0 %}
+{% set completion_blocked = has_unfinished_shipments and project_data.status != 'COMPLETED' %}
 {% set first_shipment = number_one_shipments[0] if number_one_shipments else none %}
 <input type="hidden" id="project-start-date" value="{{ (first_shipment.start_date if first_shipment else '') or project_data.start_date or '' }}">
 <input type="hidden" id="project-end-date" value="{{ (first_shipment.end_date if first_shipment else '') or project_data.end_date or '' }}">
@@ -45,8 +50,8 @@
                         </h6>
                     </div>
                     <div>
-                        <span id="project-status-badge" class="badge bg-{{ project_data.status | lower }} fs-6">
-                            {{ project_data.status }}
+                        <span id="project-status-badge" class="badge {{ status_badge_classes.get(project_data.status, 'bg-secondary') }} fs-6">
+                            {{ status_names.get(project_data.status, project_data.status) }}
                         </span>
                         <span id="payment-status-badge" class="badge payment-status-badge payment-status-{{ project_data.payment_status | lower }} fs-6 ms-2">
                             {% if project_data.payment_status == 'PAID' %}Оплачен
@@ -288,7 +293,7 @@
                         <select class="form-select" id="projectStatus">
                             <option value="TAILS" {% if project_data.status == 'TAILS' %}selected{% endif %}>Хвосты</option>
                             <option value="ACTIVE" {% if project_data.status == 'ACTIVE' %}selected{% endif %}>Активный</option>
-                            <option value="COMPLETED" {% if project_data.status == 'COMPLETED' %}selected{% endif %}>Завершен</option>
+                            <option value="COMPLETED"{% if project_data.status == 'COMPLETED' %} selected{% endif %}{% if completion_blocked %} disabled title="Нельзя завершить проект: есть незавершённые отгрузки"{% endif %}>Завершен{% if completion_blocked %} — есть незавершённые отгрузки{% endif %}</option>
                             <option value="CANCELLED" {% if project_data.status == 'CANCELLED' %}selected{% endif %}>Отменен</option>
                         </select>
                     </div>
@@ -504,7 +509,7 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', path='js/projects-common.js') }}"></script>
+<script src="{{ url_for('static', path='js/projects-common.js') }}" type="module"></script>
 <script src="{{ url_for('static', path='js/modules/print.js') }}"></script>
 <script src="{{ url_for('static', path='js/projects-view.js') }}" type="module"></script>
 {% endblock %}

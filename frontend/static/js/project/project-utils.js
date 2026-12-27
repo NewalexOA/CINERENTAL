@@ -112,7 +112,8 @@ export function getStatusText(status) {
         'completed': 'Завершен',
         'cancelled': 'Отменен'
     };
-    return statusMap[status] || status;
+    const normalized = String(status || '').toLowerCase();
+    return statusMap[normalized] || status;
 }
 
 /**
@@ -128,7 +129,7 @@ export function getStatusClass(status) {
         'completed': 'success',
         'cancelled': 'danger'
     };
-    return classMap[status] || 'secondary';
+    return classMap[String(status || '').toLowerCase()] || 'secondary';
 }
 
 /**

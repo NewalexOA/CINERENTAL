@@ -12,6 +12,12 @@
 import { api } from './utils/api.js';
 import { showToast, DATERANGEPICKER_LOCALE } from './utils/common.js';
 import { Pagination } from './utils/pagination.js';
+import {
+    getPaymentStatusBadgeClass,
+    getPaymentStatusName,
+    getStatusColor,
+    getStatusName
+} from './projects-common.js';
 
 // Global pagination instance
 let projectsPagination = null;
@@ -529,7 +535,7 @@ function renderProjects(projects) {
 }
 
 // Render table view
-function renderTableView(projects) {
+export function renderTableView(projects) {
     const projectsList = document.getElementById('projectsList');
     projectsList.innerHTML = '';
 
@@ -572,23 +578,14 @@ function renderTableView(projects) {
                         d => new Date(d).toLocaleDateString());
 
     sortedProjects.forEach(project => {
-        const statusColor = typeof getStatusColor === 'function' ? getStatusColor(project.status) :
-                           (project.status === 'ACTIVE' ? 'success' :
-                            project.status === 'COMPLETED' ? 'info' :
-                            project.status === 'CANCELLED' ? 'danger' :
-                            project.status === 'TAILS' ? 'warning' : 'secondary');
+        const statusColor = getStatusColor(project.status);
 
         const tr = document.createElement('tr');
         tr.style.cursor = 'pointer';
         tr.dataset.projectId = project.id;
 
-        const paymentStatusBadgeClass = typeof getPaymentStatusBadgeClass === 'function'
-            ? getPaymentStatusBadgeClass(project.payment_status)
-            : `payment-status-badge payment-status-${(project.payment_status || '').toLowerCase()}`;
-        const paymentStatusName = typeof getPaymentStatusName === 'function'
-            ? getPaymentStatusName(project.payment_status)
-            : (project.payment_status === 'PAID' ? 'Оплачен' :
-               project.payment_status === 'PARTIALLY_PAID' ? 'Частично оплачен' : 'Не оплачен');
+        const paymentStatusBadgeClass = getPaymentStatusBadgeClass(project.payment_status);
+        const paymentStatusName = getPaymentStatusName(project.payment_status);
 
         tr.innerHTML = `
             <td>
@@ -597,7 +594,7 @@ function renderTableView(projects) {
             <td>${project.client_name}</td>
             <td>${formatProjectPeriod(project.start_date, project.end_date)}</td>
             <td>
-                <span class="badge bg-${statusColor}">${typeof getStatusName === 'function' ? getStatusName(project.status) : project.status}</span>
+                <span class="badge bg-${statusColor}">${getStatusName(project.status)}</span>
                 <span class="badge ${paymentStatusBadgeClass} ms-1">${paymentStatusName}</span>
             </td>
             <td>
@@ -663,21 +660,12 @@ function renderCardView(projects) {
 
     // Project card creation function
     function createProjectCard(project) {
-        const statusColor = typeof getStatusColor === 'function' ? getStatusColor(project.status) :
-                           (project.status === 'ACTIVE' ? 'success' :
-                            project.status === 'COMPLETED' ? 'info' :
-                            project.status === 'CANCELLED' ? 'danger' :
-                            project.status === 'TAILS' ? 'warning' : 'secondary');
+        const statusColor = getStatusColor(project.status);
 
         const bookingCount = project.booking_count || 0;
 
-        const paymentStatusBadgeClass = typeof getPaymentStatusBadgeClass === 'function'
-            ? getPaymentStatusBadgeClass(project.payment_status)
-            : `payment-status-badge payment-status-${(project.payment_status || '').toLowerCase()}`;
-        const paymentStatusName = typeof getPaymentStatusName === 'function'
-            ? getPaymentStatusName(project.payment_status)
-            : (project.payment_status === 'PAID' ? 'Оплачен' :
-               project.payment_status === 'PARTIALLY_PAID' ? 'Частично оплачен' : 'Не оплачен');
+        const paymentStatusBadgeClass = getPaymentStatusBadgeClass(project.payment_status);
+        const paymentStatusName = getPaymentStatusName(project.payment_status);
 
         const col = document.createElement('div');
         col.className = 'col-12 col-md-6 col-lg-4';
@@ -687,7 +675,7 @@ function renderCardView(projects) {
                 <div class="card-body">
                     <div class="d-flex justify-content-between align-items-start mb-2">
                         <h5 class="card-title">${project.name}</h5>
-                        <span class="badge bg-${statusColor}">${typeof getStatusName === 'function' ? getStatusName(project.status) : project.status}</span>
+                        <span class="badge bg-${statusColor}">${getStatusName(project.status)}</span>
                     </div>
                     <p class="card-text mb-2">${project.client_name}</p>
                     <div class="d-flex justify-content-between align-items-center mt-3">

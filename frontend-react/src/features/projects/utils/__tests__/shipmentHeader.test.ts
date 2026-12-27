@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  resolveShipmentPeriodChange,
   SHIPMENT_PERIOD_ERRORS,
   sameShipmentPeriod,
   validateShipmentHeaderPeriod,
@@ -30,6 +31,36 @@ describe('shipmentHeader helpers', () => {
     expect(
       sameShipmentPeriod('not-a-date', '2026-05-17T12:00:00Z', '2026-05-10T09:00:00Z', '2026-05-17T12:00:00Z'),
     ).toBe(false);
+  });
+
+  it('keeps stored seconds and reports no change for matching visible minutes', () => {
+    expect(
+      resolveShipmentPeriodChange(
+        '2026-05-10T09:00:00.000Z',
+        '2026-05-17T12:00:00.000Z',
+        '2026-05-10T09:00:30.000Z',
+        '2026-05-17T12:00:45.000Z',
+      ),
+    ).toEqual({
+      start: '2026-05-10T09:00:30.000Z',
+      end: '2026-05-17T12:00:45.000Z',
+      changed: false,
+    });
+  });
+
+  it('uses the changed minute and preserves the seconds of the unchanged end', () => {
+    expect(
+      resolveShipmentPeriodChange(
+        '2026-05-20T10:00:00.000Z',
+        '2026-05-17T12:00:00.000Z',
+        '2026-05-10T09:00:30.000Z',
+        '2026-05-17T12:00:45.000Z',
+      ),
+    ).toEqual({
+      start: '2026-05-20T10:00:00.000Z',
+      end: '2026-05-17T12:00:45.000Z',
+      changed: true,
+    });
   });
 
   it('returns distinct validation messages for each period error', () => {

@@ -51,6 +51,7 @@ function AcceptanceHeaderFallback({
         value: '',
         onSave: noop,
         disabled: true,
+        emptyText: '—',
       }}
     />
   );

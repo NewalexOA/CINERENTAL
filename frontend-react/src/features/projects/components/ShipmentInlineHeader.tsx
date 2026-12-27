@@ -58,6 +58,8 @@ export interface ShipmentInlineHeaderNotesProps {
   value: string;
   onSave: (next: string) => Promise<void>;
   disabled?: boolean;
+  /** Text shown when notes are empty; defaults to «Добавить заметки». */
+  emptyText?: string;
 }
 
 export interface ShipmentInlineHeaderProps {
@@ -208,7 +210,7 @@ export function ShipmentInlineHeader({
               onSave={notes.onSave}
               label="Заметки"
               placeholder="Заметки отгрузки"
-              emptyText="Добавить заметки"
+              emptyText={notes.emptyText ?? 'Добавить заметки'}
               multiline
               disabled={notes.disabled}
               displayClassName="block w-full whitespace-pre-wrap break-words text-xs leading-relaxed text-foreground"

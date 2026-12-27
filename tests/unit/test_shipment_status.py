@@ -226,6 +226,19 @@ class TestComputeShipmentStatus:
         cancelled = _position(status=BookingStatus.CANCELLED)
         assert compute_shipment_status(shipment, [returned, cancelled], NOW) == expected
 
+    def test_booked_with_closed_returned_positions_is_completed(self) -> None:
+        """A BOOKED shipment with closed returned positions is COMPLETED."""
+        shipment = _shipment(
+            status=ShipmentStatus.BOOKED,
+            start_offset_hours=24,
+            end_offset_hours=48,
+        )
+        returned = _position(status=BookingStatus.ACTIVE, actual_return_date=NOW)
+        assert (
+            compute_shipment_status(shipment, [returned], NOW)
+            == ShipmentStatus.COMPLETED
+        )
+
     def test_returned_non_final_position_counts_as_closed(self) -> None:
         """A non-final position with actual_return_date counts as closed."""
         shipment = _shipment(

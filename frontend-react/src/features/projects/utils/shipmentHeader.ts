@@ -1,5 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
-import { isValid, parseISO } from 'date-fns';
+import { isSameMinute, isValid, parseISO } from 'date-fns';
 
 import { queryKeys } from '@/lib/queryKeys';
 
@@ -60,6 +60,55 @@ export function sameShipmentPeriod(
   return (
     fromA.getTime() === fromB.getTime() && toA.getTime() === toB.getTime()
   );
+}
+
+function sameDisplayedMinute(
+  value: string | null | undefined,
+  original: string | null | undefined
+): boolean {
+  if (!value || !original) return false;
+  const parsedValue = parseISO(value);
+  const parsedOriginal = parseISO(original);
+  return (
+    isValid(parsedValue) &&
+    isValid(parsedOriginal) &&
+    isSameMinute(parsedValue, parsedOriginal)
+  );
+}
+
+export interface ResolvedShipmentPeriodChange {
+  start: string | null;
+  end: string | null;
+  changed: boolean;
+}
+
+/**
+ * Build the period payload from the picker output (minute precision).
+ *
+ * An end whose displayed minute did not change keeps its stored value with
+ * the original seconds, and a period whose displayed minutes did not change
+ * is reported as unchanged. `sameShipmentPeriod` stays exact for validation
+ * (AD-5 / AD-15) and for detecting real changes of the visible value.
+ */
+export function resolveShipmentPeriodChange(
+  nextStart: string | null,
+  nextEnd: string | null,
+  originalStart: string | null | undefined,
+  originalEnd: string | null | undefined
+): ResolvedShipmentPeriodChange {
+  const start =
+    nextStart && sameDisplayedMinute(nextStart, originalStart)
+      ? (originalStart as string)
+      : nextStart;
+  const end =
+    nextEnd && sameDisplayedMinute(nextEnd, originalEnd)
+      ? (originalEnd as string)
+      : nextEnd;
+  return {
+    start,
+    end,
+    changed: !sameShipmentPeriod(start, end, originalStart, originalEnd)
+  };
 }
 
 export const SHIPMENT_PERIOD_ERRORS = {

@@ -43,7 +43,7 @@ const DATERANGEPICKER_LOCALE = {
  * @param {string} dateString - ISO date string
  * @returns {string} - Formatted date
  */
-function formatProjectDate(dateString) {
+export function formatProjectDate(dateString) {
     if (!dateString) return '-';
     // Use the global formatDate if available, otherwise format locally
     if (typeof window.formatDate === 'function') {
@@ -57,7 +57,7 @@ function formatProjectDate(dateString) {
  * @param {string} dateString - ISO date string
  * @returns {string} - Formatted date and time
  */
-function formatProjectDateTime(dateString) {
+export function formatProjectDateTime(dateString) {
     if (!dateString) return '-';
     // Use the global formatDateTime if available, otherwise format locally
     if (typeof window.formatDateTime === 'function') {
@@ -71,7 +71,7 @@ function formatProjectDateTime(dateString) {
  * @param {string} status - Project status
  * @returns {string} - Bootstrap color class
  */
-function getStatusColor(status) {
+export function getStatusColor(status) {
     const statusColors = {
         'PENDING': 'warning',
         'CONFIRMED': 'primary',
@@ -82,7 +82,7 @@ function getStatusColor(status) {
         'ACTIVE': 'success'
     };
 
-    return statusColors[status] || 'secondary';
+    return statusColors[String(status || '').toUpperCase()] || 'secondary';
 }
 
 /**
@@ -90,7 +90,7 @@ function getStatusColor(status) {
  * @param {number} amount - Amount to format
  * @returns {string} - Formatted currency
  */
-function formatProjectCurrency(amount) {
+export function formatProjectCurrency(amount) {
     // Use the global formatCurrency if available, otherwise format locally
     if (typeof window.formatCurrency === 'function') {
         return window.formatCurrency(amount);
@@ -107,7 +107,7 @@ function formatProjectCurrency(amount) {
  * @param {string} message - Message to display
  * @param {string} type - Toast type (success, danger, warning, info)
  */
-function showProjectToast(message, type = 'success') {
+export function showProjectToast(message, type = 'success') {
     // Use the global showToast if available
     if (typeof window.showToast === 'function') {
         return window.showToast(message, type);
@@ -145,29 +145,29 @@ function showProjectToast(message, type = 'success') {
 }
 
 // Helper function to get status badge class
-function getStatusBadgeClass(status) {
+export function getStatusBadgeClass(status) {
     const classes = {
         'TAILS': 'bg-warning',
         'ACTIVE': 'bg-success',
         'COMPLETED': 'bg-info',
         'CANCELLED': 'bg-danger'
     };
-    return classes[status] || 'bg-secondary';
+    return classes[String(status || '').toUpperCase()] || 'bg-secondary';
 }
 
 // Helper function to get status name
-function getStatusName(status) {
+export function getStatusName(status) {
     const names = {
         'TAILS': 'Хвосты',
         'ACTIVE': 'Активный',
         'COMPLETED': 'Завершенный',
         'CANCELLED': 'Отмененный'
     };
-    return names[status] || status;
+    return names[String(status || '').toUpperCase()] || status;
 }
 
 // Helper function for date range formatting
-function formatDateRange(start, end) {
+export function formatDateRange(start, end) {
     const startDate = moment(start).format('DD.MM.YYYY');
     const endDate = moment(end).format('DD.MM.YYYY');
     return `${startDate} - ${endDate}`;
@@ -178,7 +178,7 @@ function formatDateRange(start, end) {
  * @param {string} paymentStatus - Payment status value
  * @returns {string} CSS class name
  */
-function getPaymentStatusBadgeClass(paymentStatus) {
+export function getPaymentStatusBadgeClass(paymentStatus) {
     const statusLower = (paymentStatus || '').toLowerCase();
     return `payment-status-badge payment-status-${statusLower}`;
 }
@@ -188,7 +188,7 @@ function getPaymentStatusBadgeClass(paymentStatus) {
  * @param {string} paymentStatus - Payment status value
  * @returns {string} Russian label
  */
-function getPaymentStatusName(paymentStatus) {
+export function getPaymentStatusName(paymentStatus) {
     const names = {
         'PAID': 'Оплачен',
         'PARTIALLY_PAID': 'Частично оплачен',

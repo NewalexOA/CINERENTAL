@@ -87,9 +87,11 @@ describe('ShipmentInlineHeader', () => {
       'bg-transparent',
       'px-0',
       'py-0',
-      'focus-visible:ring-0',
+      'focus-visible:ring-1',
+      'focus-visible:ring-ring/40',
       'focus-visible:ring-offset-0',
     );
+    expect(textarea).not.toHaveClass('focus-visible:ring-0');
     expect(textarea).not.toHaveClass('focus-visible:ring-2');
     expect(textarea.parentElement).toHaveClass('flex', 'w-full');
 
