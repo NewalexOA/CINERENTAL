@@ -9,7 +9,6 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
-  ChevronsUpDown,
   Info,
   Loader2,
   Minus,
@@ -23,23 +22,8 @@ import {
 import { Badge } from '../../../components/ui/badge';
 import { Button } from '../../../components/ui/button';
 import { Checkbox } from '../../../components/ui/checkbox';
-import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-} from '../../../components/ui/command';
 import { DateTimeRangePicker } from '../../../components/ui/date-range-picker';
 import { Hint } from '../../../components/ui/hint';
-import { Input } from '../../../components/ui/input';
-import { Label } from '../../../components/ui/label';
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from '../../../components/ui/popover';
 import {
   Table,
   TableBody,
@@ -48,7 +32,6 @@ import {
   TableHeader,
   TableRow,
 } from '../../../components/ui/table';
-import { Textarea } from '../../../components/ui/textarea';
 import { cn } from '../../../lib/utils';
 import { queryKeys } from '@/lib/queryKeys';
 import { Link } from 'react-router-dom';
@@ -69,6 +52,9 @@ import { bookingsService } from '../../../services/bookings';
 import { shipmentsService } from '../../../services/shipments';
 import { EquipmentPicker } from '../../equipment/components/EquipmentPicker';
 import { useGlobalScanCapture } from '../hooks/useGlobalScanCapture';
+import { ClientCombobox } from './ClientCombobox';
+import { InlineEditableText } from './InlineEditableText';
+import { InlinePeriodPicker } from './InlinePeriodPicker';
 import { ProjectScanBar } from './ProjectScanBar';
 
 import {
@@ -187,7 +173,22 @@ type HeaderField = 'name' | 'notes' | 'contact' | 'period';
 const HEADER_SCAN_IGNORE_IDS = new Set(['shipment-name', 'shipment-notes']);
 
 function shouldIgnoreHeaderScan(target: EventTarget | null): boolean {
-  return target instanceof HTMLElement && HEADER_SCAN_IGNORE_IDS.has(target.id);
+  if (!(target instanceof HTMLElement)) return false;
+  if (HEADER_SCAN_IGNORE_IDS.has(target.id)) return true;
+  // Inline header editors render inputs inside the header without those ids.
+  return Boolean(target.closest('[data-testid="shipment-editor-header"]'));
+}
+
+/** Inline period validation for the add-mode PATCH; create validates on submit. */
+function validatePeriodForPatch(
+  start: string | null,
+  end: string | null
+): string | null {
+  if (!start || !end) return 'Укажите обе даты периода отгрузки';
+  if (!isValidPeriodRange(start, end)) {
+    return 'Укажите корректный период отгрузки: от 1 часа до 365 дней';
+  }
+  return null;
 }
 
 const DATE_CONFLICT_REASON_LABELS: Record<string, string> = {
@@ -697,7 +698,6 @@ export function ShipmentEquipmentEditor(props: ShipmentEquipmentEditorProps) {
   );
   const [clientOpen, setClientOpen] = useState(false);
   const [periodConflicts, setPeriodConflicts] = useState<ShipmentDateConflict[]>([]);
-  const [periodPickerKey, setPeriodPickerKey] = useState(0);
   const [savingFields, setSavingFields] = useState<Set<HeaderField>>(() => new Set());
 
   const {
@@ -1103,7 +1103,6 @@ export function ShipmentEquipmentEditor(props: ShipmentEquipmentEditorProps) {
       }
     } catch (error) {
       setPeriod(savedPeriod);
-      setPeriodPickerKey((key) => key + 1);
       toast.error(
         error instanceof Error && error.message
           ? error.message
@@ -1115,25 +1114,25 @@ export function ShipmentEquipmentEditor(props: ShipmentEquipmentEditorProps) {
     }
   };
 
-  const handleNameBlur = () => {
-    if (isCreate || isFieldSaving('name')) return;
-    const trimmed = name.trim();
-    if (!trimmed) {
-      toast.error('Введите название отгрузки');
-      setName(savedName);
-      return;
-    }
-    if (trimmed === savedName) {
-      setName(savedName);
-      return;
-    }
-    setName(trimmed);
-    void saveName(trimmed);
+  const handleCreateNameSave = async (nextName: string) => {
+    setName(nextName);
   };
 
-  const handleNotesBlur = () => {
-    if (isCreate || isFieldSaving('notes') || notes === savedNotes) return;
-    void saveNotes(notes);
+  const handleCreateNotesSave = async (nextNotes: string) => {
+    setNotes(nextNotes);
+  };
+
+  const handleInlinePeriodSave = async (
+    nextStart: string | null,
+    nextEnd: string | null
+  ) => {
+    if (isCreate) {
+      setPeriod({ start: nextStart, end: nextEnd });
+      return;
+    }
+    if (!nextStart || !nextEnd) return;
+    setPeriod({ start: nextStart, end: nextEnd });
+    await savePeriod(nextStart, nextEnd);
   };
 
   const handleSelectClient = (client: { id: number; name: string }) => {
@@ -1339,42 +1338,6 @@ export function ShipmentEquipmentEditor(props: ShipmentEquipmentEditorProps) {
     clearFailure(equipmentId);
   };
 
-  const handlePeriodChange = (range: DateRange | undefined) => {
-    if (isCreate) {
-      const from = range?.from ?? null;
-      const to = range?.to ?? null;
-      // A half-selected range is not a period: keep the previous pair.
-      if ((from === null) !== (to === null)) return;
-      setPeriod({
-        start: from ? from.toISOString() : null,
-        end: to ? to.toISOString() : null
-      });
-      return;
-    }
-    if (!datesEditable || isFieldSaving('period')) return;
-    const start = range?.from ? range.from.toISOString() : null;
-    const end = range?.to ? range.to.toISOString() : null;
-    if (!start || !end) {
-      // Only a complete pair is saved; restore the confirmed period on screen.
-      setPeriod(savedPeriod);
-      setPeriodPickerKey((key) => key + 1);
-      return;
-    }
-    if (!isValidPeriodRange(start, end)) {
-      setPeriod(savedPeriod);
-      setPeriodPickerKey((key) => key + 1);
-      toast.error('Укажите корректный период отгрузки: от 1 часа до 365 дней');
-      return;
-    }
-    if (samePeriod(start, end, savedPeriod.start, savedPeriod.end)) {
-      setPeriod({ start: savedPeriod.start, end: savedPeriod.end });
-      setPeriodPickerKey((key) => key + 1);
-      return;
-    }
-    setPeriod({ start, end });
-    void savePeriod(start, end);
-  };
-
   const handleClear = () => {
     if (!confirm('Очистить корзину?')) return;
     commit([]);
@@ -1526,68 +1489,47 @@ export function ShipmentEquipmentEditor(props: ShipmentEquipmentEditorProps) {
           </div>
         </div>
 
-        <div className="mt-3 grid gap-3 md:grid-cols-2">
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <Label htmlFor="shipment-name">Название отгрузки</Label>
-              {isFieldSaving('name') && <SavingIndicator testId="shipment-name-saving" />}
+        <div className="mt-3 grid gap-x-4 gap-y-2.5 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="min-w-0 space-y-0.5">
+            <div className="text-[0.6875rem] font-medium leading-none text-muted-foreground">
+              Название отгрузки
             </div>
-            <Input
-              id="shipment-name"
+            <InlineEditableText
               value={name}
-              onChange={(event) => setName(event.target.value)}
-              onBlur={isCreate ? undefined : handleNameBlur}
-              disabled={isFieldSaving('name')}
+              onSave={isCreate ? handleCreateNameSave : saveName}
+              label="Название отгрузки"
               placeholder="Например: Камера 1"
+              required
+              requiredMessage="Введите название отгрузки"
+              onInvalid={(message) => toast.error(message)}
+              disabled={!isCreate && isFieldSaving('name')}
+              displayClassName="text-sm font-semibold text-foreground"
+              inputClassName="h-7 w-full min-w-[180px] text-sm"
+              testId="shipment-name"
+              savingTestId="shipment-name-saving"
             />
           </div>
 
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <Label htmlFor="shipment-contact">Клиент</Label>
-              {isFieldSaving('contact') && <SavingIndicator testId="shipment-contact-saving" />}
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex items-center gap-1.5 text-[0.6875rem] font-medium leading-none text-muted-foreground">
+              <span>Клиент</span>
+              {isFieldSaving('contact') && (
+                <SavingIndicator testId="shipment-contact-saving" />
+              )}
             </div>
-            <Popover open={clientOpen} onOpenChange={setClientOpen}>
-              <PopoverTrigger asChild>
-                <Button
-                  id="shipment-contact"
-                  type="button"
-                  variant="outline"
-                  role="combobox"
-                  aria-expanded={clientOpen}
-                  disabled={isFieldSaving('contact')}
-                  className="w-full justify-between font-normal"
-                >
-                  {selectedClientName ?? 'Поиск клиента...'}
-                  <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" aria-hidden="true" />
-                </Button>
-              </PopoverTrigger>
-              <PopoverContent className="w-[--radix-popover-trigger-width] p-0" align="start">
-                <Command>
-                  <CommandInput placeholder="Введите имя клиента..." />
-                  <CommandList>
-                    <CommandEmpty>Клиент не найден</CommandEmpty>
-                    <CommandGroup>
-                      {activeClients?.map((client) => (
-                        <CommandItem
-                          key={client.id}
-                          value={`${client.id}-${client.name}`}
-                          onSelect={() => handleSelectClient(client)}
-                        >
-                          <Check
-                            className={cn(
-                              'mr-2 h-4 w-4',
-                              contactId === client.id ? 'opacity-100' : 'opacity-0',
-                            )}
-                          />
-                          {client.name}
-                        </CommandItem>
-                      ))}
-                    </CommandGroup>
-                  </CommandList>
-                </Command>
-              </PopoverContent>
-            </Popover>
+            <ClientCombobox
+              open={clientOpen}
+              onOpenChange={setClientOpen}
+              clients={activeClients}
+              selectedId={contactId}
+              selectedName={selectedClientName}
+              onSelect={handleSelectClient}
+              loading={clientsFetching}
+              error={Boolean(clientsLoadFailed)}
+              disabled={!isCreate && isFieldSaving('contact')}
+              triggerLabel="Клиент"
+              testId="shipment-contact"
+            />
             {clientsLoadFailed && (
               <div
                 className="flex items-center justify-between gap-2 text-[0.6875rem] text-destructive"
@@ -1608,21 +1550,24 @@ export function ShipmentEquipmentEditor(props: ShipmentEquipmentEditorProps) {
             )}
           </div>
 
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <Label htmlFor="shipment-period">Даты отгрузки</Label>
-              {isFieldSaving('period') && <SavingIndicator testId="shipment-period-saving" />}
+          <div className="min-w-0 space-y-0.5">
+            <div className="text-[0.6875rem] font-medium leading-none text-muted-foreground">
+              Даты отгрузки
             </div>
-            <DateTimeRangePicker
-              key={`shipment-period-${periodPickerKey}`}
-              id="shipment-period"
+            <InlinePeriodPicker
+              label="Даты отгрузки"
+              start={period.start}
+              end={period.end}
+              onSave={handleInlinePeriodSave}
+              validate={isCreate ? () => null : validatePeriodForPatch}
+              allowClear={isCreate}
               disabled={!isCreate && (!datesEditable || isFieldSaving('period'))}
-              date={{
-                from: period.start ? parseISO(period.start) : undefined,
-                to: period.end ? parseISO(period.end) : undefined
-              }}
-              setDate={handlePeriodChange}
-            />
+              triggerClassName="text-xs font-medium text-foreground"
+              testId="shipment-period"
+              savingTestId="shipment-period-saving"
+            >
+              {formatPeriod(period.start, period.end)}
+            </InlinePeriodPicker>
             {!isCreate && !datesEditable && (
               <p
                 className="text-[0.6875rem] leading-snug text-muted-foreground"
@@ -1633,17 +1578,22 @@ export function ShipmentEquipmentEditor(props: ShipmentEquipmentEditorProps) {
             )}
           </div>
 
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <Label htmlFor="shipment-notes">Заметки</Label>
-              {isFieldSaving('notes') && <SavingIndicator testId="shipment-notes-saving" />}
+          <div className="min-w-0 space-y-0.5">
+            <div className="text-[0.6875rem] font-medium leading-none text-muted-foreground">
+              Заметки
             </div>
-            <Textarea
-              id="shipment-notes"
+            <InlineEditableText
               value={notes}
-              onChange={(event) => setNotes(event.target.value)}
-              onBlur={isCreate ? undefined : handleNotesBlur}
-              disabled={isFieldSaving('notes')}
+              onSave={isCreate ? handleCreateNotesSave : saveNotes}
+              label="Заметки"
+              placeholder="Заметки отгрузки"
+              emptyText="Добавить заметки"
+              multiline
+              disabled={!isCreate && isFieldSaving('notes')}
+              displayClassName="block w-full whitespace-pre-wrap break-words text-xs leading-relaxed text-foreground"
+              inputClassName="min-h-[60px] w-full min-w-[180px] text-xs"
+              testId="shipment-notes"
+              savingTestId="shipment-notes-saving"
             />
           </div>
         </div>

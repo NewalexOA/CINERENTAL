@@ -148,6 +148,41 @@ async function waitForPrefilledContact() {
   await waitFor(() => expect(screen.getByRole('combobox')).toHaveTextContent('Иван'));
 }
 
+async function setInlineName(value: string) {
+  fireEvent.click(await screen.findByTestId('shipment-name'));
+  const input = screen.getByLabelText('Название отгрузки');
+  fireEvent.change(input, { target: { value } });
+  fireEvent.blur(input);
+  await waitFor(() =>
+    expect(screen.queryByLabelText('Название отгрузки')).not.toBeInTheDocument(),
+  );
+}
+
+async function setInlineNotes(value: string) {
+  fireEvent.click(screen.getByTestId('shipment-notes'));
+  const notes = screen.getByLabelText('Заметки');
+  fireEvent.change(notes, { target: { value } });
+  fireEvent.blur(notes);
+  await waitFor(() =>
+    expect(screen.queryByLabelText('Заметки')).not.toBeInTheDocument(),
+  );
+}
+
+async function openHeaderPeriodInput(): Promise<HTMLInputElement> {
+  fireEvent.click(screen.getByLabelText('Даты отгрузки'));
+  await waitFor(() => {
+    const content = document.querySelector(
+      '[data-radix-popper-content-wrapper] [data-state="open"]',
+    );
+    expect(content?.querySelector('input[placeholder="Выберите период"]')).not.toBeNull();
+  });
+  const live = document.querySelector(
+    '[data-radix-popper-content-wrapper] [data-state="open"] input[placeholder="Выберите период"]',
+  ) as HTMLInputElement | null;
+  expect(live).not.toBeNull();
+  return live as HTMLInputElement;
+}
+
 async function addEquipment() {
   fireEvent.click(screen.getByRole('button', { name: 'add-equipment-mock' }));
   expect(await screen.findByText('Камера Sony')).toBeInTheDocument();
@@ -163,17 +198,21 @@ function createButton() {
 }
 
 describe('NewShipmentPage — unified create editor', () => {
-  it('renders the project header, editable shipment fields and reference metadata', async () => {
+  it('renders the project header, inline shipment fields and reference metadata', async () => {
     renderPage();
-    expect(await screen.findByLabelText('Название отгрузки')).toBeInTheDocument();
+    const name = await screen.findByTestId('shipment-name');
+    expect(name).toHaveTextContent('Отгрузка №2');
+    expect(screen.queryByLabelText('Название отгрузки')).not.toBeInTheDocument();
     expect(screen.getByTestId('shipment-header-project')).toHaveTextContent('Проект: Проект RENTAL');
     // The prefilled plan period (May 2026) is already in the past at test time.
     expect(screen.getByTestId('shipment-status')).toHaveTextContent('Просрочено');
     expect(screen.getByTestId('shipment-positions-count')).toHaveTextContent('0');
-    expect(screen.getByLabelText('Название отгрузки')).toBeInTheDocument();
     expect(screen.getByLabelText('Клиент')).toBeInTheDocument();
     expect(screen.getByLabelText('Даты отгрузки')).toBeInTheDocument();
-    expect(screen.getByLabelText('Заметки')).toBeInTheDocument();
+    expect(screen.getByTestId('shipment-notes')).toHaveTextContent('Добавить заметки');
+    expect(screen.queryByLabelText('Заметки')).not.toBeInTheDocument();
+    const header = screen.getByTestId('shipment-editor-header');
+    expect(header.querySelectorAll('input, textarea')).toHaveLength(0);
     expect(screen.queryByLabelText('Описание')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Применить даты ко всем/ })).not.toBeInTheDocument();
   });
@@ -213,7 +252,7 @@ describe('NewShipmentPage — unified create editor', () => {
     } as never);
     renderPage();
 
-    expect(await screen.findByLabelText('Название отгрузки')).toHaveValue('Отгрузка №5');
+    expect(await screen.findByTestId('shipment-name')).toHaveTextContent('Отгрузка №5');
   });
 
   it.each([
@@ -229,10 +268,12 @@ describe('NewShipmentPage — unified create editor', () => {
     await waitForPrefilledContact();
     await addEquipment();
 
-    const periodInput = screen.getByLabelText('Даты отгрузки') as HTMLInputElement;
-    expect(periodInput.value).toBe('');
+    const periodTrigger = screen.getByLabelText('Даты отгрузки');
+    expect(periodTrigger).toHaveTextContent('—');
     expect(createButton()).toBeDisabled();
 
+    const periodInput = await openHeaderPeriodInput();
+    expect(periodInput.value).toBe('');
     fireEvent.change(periodInput, {
       target: { value: '01.06.2026 10:00 - 02.06.2026 12:00' },
     });
@@ -270,22 +311,23 @@ describe('NewShipmentPage — unified create editor', () => {
     } as never);
     renderPage();
 
-    const nameInput = await screen.findByLabelText('Название отгрузки');
-    expect(nameInput).toHaveValue('Отгрузка №7');
+    const name = await screen.findByTestId('shipment-name');
+    expect(name).toHaveTextContent('Отгрузка №7');
     await waitForPrefilledContact();
-    const periodInput = screen.getByLabelText('Даты отгрузки') as HTMLInputElement;
-    await waitFor(() => expect(periodInput.value).toContain('10.05.2026'));
-    expect(periodInput.value).toContain('12.05.2026');
-    expect(screen.getByLabelText('Заметки')).toHaveValue('');
+    const periodTrigger = screen.getByLabelText('Даты отгрузки');
+    await waitFor(() => expect(periodTrigger).toHaveTextContent('10.05.2026'));
+    expect(periodTrigger).toHaveTextContent('12.05.2026');
+    expect(screen.getByTestId('shipment-notes')).toHaveTextContent('Добавить заметки');
+    expect(screen.queryByLabelText('Заметки')).not.toBeInTheDocument();
   });
 
   it('creates the shipment atomically with bookings, notes and without description or untouched overrides', async () => {
     const { queryClient } = renderPage();
-    await screen.findByLabelText('Название отгрузки');
+    await screen.findByTestId('shipment-name');
     await waitForPrefilledContact();
     await addEquipment();
     expect(screen.getByTestId('shipment-positions-count')).toHaveTextContent('1');
-    fireEvent.change(screen.getByLabelText('Заметки'), { target: { value: 'Забрать утром' } });
+    await setInlineNotes('Забрать утром');
 
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
     fireEvent.click(createButton());
@@ -327,12 +369,15 @@ describe('NewShipmentPage — unified create editor', () => {
 
   it('sends explicit name and contact only after the manager changes them', async () => {
     renderPage();
-    const nameInput = await screen.findByLabelText('Название отгрузки');
-    fireEvent.change(nameInput, { target: { value: 'Камера 1' } });
+    await screen.findByTestId('shipment-name');
+    await setInlineName('Камера 1');
 
     await waitForPrefilledContact();
     fireEvent.click(screen.getByRole('combobox'));
-    fireEvent.click(await screen.findByText('Анна'));
+    fireEvent.click(await screen.findByRole('option', { name: /Анна/ }));
+    await waitFor(() =>
+      expect(screen.getByRole('combobox')).toHaveTextContent('Анна'),
+    );
     await addEquipment();
     fireEvent.click(createButton());
 
@@ -345,7 +390,7 @@ describe('NewShipmentPage — unified create editor', () => {
 
   it('disables creation while the cart is empty or required fields are invalid', async () => {
     renderPage();
-    const nameInput = await screen.findByLabelText('Название отгрузки');
+    await screen.findByTestId('shipment-name');
     await waitForPrefilledContact();
 
     expect(createButton()).toBeDisabled();
@@ -353,25 +398,44 @@ describe('NewShipmentPage — unified create editor', () => {
     await addEquipment();
     expect(createButton()).toBeEnabled();
 
+    // An empty name is rejected on blur and the prefilled value is restored.
+    fireEvent.click(screen.getByTestId('shipment-name'));
+    const nameInput = screen.getByLabelText('Название отгрузки');
     fireEvent.change(nameInput, { target: { value: '   ' } });
-    expect(createButton()).toBeDisabled();
-    fireEvent.change(nameInput, { target: { value: 'Отгрузка №2' } });
+    fireEvent.blur(nameInput);
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith('Введите название отгрузки'),
+    );
+    await waitFor(() =>
+      expect(screen.queryByLabelText('Название отгрузки')).not.toBeInTheDocument(),
+    );
+    expect(screen.getByTestId('shipment-name')).toHaveTextContent('Отгрузка №2');
     expect(createButton()).toBeEnabled();
 
-    const periodInput = screen.getByLabelText('Даты отгрузки');
-    fireEvent.change(periodInput, { target: { value: '' } });
-    fireEvent.blur(periodInput);
+    // Clearing the period through the picker disables creation.
+    fireEvent.click(screen.getByLabelText('Даты отгрузки'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Очистить период' }));
+    await waitFor(() =>
+      expect(screen.getByLabelText('Даты отгрузки')).toHaveTextContent('—'),
+    );
     expect(createButton()).toBeDisabled();
-    fireEvent.change(periodInput, {
+
+    const invalidPeriodInput = await openHeaderPeriodInput();
+    fireEvent.change(invalidPeriodInput, {
       target: { value: '10.05.2026 12:00 - 10.05.2026 12:00' },
     });
-    fireEvent.blur(periodInput);
+    fireEvent.blur(invalidPeriodInput);
+    await waitFor(() =>
+      expect(screen.getByLabelText('Даты отгрузки')).toHaveTextContent('10.05.2026'),
+    );
     expect(createButton()).toBeDisabled();
-    fireEvent.change(periodInput, {
+
+    const validPeriodInput = await openHeaderPeriodInput();
+    fireEvent.change(validPeriodInput, {
       target: { value: '10.05.2026 12:00 - 10.05.2026 14:00' },
     });
-    fireEvent.blur(periodInput);
-    expect(createButton()).toBeEnabled();
+    fireEvent.blur(validPeriodInput);
+    await waitFor(() => expect(createButton()).toBeEnabled());
   });
 
   it('leaves the contact empty when the project primary client is inactive and requires an active choice', async () => {
@@ -380,7 +444,7 @@ describe('NewShipmentPage — unified create editor', () => {
       { id: 2, name: 'Анна', status: 'ACTIVE' },
     ] as never);
     renderPage();
-    await screen.findByLabelText('Название отгрузки');
+    await screen.findByTestId('shipment-name');
     await waitFor(() => expect(clientsService.getAll).toHaveBeenCalled());
     await addEquipment();
 
@@ -393,7 +457,10 @@ describe('NewShipmentPage — unified create editor', () => {
     await waitFor(() =>
       expect(screen.queryByText('Иван')).not.toBeInTheDocument(),
     );
-    fireEvent.click(await screen.findByText('Анна'));
+    fireEvent.click(await screen.findByRole('option', { name: /Анна/ }));
+    await waitFor(() =>
+      expect(screen.getByRole('combobox')).toHaveTextContent('Анна'),
+    );
     expect(createButton()).toBeEnabled();
 
     fireEvent.click(createButton());
@@ -406,25 +473,27 @@ describe('NewShipmentPage — unified create editor', () => {
   it('keeps fields and cart intact and shows the error when creation fails', async () => {
     vi.spyOn(shipmentsService, 'create').mockRejectedValue(new Error('Нет оборудования'));
     renderPage();
-    const nameInput = await screen.findByLabelText('Название отгрузки');
+    await screen.findByTestId('shipment-name');
     await waitForPrefilledContact();
-    fireEvent.change(nameInput, { target: { value: 'Камера 1' } });
-    fireEvent.change(screen.getByLabelText('Заметки'), { target: { value: 'Важно' } });
+    await setInlineName('Камера 1');
+    await setInlineNotes('Важно');
     await addEquipment();
 
     fireEvent.click(createButton());
     await waitFor(() => expect(shipmentsService.create).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Нет оборудования'));
     expect(routerMock.navigate).not.toHaveBeenCalled();
-    expect(screen.getByLabelText('Название отгрузки')).toHaveValue('Камера 1');
-    expect(screen.getByLabelText('Заметки')).toHaveValue('Важно');
+    expect(screen.getByTestId('shipment-name')).toHaveTextContent('Камера 1');
+    expect(screen.getByTestId('shipment-notes')).toHaveTextContent('Важно');
+    expect(screen.queryByLabelText('Название отгрузки')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Заметки')).not.toBeInTheDocument();
     expect(screen.getByText('Камера Sony')).toBeInTheDocument();
     expect(screen.getByTestId('shipment-positions-count')).toHaveTextContent('1');
   });
 
   it('updates default position dates with the shipment period while preserving custom dates', async () => {
     renderPage();
-    await screen.findByLabelText('Название отгрузки');
+    await screen.findByTestId('shipment-name');
     await waitForPrefilledContact();
     await addEquipment();
     await addSecondEquipment();
@@ -437,11 +506,14 @@ describe('NewShipmentPage — unified create editor', () => {
     });
     fireEvent.blur(cartPeriodInput);
 
-    const headerPeriodInput = screen.getByLabelText('Даты отгрузки');
+    const headerPeriodInput = await openHeaderPeriodInput();
     fireEvent.change(headerPeriodInput, {
       target: { value: '03.06.2026 10:00 - 04.06.2026 12:00' },
     });
     fireEvent.blur(headerPeriodInput);
+    await waitFor(() =>
+      expect(screen.getByLabelText('Даты отгрузки')).toHaveTextContent('03.06.2026'),
+    );
 
     fireEvent.click(createButton());
     await waitFor(() => expect(shipmentsService.create).toHaveBeenCalledTimes(1));
@@ -468,7 +540,7 @@ describe('NewShipmentPage — unified create editor', () => {
         }) as never,
     );
     renderPage();
-    await screen.findByLabelText('Название отгрузки');
+    await screen.findByTestId('shipment-name');
     await waitForPrefilledContact();
     await addEquipment();
 

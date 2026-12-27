@@ -210,16 +210,20 @@ describe('ProjectAddEquipmentPage — unified add editor', () => {
   it('renders the shared header with project name, editable fields, actual status and position count', async () => {
     renderPage(makeProject());
 
-    await screen.findByTestId('shipment-editor-header');
+    const header = await screen.findByTestId('shipment-editor-header');
     expect(screen.getByTestId('shipment-header-project')).toHaveTextContent('Проект: Шахты');
     expect(screen.getByTestId('shipment-status')).toHaveTextContent('Бронь');
     expect(screen.getByTestId('shipment-positions-count')).toHaveTextContent('3');
-    expect(screen.getByLabelText('Название отгрузки')).toHaveValue('Отгрузка №1');
+    expect(screen.getByTestId('shipment-name')).toHaveTextContent('Отгрузка №1');
+    expect(within(header).queryByRole('textbox')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Название отгрузки')).not.toBeInTheDocument();
     await waitFor(() =>
       expect(screen.getByLabelText('Клиент')).toHaveTextContent('Черных Максим'),
     );
     expect(screen.getByLabelText('Даты отгрузки')).toBeInTheDocument();
-    expect(screen.getByLabelText('Заметки')).toHaveValue('');
+    expect(screen.getByTestId('shipment-period')).toHaveTextContent(/12\.02\.2026/);
+    expect(screen.getByTestId('shipment-notes')).toHaveTextContent('Добавить заметки');
+    expect(screen.queryByLabelText('Заметки')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Описание')).not.toBeInTheDocument();
     expect(screen.queryByTestId('add-equipment-page-meta')).not.toBeInTheDocument();
     expect(screen.getByTestId('shipment-header-meta')).not.toHaveTextContent(
@@ -260,10 +264,10 @@ describe('ProjectAddEquipmentPage — unified add editor', () => {
     renderPage(makeProject(), '/projects/10/shipments/102/add-equipment');
 
     await screen.findByTestId('shipment-editor-header');
-    expect(screen.getByLabelText('Название отгрузки')).toHaveValue('Вторая отгрузка');
-    const periodInput = screen.getByLabelText('Даты отгрузки') as HTMLInputElement;
-    expect(periodInput.value).toContain('01.06.2026');
-    expect(periodInput.value).toContain('05.06.2026');
+    expect(screen.getByTestId('shipment-name')).toHaveTextContent('Вторая отгрузка');
+    const periodTrigger = screen.getByLabelText('Даты отгрузки');
+    expect(periodTrigger).toHaveTextContent('01.06.2026');
+    expect(periodTrigger).toHaveTextContent('05.06.2026');
     expect(screen.getByTestId('shipment-positions-count')).toHaveTextContent('1');
   });
 
@@ -287,13 +291,15 @@ describe('ProjectAddEquipmentPage — unified add editor', () => {
     });
     renderPage(project, '/projects/10/shipments/101/add-equipment');
 
-    const nameInput = await screen.findByLabelText('Название отгрузки');
+    fireEvent.click(await screen.findByTestId('shipment-name'));
+    const nameInput = screen.getByLabelText('Название отгрузки');
     fireEvent.change(nameInput, { target: { value: 'Новое имя' } });
     fireEvent.blur(nameInput);
 
     await waitFor(() =>
       expect(update).toHaveBeenCalledWith(10, 101, { name: 'Новое имя' }),
     );
+    expect(await screen.findByTestId('shipment-name')).toHaveTextContent('Новое имя');
   });
 
   it('returns to the shipment page and invalidates AD-16 caches after the whole cart is added', async () => {
