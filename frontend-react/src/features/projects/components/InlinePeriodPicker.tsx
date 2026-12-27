@@ -25,6 +25,8 @@ export interface InlinePeriodPickerProps {
   /** Shows an explicit action that saves a cleared period (both null). */
   allowClear?: boolean;
   disabled?: boolean;
+  /** Tooltip shown on the trigger, e.g. why editing is disabled. */
+  title?: string;
   triggerClassName?: string;
   testId?: string;
   savingTestId?: string;
@@ -74,6 +76,7 @@ export function InlinePeriodPicker({
   validate,
   allowClear = false,
   disabled = false,
+  title,
   triggerClassName,
   testId,
   savingTestId,
@@ -168,6 +171,7 @@ export function InlinePeriodPicker({
           aria-label={label}
           aria-expanded={open}
           disabled={disabled}
+          title={disabled ? title : undefined}
           data-testid={testId}
           className={cn(
             'inline-flex max-w-full cursor-pointer items-baseline gap-x-1 whitespace-nowrap rounded-sm text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',

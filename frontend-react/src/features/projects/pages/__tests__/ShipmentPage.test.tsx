@@ -3,7 +3,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from 'sonner';
-import { format } from 'date-fns';
+import { format, isSameMinute, parseISO } from 'date-fns';
+import { AxiosError } from 'axios';
+import { ApiError } from '../../../../lib/axios';
 import { DATE_TIME_FORMAT } from '../../../../lib/date-formats';
 import { queryKeys } from '../../../../lib/queryKeys';
 import ShipmentPage from '../ShipmentPage';
@@ -181,6 +183,30 @@ beforeEach(() => {
       return currentShipment;
     },
   );
+  vi.spyOn(bookingsService, 'update').mockImplementation(async (id, data) => {
+    const booking = currentShipment.bookings.find((item) => item.id === id);
+    if (!booking) throw new Error(`Booking ${id} not found`);
+    const nextStart = data.start_date ?? booking.start_date;
+    const nextEnd = data.end_date ?? booking.end_date;
+    const hasDifferentDates = !(
+      isSameMinute(parseISO(nextStart), parseISO(currentShipment.start_date)) &&
+      isSameMinute(parseISO(nextEnd), parseISO(currentShipment.end_date))
+    );
+    const updatedBooking: ShipmentBooking = {
+      ...booking,
+      ...data,
+      start_date: nextStart,
+      end_date: nextEnd,
+      has_different_dates: hasDifferentDates,
+    };
+    currentShipment = {
+      ...currentShipment,
+      bookings: currentShipment.bookings.map((item) =>
+        item.id === id ? updatedBooking : item,
+      ),
+    };
+    return updatedBooking as never;
+  });
   vi.spyOn(clientsService, 'getAll').mockResolvedValue([
     { id: 1, name: 'Черных Максим', status: ClientStatus.ACTIVE },
     { id: 2, name: 'Иванова Анна', status: ClientStatus.ACTIVE },
@@ -1270,6 +1296,344 @@ describe('ShipmentPage equipment search and pagination', () => {
     await screen.findByText('Отгрузка №1');
     expect(await screen.findByTestId('shipment-equipment-error')).toHaveTextContent(
       'Ошибка загрузки оборудования',
+    );
+  });
+});
+
+describe('ShipmentPage per-position date editing', () => {
+  it('saves a position period, shows new dates and invalidates related caches', async () => {
+    const { queryClient } = renderPage();
+    await screen.findByText('Камера Sony');
+    queryClient.setQueryData(queryKeys.projects.all(), []);
+    queryClient.setQueryData(queryKeys.clients.projects(), []);
+    queryClient.setQueryData(queryKeys.equipment.history(100), []);
+    queryClient.setQueryData(queryKeys.equipment.detail(100), {});
+    queryClient.setQueryData(queryKeys.equipment.history(101), []);
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    fireEvent.click(screen.getByTestId('position-period-1'));
+    const input = await screen.findByPlaceholderText('Выберите период');
+    fireEvent.change(input, {
+      target: { value: '20.05.2026 10:00 - 22.05.2026 12:00' },
+    });
+    expect(bookingsService.update).not.toHaveBeenCalled();
+    fireEvent.blur(input);
+
+    await waitFor(() =>
+      expect(bookingsService.update).toHaveBeenCalledWith(1, {
+        start_date: new Date(2026, 4, 20, 10, 0).toISOString(),
+        end_date: new Date(2026, 4, 22, 12, 0).toISOString(),
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('position-period-1')).toHaveTextContent(
+        /20\.05\.2026.*22\.05\.2026/,
+      ),
+    );
+    expect(screen.getByTestId('position-period-1').closest('td')).toHaveClass(
+      'text-warning',
+      'font-medium',
+    );
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith('Даты позиции обновлены', {
+        duration: 2000,
+      }),
+    );
+    await waitFor(() => {
+      expect(
+        queryClient.getQueryState(queryKeys.equipment.history(100))?.isInvalidated,
+      ).toBe(true);
+      expect(
+        queryClient.getQueryState(queryKeys.equipment.detail(100))?.isInvalidated,
+      ).toBe(true);
+      expect(
+        queryClient.getQueryState(queryKeys.equipment.history(101))?.isInvalidated,
+      ).toBe(false);
+    });
+
+    const invalidatedKeys = invalidateSpy.mock.calls.map(
+      (call) => (call[0] as { queryKey: unknown[] }).queryKey,
+    );
+    expect(invalidatedKeys).toContainEqual(queryKeys.shipment.detail(10, 101));
+    expect(invalidatedKeys).toContainEqual(queryKeys.shipment.bookings(10, 101));
+    expect(invalidatedKeys).toContainEqual(queryKeys.shipments.list(10));
+    expect(invalidatedKeys).toContainEqual(queryKeys.project.detail(10));
+    expect(invalidatedKeys).toContainEqual(queryKeys.projects.all());
+    expect(invalidatedKeys).toContainEqual(queryKeys.bookings.all());
+    expect(invalidatedKeys).toContainEqual(queryKeys.clients.projects());
+    expect(invalidatedKeys).toContainEqual(queryKeys.clients.all());
+    expect(invalidatedKeys).toContainEqual(queryKeys.equipment.history(100));
+    expect(invalidatedKeys).toContainEqual(queryKeys.equipment.detail(100));
+  });
+
+  it('does not call the API for an unchanged position period', async () => {
+    renderPage();
+    await screen.findByText('Камера Sony');
+    fireEvent.click(screen.getByTestId('position-period-1'));
+    const input = await screen.findByPlaceholderText('Выберите период');
+    fireEvent.blur(input);
+
+    expect(bookingsService.update).not.toHaveBeenCalled();
+    expect(screen.getByTestId('position-period-1')).toHaveTextContent(
+      /10\.05\.2026.*12\.05\.2026/,
+    );
+  });
+
+  it.each([
+    [
+      '20.05.2026 10:00 - 20.05.2026 10:00',
+      'Дата окончания должна быть позже даты начала',
+    ],
+    [
+      '20.05.2026 10:00 - 20.05.2026 10:30',
+      'Минимальная длительность периода позиции — 1 час',
+    ],
+    [
+      '20.05.2026 10:00 - 21.05.2027 10:00',
+      'Максимальная длительность периода позиции — 365 дней',
+    ],
+  ])(
+    'rejects invalid position period %s before calling the API',
+    async (value, message) => {
+      renderPage();
+      await screen.findByText('Камера Sony');
+      fireEvent.click(screen.getByTestId('position-period-1'));
+      const input = await screen.findByPlaceholderText('Выберите период');
+      fireEvent.change(input, { target: { value } });
+      fireEvent.blur(input);
+
+      expect(bookingsService.update).not.toHaveBeenCalled();
+      expect(toast.error).toHaveBeenCalledWith(message);
+      expect(screen.getByTestId('position-period-1')).toHaveTextContent(
+        /10\.05\.2026.*12\.05\.2026/,
+      );
+    },
+  );
+
+  it('rejects a cleared position period before calling the API', async () => {
+    renderPage();
+    await screen.findByText('Камера Sony');
+    fireEvent.click(screen.getByTestId('position-period-1'));
+    const input = await screen.findByPlaceholderText('Выберите период');
+    fireEvent.change(input, { target: { value: '' } });
+    fireEvent.blur(input);
+
+    expect(bookingsService.update).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith('Укажите обе даты периода позиции');
+    expect(screen.getByTestId('position-period-1')).toHaveTextContent(
+      /10\.05\.2026.*12\.05\.2026/,
+    );
+  });
+
+  it('shows a clear conflict message and keeps the old dates on 409', async () => {
+    renderPage();
+    await screen.findByText('Камера Sony');
+    vi.mocked(bookingsService.update).mockRejectedValueOnce(
+      new ApiError('Equipment 100 is not available', 409, new AxiosError('Conflict')),
+    );
+
+    fireEvent.click(screen.getByTestId('position-period-1'));
+    const input = await screen.findByPlaceholderText('Выберите период');
+    fireEvent.change(input, {
+      target: { value: '20.05.2026 10:00 - 22.05.2026 12:00' },
+    });
+    fireEvent.blur(input);
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        'Оборудование недоступно на выбранный период',
+      ),
+    );
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(bookingsService.update).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('position-period-1')).toHaveTextContent(
+      /10\.05\.2026.*12\.05\.2026/,
+    );
+  });
+
+  it('rolls the UI back and shows the backend message on a generic error', async () => {
+    renderPage();
+    await screen.findByText('Камера Sony');
+    vi.mocked(bookingsService.update).mockRejectedValueOnce(
+      new Error('Сервер отклонил обновление дат'),
+    );
+
+    fireEvent.click(screen.getByTestId('position-period-1'));
+    const input = await screen.findByPlaceholderText('Выберите период');
+    fireEvent.change(input, {
+      target: { value: '20.05.2026 10:00 - 22.05.2026 12:00' },
+    });
+    fireEvent.blur(input);
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith('Сервер отклонил обновление дат'),
+    );
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(screen.getByTestId('position-period-1')).toHaveTextContent(
+      /10\.05\.2026.*12\.05\.2026/,
+    );
+  });
+
+  it.each([
+    ShipmentStatus.BOOKED,
+    ShipmentStatus.ACTIVE,
+    ShipmentStatus.OVERDUE,
+  ])('keeps position date editing available for %s shipments', async (status) => {
+    currentShipment = { ...currentShipment, status };
+    renderPage();
+    await screen.findByText('Камера Sony');
+    expect(screen.getByTestId('position-period-1')).toBeEnabled();
+    expect(screen.getByTestId('position-period-2')).toBeEnabled();
+  });
+
+  it.each([ShipmentStatus.COMPLETED, ShipmentStatus.CANCELLED])(
+    'disables position date editing for %s shipments',
+    async (status) => {
+      currentShipment = { ...currentShipment, status };
+      renderPage();
+      await screen.findByText('Камера Sony');
+      expect(screen.getByTestId('position-period-1')).toBeDisabled();
+      expect(screen.getByTestId('position-period-2')).toBeDisabled();
+    },
+  );
+
+  it('disables date editing only for a position with an actual return date', async () => {
+    currentShipment = {
+      ...currentShipment,
+      bookings: currentShipment.bookings.map((booking) =>
+        booking.id === 1
+          ? {
+              ...booking,
+              actual_return_date: '2026-05-12T09:00:00Z',
+              booking_status: 'COMPLETED',
+            }
+          : booking,
+      ),
+    };
+    renderPage();
+    await screen.findByText('Камера Sony');
+    const returnedPicker = screen.getByTestId('position-period-1');
+    expect(returnedPicker).toBeDisabled();
+    expect(returnedPicker).toHaveAttribute(
+      'title',
+      'Даты принятой позиции изменить нельзя',
+    );
+    expect(screen.getByTestId('position-period-2')).toBeEnabled();
+  });
+
+  it('keeps individual position dates when the shipment period changes', async () => {
+    vi.mocked(shipmentsService.update).mockImplementationOnce(
+      async (_projectId, _shipmentId, data) => {
+        const nextStart = data.start_date as string;
+        const nextEnd = data.end_date as string;
+        currentShipment = {
+          ...currentShipment,
+          start_date: nextStart,
+          end_date: nextEnd,
+          bookings: currentShipment.bookings.map((booking) =>
+            booking.id === 2
+              ? {
+                  ...booking,
+                  start_date: nextStart,
+                  end_date: nextEnd,
+                  has_different_dates: false,
+                }
+              : booking,
+          ),
+        };
+        return currentShipment;
+      },
+    );
+    renderPage();
+    await screen.findByText('Камера Sony');
+
+    fireEvent.click(screen.getByTestId('shipment-period'));
+    const periodInput = await screen.findByPlaceholderText('Выберите период');
+    fireEvent.change(periodInput, {
+      target: { value: '20.05.2026 10:00 - 22.05.2026 12:00' },
+    });
+    fireEvent.blur(periodInput);
+
+    await waitFor(() =>
+      expect(screen.getByTestId('position-period-2')).toHaveTextContent(
+        /20\.05\.2026.*22\.05\.2026/,
+      ),
+    );
+    expect(screen.getByTestId('position-period-1')).toHaveTextContent(
+      /10\.05\.2026.*12\.05\.2026/,
+    );
+  });
+
+  it('keeps search query and current page when a position period is saved', async () => {
+    const paginated = vi.mocked(shipmentsService.getBookingsPaginated);
+    paginated.mockImplementation(async (_projectId, _shipmentId, params = {}) => {
+      const page = params.page ?? 1;
+      const size = params.size ?? 20;
+      return {
+        items: [
+          page === 1 ? currentShipment.bookings[0] : currentShipment.bookings[1],
+        ],
+        total: 25,
+        page,
+        size,
+        pages: 2,
+      };
+    });
+    renderPage();
+    await screen.findByText('Камера Sony');
+
+    const search = screen.getByTestId('shipment-equipment-search');
+    fireEvent.change(search, { target: { value: 'Кам' } });
+    await waitFor(() =>
+      expect(paginated).toHaveBeenCalledWith(10, 101, {
+        page: 1,
+        size: 20,
+        query: 'Кам',
+      }),
+    );
+    expect(await screen.findByText('Стр. 1 из 2')).toBeInTheDocument();
+
+    const pageText = screen.getByText(/Стр\. \d+ из \d+/);
+    const pageButtons = within(pageText.parentElement as HTMLElement).getAllByRole(
+      'button',
+    );
+    fireEvent.click(pageButtons[pageButtons.length - 1]);
+    await waitFor(() =>
+      expect(paginated).toHaveBeenCalledWith(10, 101, {
+        page: 2,
+        size: 20,
+        query: 'Кам',
+      }),
+    );
+    expect(await screen.findByText('Штатив')).toBeInTheDocument();
+
+    paginated.mockClear();
+    fireEvent.click(screen.getByTestId('position-period-2'));
+    const periodInput = await screen.findByPlaceholderText('Выберите период');
+    fireEvent.change(periodInput, {
+      target: { value: '21.05.2026 10:00 - 23.05.2026 12:00' },
+    });
+    fireEvent.blur(periodInput);
+
+    await waitFor(() =>
+      expect(bookingsService.update).toHaveBeenCalledWith(2, {
+        start_date: new Date(2026, 4, 21, 10, 0).toISOString(),
+        end_date: new Date(2026, 4, 23, 12, 0).toISOString(),
+      }),
+    );
+    await waitFor(() =>
+      expect(paginated).toHaveBeenCalledWith(10, 101, {
+        page: 2,
+        size: 20,
+        query: 'Кам',
+      }),
+    );
+    expect(screen.getByTestId('shipment-equipment-search')).toHaveValue('Кам');
+    expect(screen.getByText('Стр. 2 из 2')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByTestId('position-period-2')).toHaveTextContent(
+        /21\.05\.2026.*23\.05\.2026/,
+      ),
     );
   });
 });

@@ -42,7 +42,7 @@ import { PageHeader } from '../../../design-system/components/PageHeader';
 import { StatusBadge } from '../../../design-system/components/StatusBadge';
 import { bookingsService } from '../../../services/bookings';
 import { clientsService } from '../../../services/clients';
-import { projectsService } from '../../../services/projects';
+import { projectsService, PaginatedResponse } from '../../../services/projects';
 import { shipmentsService } from '../../../services/shipments';
 import { ClientStatus } from '../../../types/client';
 import { ShipmentStatus } from '../../../types/project';
@@ -57,6 +57,12 @@ import { formatPeriod } from '../utils/addEquipmentSummary';
 import { DATE_TIME_FORMAT } from '../../../lib/date-formats';
 import { queryKeys } from '@/lib/queryKeys';
 import { getPositionStatus } from '../utils/positionStatus';
+import {
+  isDifferentFromShipmentPeriod,
+  positionDateErrorMessage,
+  POSITION_PERIOD_ERRORS,
+  validatePositionPeriod,
+} from '../utils/positionPeriod';
 import {
   getShipmentStatusPresentation,
   isShipmentMutableStatus,
@@ -358,6 +364,101 @@ export default function ShipmentPage() {
       console.error(err);
     },
   });
+
+  const updatePositionPeriodMutation = useMutation({
+    mutationFn: ({
+      bookingId,
+      startDate,
+      endDate,
+    }: {
+      bookingId: number;
+      equipmentId: number;
+      startDate: string;
+      endDate: string;
+    }) =>
+      bookingsService.update(bookingId, {
+        start_date: startDate,
+        end_date: endDate,
+      }),
+    onSuccess: async (updated, variables) => {
+      const nextStart = updated?.start_date ?? variables.startDate;
+      const nextEnd = updated?.end_date ?? variables.endDate;
+      const currentDetail = queryClient.getQueryData<ShipmentWithBookings>(
+        queryKeys.shipment.detail(projectId, numericShipmentId),
+      );
+      const reference = currentDetail ?? shipment;
+      const hasDifferentDates = reference
+        ? isDifferentFromShipmentPeriod(
+            nextStart,
+            nextEnd,
+            reference.start_date,
+            reference.end_date,
+          )
+        : false;
+      const applyPositionDates = (booking: ShipmentBooking): ShipmentBooking =>
+        booking.id === variables.bookingId
+          ? {
+              ...booking,
+              start_date: nextStart,
+              end_date: nextEnd,
+              has_different_dates: hasDifferentDates,
+            }
+          : booking;
+
+      queryClient.setQueryData<ShipmentWithBookings>(
+        queryKeys.shipment.detail(projectId, numericShipmentId),
+        (current) =>
+          current
+            ? {
+                ...current,
+                bookings: (current.bookings ?? []).map(applyPositionDates),
+              }
+            : current,
+      );
+      queryClient.setQueriesData<PaginatedResponse<ShipmentBooking>>(
+        { queryKey: queryKeys.shipment.bookings(projectId, numericShipmentId) },
+        (current) =>
+          current
+            ? {
+                ...current,
+                items: (current.items ?? []).map(applyPositionDates),
+              }
+            : current,
+      );
+      await invalidateShipmentRelatedCaches(new Set([variables.equipmentId]));
+      toast.success('Даты позиции обновлены', { duration: 2000 });
+    },
+  });
+
+  const handleSavePositionPeriod = async (
+    booking: ShipmentBooking,
+    start: string | null,
+    end: string | null,
+  ) => {
+    if (!start || !end) return;
+    if (!shipment || !isShipmentMutableStatus(shipment.status)) {
+      const message = POSITION_PERIOD_ERRORS.closedShipment;
+      toast.error(message);
+      throw new Error(message);
+    }
+    if (booking.actual_return_date) {
+      const message = POSITION_PERIOD_ERRORS.acceptedPosition;
+      toast.error(message);
+      throw new Error(message);
+    }
+    try {
+      await updatePositionPeriodMutation.mutateAsync({
+        bookingId: booking.id,
+        equipmentId: booking.equipment_id,
+        startDate: start,
+        endDate: end,
+      });
+    } catch (err) {
+      toast.error(positionDateErrorMessage(err));
+      console.error(err);
+      throw err;
+    }
+  };
 
   const deletePositionMutation = useMutation({
     mutationFn: (booking: ShipmentBooking) => bookingsService.delete(booking.id),
@@ -754,6 +855,13 @@ export default function ShipmentPage() {
                     booking.booking_status,
                     booking.actual_return_date,
                   );
+                  const canEditPositionDates =
+                    canModifyPositions && !booking.actual_return_date;
+                  const positionPeriodDisabledReason = !canModifyPositions
+                    ? POSITION_PERIOD_ERRORS.closedShipment
+                    : booking.actual_return_date
+                      ? POSITION_PERIOD_ERRORS.acceptedPosition
+                      : undefined;
                   return (
                     <TableRow key={booking.id} className="h-8">
                       <TableCell className="py-1 font-medium">
@@ -775,7 +883,21 @@ export default function ShipmentPage() {
                       <TableCell
                         className={`py-1 ${booking.has_different_dates ? 'text-warning font-medium' : ''}`}
                       >
-                        {formatPeriod(booking.start_date, booking.end_date)}
+                        <InlinePeriodPicker
+                          label={`Период позиции ${booking.equipment_name || `#${booking.id}`}`}
+                          start={booking.start_date}
+                          end={booking.end_date}
+                          onSave={(start, end) =>
+                            handleSavePositionPeriod(booking, start, end)
+                          }
+                          validate={validatePositionPeriod}
+                          disabled={!canEditPositionDates}
+                          title={positionPeriodDisabledReason}
+                          testId={`position-period-${booking.id}`}
+                          savingTestId={`position-period-saving-${booking.id}`}
+                        >
+                          {formatPeriod(booking.start_date, booking.end_date)}
+                        </InlinePeriodPicker>
                       </TableCell>
                       <TableCell className="py-1">
                         <StatusBadge tone={positionStatus.tone}>
