@@ -506,6 +506,21 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+async function openHeaderPeriod(): Promise<HTMLInputElement> {
+  fireEvent.click(screen.getByLabelText('Даты отгрузки'));
+  await waitFor(() => {
+    const content = document.querySelector(
+      '[data-radix-popper-content-wrapper] [data-state="open"]',
+    );
+    expect(content?.querySelector('input[placeholder="Выберите период"]')).not.toBeNull();
+  });
+  const live = document.querySelector(
+    '[data-radix-popper-content-wrapper] [data-state="open"] input[placeholder="Выберите период"]',
+  ) as HTMLInputElement | null;
+  expect(live).not.toBeNull();
+  return live as HTMLInputElement;
+}
+
 function makeExistingBooking(
   shipment: ShipmentWithBookings,
   overrides: Partial<ShipmentBooking> = {}
@@ -527,7 +542,7 @@ function makeExistingBooking(
 }
 
 describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
-  it('renders the shared header with project name, editable fields, actual status and position count', async () => {
+  it('renders the shared header inline with project name, values, actual status and position count', async () => {
     const project = makeProject();
     const shipment = makeShipment(project);
     shipment.status = ShipmentStatus.ACTIVE;
@@ -537,16 +552,22 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
     ];
     renderPanel(project, shipment);
 
-    await screen.findByTestId('shipment-editor-header');
+    const header = await screen.findByTestId('shipment-editor-header');
     expect(screen.getByTestId('shipment-header-project')).toHaveTextContent('Проект: Шахты');
     expect(screen.getByTestId('shipment-status')).toHaveTextContent('Активен');
     expect(screen.getByTestId('shipment-positions-count')).toHaveTextContent('2');
-    expect(screen.getByLabelText('Название отгрузки')).toHaveValue('Отгрузка №1');
+    expect(screen.getByTestId('shipment-name')).toHaveTextContent('Отгрузка №1');
     await waitFor(() =>
       expect(screen.getByLabelText('Клиент')).toHaveTextContent('Черных Максим'),
     );
     expect(screen.getByLabelText('Даты отгрузки')).toBeEnabled();
-    expect(screen.getByLabelText('Заметки')).toBeInTheDocument();
+    expect(screen.getByTestId('shipment-period')).toHaveTextContent(/12\.02\.2026/);
+    expect(screen.getByTestId('shipment-notes')).toHaveTextContent('Добавить заметки');
+    // Inline values are text until clicked: no permanently open form fields.
+    expect(within(header).queryByRole('textbox')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Название отгрузки')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Заметки')).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('Выберите период')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Описание')).not.toBeInTheDocument();
     expect(
       screen.queryByRole('button', { name: /Применить даты ко всем/ }),
@@ -559,6 +580,31 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
     expect(screen.getByTestId('add-to-project')).toBeEnabled();
   });
 
+  it('opens name, notes, contact and period editors only on click', async () => {
+    renderPanel();
+
+    const header = await screen.findByTestId('shipment-editor-header');
+    expect(within(header).queryByRole('textbox')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('shipment-name'));
+    const nameInput = screen.getByLabelText('Название отгрузки');
+    expect(nameInput).toHaveValue('Отгрузка №1');
+    fireEvent.keyDown(nameInput, { key: 'Escape' });
+    expect(screen.queryByLabelText('Название отгрузки')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('shipment-notes'));
+    const notesInput = screen.getByLabelText('Заметки');
+    expect(notesInput).toHaveValue('');
+    fireEvent.keyDown(notesInput, { key: 'Escape' });
+    expect(screen.queryByLabelText('Заметки')).not.toBeInTheDocument();
+
+    const periodInput = await openHeaderPeriod();
+    expect(periodInput.value).toContain('12.02.2026');
+
+    fireEvent.click(screen.getByLabelText('Клиент'));
+    expect(await screen.findByRole('option', { name: /Анна/ })).toBeInTheDocument();
+  });
+
   it('saves a changed name on blur only, locks the field with a saving indicator and reverts on error', async () => {
     const project = makeProject();
     const shipment = makeShipment(project);
@@ -567,30 +613,43 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
     const update = vi.spyOn(shipmentsService, 'update').mockReturnValue(request.promise);
     renderPanel(project, shipment);
 
-    const input = await screen.findByLabelText('Название отгрузки');
+    fireEvent.click(await screen.findByTestId('shipment-name'));
+    const input = screen.getByLabelText('Название отгрузки');
     fireEvent.change(input, { target: { value: 'Камера 1' } });
+    expect(update).not.toHaveBeenCalled();
     fireEvent.blur(input);
 
     await waitFor(() =>
       expect(update).toHaveBeenCalledWith(10, 101, { name: 'Камера 1' }),
     );
-    expect(screen.getByTestId('shipment-name-saving')).toHaveTextContent('Сохранение');
+    expect(screen.getByTestId('shipment-name-saving')).toBeInTheDocument();
     expect(input).toBeDisabled();
 
     request.resolve(updated);
-    await waitFor(() => expect(input).toBeEnabled());
-    expect(screen.queryByTestId('shipment-name-saving')).not.toBeInTheDocument();
-    expect(input).toHaveValue('Камера 1');
+    await waitFor(() =>
+      expect(screen.queryByTestId('shipment-name-saving')).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByLabelText('Название отгрузки')).not.toBeInTheDocument();
+    expect(screen.getByTestId('shipment-name')).toHaveTextContent('Камера 1');
 
     // An unchanged blur sends nothing; a failed PATCH reverts the field.
-    fireEvent.blur(input);
+    fireEvent.click(screen.getByTestId('shipment-name'));
+    fireEvent.blur(screen.getByLabelText('Название отгрузки'));
+    await waitFor(() =>
+      expect(screen.queryByLabelText('Название отгрузки')).not.toBeInTheDocument(),
+    );
     expect(update).toHaveBeenCalledTimes(1);
 
     update.mockRejectedValueOnce(new Error('Сервер недоступен'));
-    fireEvent.change(input, { target: { value: 'Камера 2' } });
-    fireEvent.blur(input);
+    fireEvent.click(screen.getByTestId('shipment-name'));
+    const retryInput = screen.getByLabelText('Название отгрузки');
+    fireEvent.change(retryInput, { target: { value: 'Камера 2' } });
+    fireEvent.blur(retryInput);
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Сервер недоступен'));
-    await waitFor(() => expect(input).toHaveValue('Камера 1'));
+    await waitFor(() =>
+      expect(screen.queryByLabelText('Название отгрузки')).not.toBeInTheDocument(),
+    );
+    expect(screen.getByTestId('shipment-name')).toHaveTextContent('Камера 1');
     expect(update).toHaveBeenCalledTimes(2);
   });
 
@@ -602,22 +661,37 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
       .mockResolvedValue({ ...shipment, notes: 'Забрать утром' });
     renderPanel(project, shipment);
 
-    const notes = await screen.findByLabelText('Заметки');
+    fireEvent.click(await screen.findByTestId('shipment-notes'));
+    const notes = screen.getByLabelText('Заметки');
     fireEvent.change(notes, { target: { value: 'Забрать утром' } });
+    expect(update).not.toHaveBeenCalled();
     fireEvent.blur(notes);
     await waitFor(() =>
       expect(update).toHaveBeenCalledWith(10, 101, { notes: 'Забрать утром' }),
     );
     expect(update).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(notes).toHaveValue('Забрать утром'));
-    fireEvent.blur(notes);
+    await waitFor(() =>
+      expect(screen.getByTestId('shipment-notes')).toHaveTextContent('Забрать утром'),
+    );
+    expect(screen.queryByLabelText('Заметки')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('shipment-notes'));
+    fireEvent.blur(screen.getByLabelText('Заметки'));
+    await waitFor(() =>
+      expect(screen.queryByLabelText('Заметки')).not.toBeInTheDocument(),
+    );
     expect(update).toHaveBeenCalledTimes(1);
 
     update.mockRejectedValueOnce(new Error('Ошибка заметок'));
-    fireEvent.change(notes, { target: { value: 'Не сохранится' } });
-    fireEvent.blur(notes);
+    fireEvent.click(screen.getByTestId('shipment-notes'));
+    const retryNotes = screen.getByLabelText('Заметки');
+    fireEvent.change(retryNotes, { target: { value: 'Не сохранится' } });
+    fireEvent.blur(retryNotes);
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Ошибка заметок'));
-    await waitFor(() => expect(notes).toHaveValue('Забрать утром'));
+    await waitFor(() =>
+      expect(screen.queryByLabelText('Заметки')).not.toBeInTheDocument(),
+    );
+    expect(screen.getByTestId('shipment-notes')).toHaveTextContent('Забрать утром');
   });
 
   it('saves a different active client immediately and skips PATCH for the same client', async () => {
@@ -692,7 +766,7 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
     const { queryClient } = renderPanel(project, shipment);
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
 
-    const periodInput = await screen.findByLabelText('Даты отгрузки');
+    const periodInput = await openHeaderPeriod();
     fireEvent.change(periodInput, {
       target: { value: '03.06.2026 10:00 - 04.06.2026 12:00' },
     });
@@ -706,6 +780,9 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
     );
     await waitFor(() =>
       expect(screen.queryByTestId('shipment-period-saving')).not.toBeInTheDocument(),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('shipment-period')).toHaveTextContent(/03\.06\.2026/),
     );
 
     const keys = invalidateSpy.mock.calls.map(([arg]) =>
@@ -758,7 +835,7 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
     const create = vi.spyOn(bookingsService, 'create').mockResolvedValue({} as Booking);
     renderPanel(project, shipment);
 
-    const periodInput = await screen.findByLabelText('Даты отгрузки');
+    const periodInput = await openHeaderPeriod();
     fireEvent.change(periodInput, {
       target: { value: '03.06.2026 10:00 - 04.06.2026 12:00' },
     });
@@ -772,7 +849,9 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
     const warning = await screen.findByTestId('shipment-date-conflicts');
     expect(warning).toHaveTextContent('Кабель BNC');
     expect(warning).toHaveTextContent('Оборудование недоступно на выбранный период');
-    expect((periodInput as HTMLInputElement).value).toContain('03.06.2026');
+    await waitFor(() =>
+      expect(screen.getByTestId('shipment-period')).toHaveTextContent('03.06.2026'),
+    );
 
     fireEvent.click(
       await screen.findByRole('button', { name: 'Добавить в корзину: Камера Sony' }),
@@ -814,7 +893,7 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
     });
     fireEvent.blur(customInput);
 
-    const headerInput = screen.getByLabelText('Даты отгрузки');
+    const headerInput = await openHeaderPeriod();
     fireEvent.change(headerInput, {
       target: { value: '03.06.2026 10:00 - 04.06.2026 12:00' },
     });
@@ -849,15 +928,16 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
     const create = vi.spyOn(bookingsService, 'create').mockResolvedValue({} as Booking);
     renderPanel(project, shipment);
 
-    const periodInput = await screen.findByLabelText('Даты отгрузки');
+    const periodInput = await openHeaderPeriod();
     fireEvent.change(periodInput, {
       target: { value: '03.06.2026 10:00 - 04.06.2026 12:00' },
     });
     fireEvent.blur(periodInput);
 
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Нет доступа'));
-    const restoredInput = await screen.findByLabelText('Даты отгрузки');
-    expect((restoredInput as HTMLInputElement).value).toContain('12.02.2026');
+    await waitFor(() =>
+      expect(screen.getByTestId('shipment-period')).toHaveTextContent(/12\.02\.2026/),
+    );
 
     fireEvent.click(
       await screen.findByRole('button', { name: 'Добавить в корзину: Камера Sony' }),
@@ -876,23 +956,22 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
     const update = vi.spyOn(shipmentsService, 'update').mockResolvedValue(shipment);
     renderPanel(project, shipment);
 
-    const periodInput = await screen.findByLabelText('Даты отгрузки') as HTMLInputElement;
+    const periodInput = await openHeaderPeriod();
     const savedDisplay = periodInput.value;
     expect(savedDisplay).toContain('12.02.2026');
     fireEvent.blur(periodInput);
     expect(update).not.toHaveBeenCalled();
 
-    const currentInput = (await screen.findByLabelText('Даты отгрузки')) as HTMLInputElement;
-    fireEvent.change(currentInput, {
+    fireEvent.change(periodInput, {
       target: { value: '04.06.2026 12:00 - 04.06.2026 12:00' },
     });
-    fireEvent.blur(currentInput);
+    fireEvent.blur(periodInput);
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith(
         'Укажите корректный период отгрузки: от 1 часа до 365 дней',
       ),
     );
-    const restored = (await screen.findByLabelText('Даты отгрузки')) as HTMLInputElement;
+    const restored = (await screen.findByPlaceholderText('Выберите период')) as HTMLInputElement;
     expect(restored.value).toBe(savedDisplay);
     expect(update).not.toHaveBeenCalled();
   });
@@ -907,14 +986,15 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
       .mockResolvedValue({ ...shipment, notes: 'Заметка' });
     renderPanel(project, shipment);
 
-    const nameInput = await screen.findByLabelText('Название отгрузки');
-    const notesInput = screen.getByLabelText('Заметки');
-
+    fireEvent.click(await screen.findByTestId('shipment-name'));
+    const nameInput = screen.getByLabelText('Название отгрузки');
     fireEvent.change(nameInput, { target: { value: 'Камера 1' } });
     fireEvent.blur(nameInput);
     await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
     expect(update).toHaveBeenNthCalledWith(1, 10, 101, { name: 'Камера 1' });
 
+    fireEvent.click(screen.getByTestId('shipment-notes'));
+    const notesInput = screen.getByLabelText('Заметки');
     fireEvent.change(notesInput, { target: { value: 'Заметка' } });
     fireEvent.blur(notesInput);
     await waitFor(() =>
@@ -938,7 +1018,8 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
     renderPanel(project, shipment);
 
     expect(await screen.findByTestId('add-to-project')).toBeDisabled();
-    const nameInput = await screen.findByLabelText('Название отгрузки');
+    fireEvent.click(screen.getByTestId('shipment-name'));
+    const nameInput = screen.getByLabelText('Название отгрузки');
     fireEvent.change(nameInput, { target: { value: 'Пустая корзина' } });
     fireEvent.blur(nameInput);
     await waitFor(() =>
@@ -959,7 +1040,7 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
     );
     expect(screen.getByTestId('add-to-project')).toBeEnabled();
 
-    const periodInput = screen.getByLabelText('Даты отгрузки');
+    const periodInput = await openHeaderPeriod();
     fireEvent.change(periodInput, {
       target: { value: '03.06.2026 10:00 - 04.06.2026 12:00' },
     });
@@ -1009,6 +1090,7 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
       ).not.toBeInTheDocument();
       expect(screen.getByTestId('add-to-project')).toBeDisabled();
 
+      fireEvent.click(screen.getByTestId('shipment-name'));
       const nameInput = screen.getByLabelText('Название отгрузки');
       fireEvent.change(nameInput, { target: { value: 'Новое имя' } });
       fireEvent.blur(nameInput);
@@ -1016,6 +1098,7 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
         expect(update).toHaveBeenCalledWith(10, 101, { name: 'Новое имя' }),
       );
 
+      fireEvent.click(screen.getByTestId('shipment-notes'));
       const notesInput = screen.getByLabelText('Заметки');
       fireEvent.change(notesInput, { target: { value: 'Заметки в статусе' } });
       fireEvent.blur(notesInput);
@@ -1038,7 +1121,8 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
     const lookup = vi.spyOn(equipmentService, 'getByBarcode');
     renderPanel();
 
-    const notes = await screen.findByLabelText('Заметки');
+    fireEvent.click(await screen.findByTestId('shipment-notes'));
+    const notes = screen.getByLabelText('Заметки');
     for (const key of '00000000101') {
       fireEvent.keyDown(notes, { key });
     }
@@ -1053,7 +1137,10 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
     const shipment = { ...makeShipment(project), notes: 'Забрать утром' };
     renderPanel(project, shipment);
 
-    expect(await screen.findByLabelText('Заметки')).toHaveValue('Забрать утром');
+    const notes = await screen.findByTestId('shipment-notes');
+    expect(notes).toHaveTextContent('Забрать утром');
+    fireEvent.click(notes);
+    expect(screen.getByLabelText('Заметки')).toHaveValue('Забрать утром');
   });
 
   it('disables the add button while any header PATCH is in flight', async () => {
@@ -1068,6 +1155,7 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
     );
     expect(screen.getByTestId('add-to-project')).toBeEnabled();
 
+    fireEvent.click(screen.getByTestId('shipment-name'));
     const nameInput = screen.getByLabelText('Название отгрузки');
     fireEvent.change(nameInput, { target: { value: 'Камера 1' } });
     fireEvent.blur(nameInput);
@@ -1106,7 +1194,8 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
     vi.spyOn(bookingsService, 'create').mockResolvedValue({} as Booking);
     const view = renderPanel(project, shipment);
 
-    const nameInput = await screen.findByLabelText('Название отгрузки');
+    fireEvent.click(await screen.findByTestId('shipment-name'));
+    const nameInput = screen.getByLabelText('Название отгрузки');
     fireEvent.change(nameInput, { target: { value: 'Мой черновик' } });
 
     fireEvent.click(
@@ -1138,7 +1227,9 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
       expect(screen.getByTestId('shipment-positions-count')).toHaveTextContent('1'),
     );
     expect(screen.getByTestId('shipment-status')).toHaveTextContent('Активен');
-    expect(screen.getByLabelText('Заметки')).toHaveValue('Новые заметки');
+    await waitFor(() =>
+      expect(screen.getByTestId('shipment-notes')).toHaveTextContent('Новые заметки'),
+    );
     expect(screen.getByLabelText('Клиент')).toHaveTextContent('Анна');
     // An actively edited draft is not overwritten by the refreshed server value.
     expect(screen.getByLabelText('Название отгрузки')).toHaveValue('Мой черновик');
@@ -1168,5 +1259,61 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
       expect(screen.getByTestId('add-to-project')).toBeDisabled(),
     );
     expect(screen.getByTestId('shipment-status')).toHaveTextContent('Завершен');
+  });
+
+  it('rejects an empty inline name on blur without PATCH and restores the saved value', async () => {
+    const project = makeProject();
+    const shipment = makeShipment(project);
+    const update = vi.spyOn(shipmentsService, 'update');
+    renderPanel(project, shipment);
+
+    fireEvent.click(await screen.findByTestId('shipment-name'));
+    const nameInput = screen.getByLabelText('Название отгрузки');
+    fireEvent.change(nameInput, { target: { value: '   ' } });
+    fireEvent.blur(nameInput);
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith('Введите название отгрузки'),
+    );
+    expect(screen.queryByLabelText('Название отгрузки')).not.toBeInTheDocument();
+    expect(screen.getByTestId('shipment-name')).toHaveTextContent('Отгрузка №1');
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('clears existing notes through the inline editor and sends an empty notes PATCH', async () => {
+    const project = makeProject();
+    const shipment = { ...makeShipment(project), notes: 'Забрать утром' };
+    const update = vi
+      .spyOn(shipmentsService, 'update')
+      .mockResolvedValue({ ...shipment, notes: '' });
+    renderPanel(project, shipment);
+
+    fireEvent.click(await screen.findByTestId('shipment-notes'));
+    const notes = screen.getByLabelText('Заметки');
+    fireEvent.change(notes, { target: { value: '' } });
+    fireEvent.blur(notes);
+
+    await waitFor(() =>
+      expect(update).toHaveBeenCalledWith(10, 101, { notes: '' }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('shipment-notes')).toHaveTextContent('Добавить заметки'),
+    );
+  });
+
+  it('filters clients in the inline contact combobox', async () => {
+    renderPanel();
+    await waitFor(() =>
+      expect(screen.getByLabelText('Клиент')).toHaveTextContent('Черных Максим'),
+    );
+
+    fireEvent.click(screen.getByLabelText('Клиент'));
+    const search = await screen.findByPlaceholderText('Поиск клиента...');
+    fireEvent.change(search, { target: { value: 'Анн' } });
+
+    expect(await screen.findByRole('option', { name: /Анна/ })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByRole('option', { name: /Черных/ })).not.toBeInTheDocument(),
+    );
   });
 });
