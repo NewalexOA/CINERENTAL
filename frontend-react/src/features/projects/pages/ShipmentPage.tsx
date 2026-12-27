@@ -655,7 +655,7 @@ export default function ShipmentPage() {
 
       <div className="bg-card border rounded-md shadow-sm flex-1 flex flex-col min-h-[300px] overflow-hidden">
         <div
-          className="p-2 border-b flex items-center gap-2 shrink-0 bg-muted/20"
+          className="p-2 border-b flex flex-wrap items-center gap-2 shrink-0 bg-muted/20"
           data-testid="shipment-equipment-header"
         >
           <h2 className="text-sm font-semibold flex items-center gap-2 shrink-0">
@@ -667,7 +667,7 @@ export default function ShipmentPage() {
               {equipmentTotal}
             </span>
           </h2>
-          <div className="relative w-full max-w-[280px]">
+          <div className="relative w-full min-w-[220px] max-w-[840px] flex-1">
             <Search
               aria-hidden="true"
               className="absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-muted-foreground"

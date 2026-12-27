@@ -1104,6 +1104,24 @@ describe('ShipmentPage equipment search and pagination', () => {
     expect(heading.nextElementSibling).toBe(searchBox.parentElement);
   });
 
+  it('makes the equipment search three times wider and lets it wrap on narrow screens', async () => {
+    renderPage();
+    await screen.findByText('Камера Sony');
+
+    const header = screen.getByTestId('shipment-equipment-header');
+    const searchBox = within(header).getByTestId('shipment-equipment-search');
+    const wrapper = searchBox.parentElement as HTMLElement;
+
+    expect(header).toHaveClass('flex-wrap');
+    expect(wrapper).toHaveClass(
+      'w-full',
+      'min-w-[220px]',
+      'max-w-[840px]',
+      'flex-1',
+    );
+    expect(searchBox).toHaveAttribute('data-testid', 'shipment-equipment-search');
+  });
+
   it('requests the server only from 3 trimmed characters and keeps shorter input unfiltered', async () => {
     renderPage();
     await screen.findByText('Камера Sony');
