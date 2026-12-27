@@ -85,6 +85,7 @@ async def create_shipment(
     db_session: AsyncSession,
     client: Client,
     project: Project,
+    status: ShipmentStatus = ShipmentStatus.ACTIVE,
 ) -> Shipment:
     """Create a shipment inside the project."""
     start_date = datetime.now(timezone.utc) + timedelta(days=1)
@@ -95,7 +96,7 @@ async def create_shipment(
         contact_client_id=client.id,
         start_date=start_date,
         end_date=start_date + timedelta(days=3),
-        status=ShipmentStatus.ACTIVE,
+        status=status,
     )
     db_session.add(shipment)
     await db_session.commit()
@@ -183,7 +184,16 @@ class TestProjectStatusAtomicityFailure:
     ) -> None:
         """A failed project write leaves status, bookings and equipment intact."""
         project = await create_project(db_session, test_client)
-        shipment = await create_shipment(db_session, test_client, project)
+        shipment = await create_shipment(
+            db_session,
+            test_client,
+            project,
+            status=(
+                ShipmentStatus.COMPLETED
+                if target_status == ProjectStatus.COMPLETED
+                else ShipmentStatus.ACTIVE
+            ),
+        )
         equipment_one = await create_equipment(db_session)
         equipment_two = await create_equipment(db_session)
         booking_one = await create_booking(
@@ -288,7 +298,16 @@ class TestProjectStatusAtomicitySuccess:
     ) -> None:
         """Changing project status updates only the project in one commit."""
         project = await create_project(db_session, test_client)
-        shipment = await create_shipment(db_session, test_client, project)
+        shipment = await create_shipment(
+            db_session,
+            test_client,
+            project,
+            status=(
+                ShipmentStatus.COMPLETED
+                if target_status == ProjectStatus.COMPLETED
+                else ShipmentStatus.ACTIVE
+            ),
+        )
         equipment_one = await create_equipment(db_session)
         equipment_two = await create_equipment(db_session)
         booking_one = await create_booking(
@@ -385,7 +404,16 @@ class TestProjectStatusAtomicitySuccess:
         """Status transition applies only to the target project."""
         project = await create_project(db_session, test_client)
         other_project = await create_project(db_session, test_client)
-        target_shipment = await create_shipment(db_session, test_client, project)
+        target_shipment = await create_shipment(
+            db_session,
+            test_client,
+            project,
+            status=(
+                ShipmentStatus.COMPLETED
+                if target_status == ProjectStatus.COMPLETED
+                else ShipmentStatus.ACTIVE
+            ),
+        )
         other_shipment = await create_shipment(db_session, test_client, other_project)
         target_equipment = await create_equipment(db_session)
         other_equipment = await create_equipment(db_session)

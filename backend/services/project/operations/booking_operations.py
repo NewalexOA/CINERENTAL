@@ -21,7 +21,7 @@ from backend.exceptions import (
     ValidationError,
 )
 from backend.exceptions.messages import ProjectErrorMessages
-from backend.models import Project, Shipment
+from backend.models import Project, ProjectStatus, Shipment
 from backend.repositories import (
     BookingRepository,
     ProjectRepository,
@@ -146,6 +146,7 @@ class BookingOperations:
         bookings: List[Dict[str, Any]],
         description: Optional[str] = None,
         notes: Optional[str] = None,
+        status: ProjectStatus = ProjectStatus.ACTIVE,
     ) -> Project:
         """Create a project, its first shipment and all positions atomically.
 
@@ -165,12 +166,14 @@ class BookingOperations:
             bookings: Position payloads (equipment_id, start_date, end_date, quantity)
             description: Project description
             notes: Additional project notes
+            status: Initial project status (ACTIVE by default)
 
         Returns:
             Created project with bookings loaded
 
         Raises:
-            ValidationError: Invalid payload fields
+            ValidationError: Invalid payload fields or completing a project
+                with unfinished shipments
             DateError: Invalid project or position dates
             DurationError: Position duration is out of range
             NotFoundError: Client or equipment not found
@@ -192,6 +195,14 @@ class BookingOperations:
                 for index, booking_data in enumerate(bookings)
             ]
 
+            # Positions always create a live shipment in BOOKED, ACTIVE or
+            # OVERDUE, so a project with positions cannot start COMPLETED.
+            if status == ProjectStatus.COMPLETED and normalized_bookings:
+                raise ValidationError(
+                    ProjectErrorMessages.PROJECT_COMPLETION_BLOCKED,
+                    details={'client_id': client_id},
+                )
+
             # Project creation is flush-only; this operation owns the transaction
             project = await self.crud_operations.create_project(
                 name=name,
@@ -200,6 +211,7 @@ class BookingOperations:
                 end_date=end_date,
                 description=description,
                 notes=notes,
+                status=status,
                 commit=False,
             )
 

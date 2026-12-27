@@ -439,7 +439,7 @@ async function saveProject() {
 }
 
 /**
- * Save project as draft
+ * Save project with minimal required fields
  */
 async function saveProjectAsDraft() {
     const form = document.getElementById('newProjectForm');
@@ -456,7 +456,7 @@ async function saveProjectAsDraft() {
         showLoading();
 
         // Create project payload
-        const payload = createProjectPayload('DRAFT');
+        const payload = createProjectPayload('ACTIVE');
         if (!payload) {
             hideLoading();
             return;
@@ -469,16 +469,16 @@ async function saveProjectAsDraft() {
         sessionStorage.removeItem('newProjectData');
 
         // Show success message
-        toast('Черновик проекта сохранен', 'success');
+        toast('Проект успешно создан', 'success');
 
         // Redirect to project view
         setTimeout(() => {
             window.location.href = `/projects/${result.id}`;
         }, 1000);
     } catch (error) {
-        console.error('Error saving draft:', error);
+        console.error('Error creating project:', error);
         hideLoading();
-        toast('Ошибка при сохранении черновика', 'danger');
+        toast('Ошибка при создании проекта', 'danger');
     }
 }
 

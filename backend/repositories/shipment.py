@@ -9,7 +9,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
-from backend.models import Shipment
+from backend.models import Shipment, ShipmentStatus
 from backend.repositories.base import BaseRepository
 from backend.repositories.locking import (
     lock_shipment_of_project,
@@ -157,6 +157,31 @@ class ShipmentRepository(BaseRepository[Shipment]):
         result = await self.session.execute(stmt)
         await self.session.flush()
         return int(getattr(result, 'rowcount', 0) or 0)
+
+    async def has_unfinished_for_project(self, project_id: int) -> bool:
+        """Return True when the project has a live unfinished shipment.
+
+        Unfinished means ``BOOKED``, ``ACTIVE`` or ``OVERDUE``. Deleted
+        shipments and shipments in ``COMPLETED`` or ``CANCELLED`` do not
+        block project completion.
+        """
+        query = (
+            select(Shipment.id)
+            .where(
+                Shipment.project_id == project_id,
+                Shipment.deleted_at.is_(None),
+                Shipment.status.in_(
+                    [
+                        ShipmentStatus.BOOKED,
+                        ShipmentStatus.ACTIVE,
+                        ShipmentStatus.OVERDUE,
+                    ]
+                ),
+            )
+            .limit(1)
+        )
+        result = await self.session.execute(query)
+        return result.scalar_one_or_none() is not None
 
     async def get_first_by_project(self, project_id: int) -> Optional[Shipment]:
         """Get the project's active shipment with number 1, if any."""

@@ -18,6 +18,7 @@ from .project import (
     ProjectCompletedFactory,
     ProjectDraftFactory,
     ProjectFactory,
+    ProjectTailsFactory,
 )
 
 __all__ = [
@@ -29,6 +30,7 @@ __all__ = [
     'ClientArchivedFactory',
     'EquipmentFactory',
     'ProjectFactory',
+    'ProjectTailsFactory',
     'ProjectDraftFactory',
     'ProjectActiveFactory',
     'ProjectCompletedFactory',

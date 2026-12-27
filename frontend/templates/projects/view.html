@@ -286,7 +286,7 @@
                 <form id="statusForm">
                     <div class="mb-3">
                         <select class="form-select" id="projectStatus">
-                            <option value="DRAFT" {% if project_data.status == 'DRAFT' %}selected{% endif %}>Черновик</option>
+                            <option value="TAILS" {% if project_data.status == 'TAILS' %}selected{% endif %}>Хвосты</option>
                             <option value="ACTIVE" {% if project_data.status == 'ACTIVE' %}selected{% endif %}>Активный</option>
                             <option value="COMPLETED" {% if project_data.status == 'COMPLETED' %}selected{% endif %}>Завершен</option>
                             <option value="CANCELLED" {% if project_data.status == 'CANCELLED' %}selected{% endif %}>Отменен</option>

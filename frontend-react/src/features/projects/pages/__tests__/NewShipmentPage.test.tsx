@@ -83,7 +83,7 @@ const projectFixture = {
   client_name: 'Иван',
   start_date: '2026-05-10T09:00:00Z',
   end_date: '2026-05-12T12:00:00Z',
-  status: ProjectStatus.DRAFT,
+  status: ProjectStatus.ACTIVE,
   bookings: [],
   shipments: [],
   next_shipment_number: 2,

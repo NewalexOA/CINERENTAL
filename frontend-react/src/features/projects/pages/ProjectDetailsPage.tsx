@@ -30,7 +30,11 @@ import {
 } from '../../../components/ui/select';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '../../../components/ui/dialog';
 import { formatPeriod } from '../utils/addEquipmentSummary';
-import { getShipmentStatusPresentation, projectStatusPresentation } from '../utils/statusPresentation';
+import {
+  getShipmentStatusPresentation,
+  isShipmentMutableStatus,
+  projectStatusPresentation,
+} from '../utils/statusPresentation';
 import { StatusBadge } from '../../../design-system/components/StatusBadge';
 import { PageHeader } from '../../../design-system/components/PageHeader';
 import { ArrowLeft, Trash2, Plus, User, AlertTriangle, ExternalLink } from 'lucide-react';
@@ -295,7 +299,7 @@ export default function ProjectDetailsPage() {
         'Статус обновлен',
       );
     } catch (err) {
-      toast.error('Ошибка обновления статуса');
+      toast.error(projectSaveErrorMessage(err));
       console.error(err);
     } finally {
       markSaving('status', false);
@@ -321,6 +325,9 @@ export default function ProjectDetailsPage() {
   if (error || !project) return <div className="p-8 text-center text-destructive">Ошибка загрузки проекта</div>;
 
   const hasPlan = Boolean(project.start_date && project.end_date);
+  const hasUnfinishedShipments = (project.shipments ?? []).some((shipment) =>
+    isShipmentMutableStatus(shipment.status),
+  );
 
   return (
     <div className="h-full flex flex-col space-y-4 overflow-hidden">
@@ -357,9 +364,31 @@ export default function ProjectDetailsPage() {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {Object.entries(projectStatusPresentation).map(([key, val]) => (
-                    <SelectItem key={key} value={key}>{val.label}</SelectItem>
-                  ))}
+                  {Object.entries(projectStatusPresentation).map(([key, val]) => {
+                    const completionBlocked =
+                      key === ProjectStatus.COMPLETED &&
+                      project.status !== ProjectStatus.COMPLETED &&
+                      hasUnfinishedShipments;
+                    return (
+                      <SelectItem
+                        key={key}
+                        value={key}
+                        disabled={completionBlocked}
+                        title={
+                          completionBlocked
+                            ? 'Нельзя завершить проект: есть незавершённые отгрузки'
+                            : undefined
+                        }
+                      >
+                        {val.label}
+                        {completionBlocked && (
+                          <span className="ml-1 text-xs text-muted-foreground">
+                            {' — есть незавершённые отгрузки'}
+                          </span>
+                        )}
+                      </SelectItem>
+                    );
+                  })}
                 </SelectContent>
               </Select>
               <Button

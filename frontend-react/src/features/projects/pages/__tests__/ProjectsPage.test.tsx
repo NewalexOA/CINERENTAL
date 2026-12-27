@@ -276,4 +276,68 @@ describe('ProjectsPage search and filters', () => {
       );
     });
   });
+
+  it('filters projects by the TAILS status', async () => {
+    renderPage([project({ id: 1, name: 'Камера' })], {
+      initialEntry: '/projects?page=3',
+    });
+    await waitFor(() => {
+      expect(projectsService.getPaginated).toHaveBeenCalledWith(
+        expect.objectContaining({ page: 3 }),
+      );
+    });
+
+    openRadixSelect(screen.getByText('Все статусы').closest('button')!);
+    fireEvent.click(await screen.findByRole('option', { name: 'Хвосты' }));
+
+    await waitFor(() => {
+      expect(projectsService.getPaginated).toHaveBeenCalledWith(
+        expect.objectContaining({ page: 1, project_status: 'TAILS' }),
+      );
+    });
+  });
+});
+
+describe('ProjectsPage card status groups', () => {
+  it('shows the TAILS group expanded by default', async () => {
+    renderPage([
+      project({ id: 1, name: 'Хвостатый проект', status: ProjectStatus.TAILS }),
+    ]);
+
+    expect(await screen.findByText('Хвостатый проект')).toBeInTheDocument();
+    fireEvent.click(screen.getByTitle('Карточки'));
+
+    expect(await screen.findByText('Хвостатый проект')).toBeInTheDocument();
+    // Group header badge and project card badge both render «Хвосты».
+    expect(screen.getAllByText('Хвосты')).toHaveLength(2);
+  });
+
+  it('migrates the saved DRAFT group key to TAILS', async () => {
+    localStorage.setItem(
+      'projects-card-groups',
+      JSON.stringify({
+        DRAFT: false,
+        ACTIVE: true,
+        COMPLETED: false,
+        CANCELLED: false,
+      }),
+    );
+    renderPage([
+      project({ id: 1, name: 'Хвостатый проект', status: ProjectStatus.TAILS }),
+    ]);
+
+    expect(await screen.findByText('Хвостатый проект')).toBeInTheDocument();
+    fireEvent.click(screen.getByTitle('Карточки'));
+
+    expect(await screen.findByText('Хвосты')).toBeInTheDocument();
+    expect(screen.queryByText('Хвостатый проект')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('Хвосты'));
+    await waitFor(() =>
+      expect(screen.getByText('Хвостатый проект')).toBeInTheDocument(),
+    );
+    expect(
+      JSON.parse(localStorage.getItem('projects-card-groups') ?? '{}').TAILS,
+    ).toBe(true);
+  });
 });

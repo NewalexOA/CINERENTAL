@@ -78,7 +78,7 @@ function getStatusColor(status) {
         'IN_PROGRESS': 'info',
         'COMPLETED': 'success',
         'CANCELLED': 'danger',
-        'DRAFT': 'secondary',
+        'TAILS': 'warning',
         'ACTIVE': 'success'
     };
 
@@ -147,7 +147,7 @@ function showProjectToast(message, type = 'success') {
 // Helper function to get status badge class
 function getStatusBadgeClass(status) {
     const classes = {
-        'DRAFT': 'bg-secondary',
+        'TAILS': 'bg-warning',
         'ACTIVE': 'bg-success',
         'COMPLETED': 'bg-info',
         'CANCELLED': 'bg-danger'
@@ -158,7 +158,7 @@ function getStatusBadgeClass(status) {
 // Helper function to get status name
 function getStatusName(status) {
     const names = {
-        'DRAFT': 'Черновик',
+        'TAILS': 'Хвосты',
         'ACTIVE': 'Активный',
         'COMPLETED': 'Завершенный',
         'CANCELLED': 'Отмененный'

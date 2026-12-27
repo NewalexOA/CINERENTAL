@@ -327,6 +327,7 @@ async def create_project(
             description=project.description,
             notes=project.notes,
             bookings=bookings,
+            status=project.status,
         )
 
         log.info('Project created successfully, ID: {}', created_project.id)

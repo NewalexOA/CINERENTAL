@@ -48,6 +48,7 @@ class ProjectService:
         bookings: Optional[List[Dict[str, Any]]] = None,
         description: Optional[str] = None,
         notes: Optional[str] = None,
+        status: ProjectStatus = ProjectStatus.ACTIVE,
     ) -> Project:
         """Create new project with optional shipments/bookings atomically.
 
@@ -59,6 +60,7 @@ class ProjectService:
             bookings: List of booking data (equipment_id, start_date, end_date)
             description: Project description
             notes: Additional notes
+            status: Initial project status (ACTIVE by default)
 
         Returns:
             Created project with bookings
@@ -78,6 +80,7 @@ class ProjectService:
             bookings=bookings or [],
             description=description,
             notes=notes,
+            status=status,
         )
 
     async def get_projects(
@@ -225,6 +228,7 @@ class ProjectService:
         end_date: Optional[datetime] = None,
         description: Optional[str] = None,
         notes: Optional[str] = None,
+        status: ProjectStatus = ProjectStatus.ACTIVE,
     ) -> Project:
         """Create new project.
 
@@ -235,6 +239,7 @@ class ProjectService:
             end_date: End date of project
             description: Project description
             notes: Additional notes
+            status: Initial project status (ACTIVE by default)
 
         Returns:
             Created project
@@ -251,6 +256,7 @@ class ProjectService:
             end_date=end_date,
             description=description,
             notes=notes,
+            status=status,
         )
 
     async def get_project(

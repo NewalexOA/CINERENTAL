@@ -53,7 +53,7 @@ export default function NewProjectPage() {
         start_date: period.start,
         end_date: period.end,
         description,
-        status: ProjectStatus.DRAFT,
+        status: ProjectStatus.ACTIVE,
       });
     },
     onSuccess: async (project) => {

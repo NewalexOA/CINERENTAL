@@ -84,7 +84,7 @@ class ProjectBase(BaseModel):
 class ProjectCreate(ProjectBase, YearRangeMixin):
     """Create project request schema."""
 
-    status: ProjectStatus = Field(default=ProjectStatus.DRAFT, title='Project Status')
+    status: ProjectStatus = Field(default=ProjectStatus.ACTIVE, title='Project Status')
     payment_status: ProjectPaymentStatus = Field(
         default=ProjectPaymentStatus.UNPAID, title='Payment Status'
     )

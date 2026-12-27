@@ -51,7 +51,7 @@ async def test_migration_precheck_rejects_null_project_dates(
                         name, client_id, start_date, end_date, status, payment_status
                     )
                     VALUES (
-                        'Mig project', :client_id, NULL, NULL, 'DRAFT', 'UNPAID'
+                        'Mig project', :client_id, NULL, NULL, 'TAILS', 'UNPAID'
                     )
                     '''
                 ),

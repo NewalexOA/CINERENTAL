@@ -46,7 +46,7 @@ class TestResponseSchemasTolerateLegacyBadYear:
                 'client_id': 1,
                 'start_date': BAD_YEAR,
                 'end_date': BAD_YEAR,
-                'status': 'DRAFT',
+                'status': 'TAILS',
                 'payment_status': 'UNPAID',
                 'created_at': GOOD_START,
                 'updated_at': GOOD_START,
@@ -65,7 +65,7 @@ class TestResponseSchemasTolerateLegacyBadYear:
                 'client_id': 1,
                 'start_date': BAD_YEAR,
                 'end_date': BAD_YEAR,
-                'status': 'DRAFT',
+                'status': 'TAILS',
                 'payment_status': 'UNPAID',
                 'created_at': GOOD_START,
                 'updated_at': GOOD_START,
@@ -132,7 +132,7 @@ class TestInputSchemasRejectBadYear:
                 {
                     'name': 'Test',
                     'client_id': 1,
-                    'status': 'DRAFT',
+                    'status': 'TAILS',
                     'payment_status': 'UNPAID',
                 },
             ),
@@ -141,7 +141,7 @@ class TestInputSchemasRejectBadYear:
                 {
                     'name': 'Test',
                     'client_id': 1,
-                    'status': 'DRAFT',
+                    'status': 'TAILS',
                     'payment_status': 'UNPAID',
                     'bookings': [],
                 },
@@ -248,7 +248,7 @@ class TestInputSchemasRejectBadYear:
                     'client_id': 1,
                     'start_date': GOOD_START,
                     'end_date': GOOD_END,
-                    'status': 'DRAFT',
+                    'status': 'TAILS',
                     'payment_status': 'UNPAID',
                     'bookings': [
                         {
@@ -274,7 +274,7 @@ class TestInputSchemasAcceptValidYears:
                 'client_id': 1,
                 'start_date': GOOD_START,
                 'end_date': GOOD_END,
-                'status': 'DRAFT',
+                'status': 'TAILS',
                 'payment_status': 'UNPAID',
             }
         )
@@ -306,7 +306,7 @@ class TestInputSchemasAcceptValidYears:
                     'client_id': 1,
                     'start_date': datetime(2101, 1, 1),
                     'end_date': datetime(2101, 12, 31),
-                    'status': 'DRAFT',
+                    'status': 'TAILS',
                     'payment_status': 'UNPAID',
                 }
             )
@@ -320,7 +320,7 @@ class TestInputSchemasAcceptValidYears:
                     'client_id': 1,
                     'start_date': datetime(2019, 12, 31),
                     'end_date': datetime(2020, 1, 1),
-                    'status': 'DRAFT',
+                    'status': 'TAILS',
                     'payment_status': 'UNPAID',
                 }
             )

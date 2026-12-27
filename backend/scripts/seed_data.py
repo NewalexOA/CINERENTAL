@@ -336,7 +336,7 @@ async def load_projects_from_json(
                 if proj_data['end_date']
                 else None
             ),
-            status=getattr(ProjectStatus, proj_data['status'], ProjectStatus.DRAFT),
+            status=getattr(ProjectStatus, proj_data['status'], ProjectStatus.ACTIVE),
             description=proj_data.get('description'),
             notes=proj_data.get('notes'),
         )
@@ -800,7 +800,7 @@ async def create_bookings(session: AsyncSession) -> None:
         client_id=client.id,
         start_date=start_date,
         end_date=end_date,
-        status=ProjectStatus.DRAFT,
+        status=ProjectStatus.ACTIVE,
     )
     session.add(project)
     await session.flush()

@@ -31,7 +31,7 @@ class TestProjectRepository:
             client_id=test_client.id,
             start_date=start_date,
             end_date=end_date,
-            status=ProjectStatus.DRAFT,
+            status=ProjectStatus.TAILS,
             notes='Test notes',
         )
 
@@ -44,7 +44,7 @@ class TestProjectRepository:
         assert result.name == 'Test Project'
         assert result.description == 'Test description'
         assert result.client_id == test_client.id
-        assert result.status == ProjectStatus.DRAFT
+        assert result.status == ProjectStatus.TAILS
         assert result.notes == 'Test notes'
 
     @pytest.mark.asyncio
@@ -171,12 +171,12 @@ class TestProjectRepository:
         """Test getting projects filtered by status."""
         # Act
         projects, total = await project_repository.get_projects_with_filters(
-            status=ProjectStatus.DRAFT
+            status=ProjectStatus.ACTIVE
         )
 
         # Assert
         assert isinstance(projects, list)
-        assert all(p.status == ProjectStatus.DRAFT for p in projects)
+        assert all(p.status == ProjectStatus.ACTIVE for p in projects)
 
     @pytest.mark.asyncio
     async def test_get_projects_with_filters_date_range(
@@ -187,6 +187,8 @@ class TestProjectRepository:
     ) -> None:
         """Test getting projects filtered by date range."""
         # Arrange
+        assert test_project.start_date is not None
+        assert test_project.end_date is not None
         start_filter = test_project.start_date - timedelta(days=1)
         end_filter = test_project.end_date + timedelta(days=1)
 

@@ -35,6 +35,7 @@ class ProjectErrorMessages:
         'Операция запрещена для отгрузки с ID {} в статусе {} '
         '(shipment_status_forbidden)'
     )
+    PROJECT_COMPLETION_BLOCKED = 'Нельзя завершить проект: есть незавершённые отгрузки'
 
     # Booking validation errors
     INCOMPLETE_BOOKING_DATA = 'Неполные данные бронирования'

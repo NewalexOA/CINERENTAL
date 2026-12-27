@@ -283,9 +283,11 @@ useEffect(() => {
 ```typescript
 const [groupExpanded, setGroupExpanded] = useLocalStorage<Record<string, boolean>>(
   'projects-card-groups',
-  { DRAFT: true, ACTIVE: true, COMPLETED: false, CANCELLED: false }
+  { TAILS: true, ACTIVE: true, COMPLETED: false, CANCELLED: false }
 );
 ```
+
+Сохранённый ключ прежней версии `DRAFT` мигрирует в `TAILS` при чтении, если ключа `TAILS` ещё нет.
 
 Именование `groupExpanded` (true = развёрнуто) напрямую маппится на `isOpen` Collapsible — без двойного отрицания.
 

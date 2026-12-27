@@ -106,7 +106,8 @@ export function formatCurrency(amount) {
  */
 export function getStatusText(status) {
     const statusMap = {
-        'draft': 'Черновик',
+        'tails': 'Хвосты',
+        'draft': 'Хвосты',
         'active': 'Активный',
         'completed': 'Завершен',
         'cancelled': 'Отменен'
@@ -121,7 +122,8 @@ export function getStatusText(status) {
  */
 export function getStatusClass(status) {
     const classMap = {
-        'draft': 'secondary',
+        'tails': 'warning',
+        'draft': 'warning',
         'active': 'primary',
         'completed': 'success',
         'cancelled': 'danger'

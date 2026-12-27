@@ -53,6 +53,7 @@ class CrudOperations:
         end_date: Optional[datetime] = None,
         description: Optional[str] = None,
         notes: Optional[str] = None,
+        status: ProjectStatus = ProjectStatus.ACTIVE,
         commit: bool = True,
     ) -> Project:
         """Create new project.
@@ -67,6 +68,7 @@ class CrudOperations:
             end_date: Planned end date of project (optional)
             description: Project description
             notes: Additional notes
+            status: Initial project status (ACTIVE by default)
             commit: Commit the transaction. When False the project is only
                 flushed, so a caller can build the whole scenario atomically.
 
@@ -124,7 +126,7 @@ class CrudOperations:
                 end_date=end_date,
                 description=description,
                 notes=notes,
-                status=ProjectStatus.DRAFT,
+                status=status,
             )
 
             # Save project
@@ -275,6 +277,24 @@ class CrudOperations:
                 log.warning(ProjectLogMessages.PROJECT_NOT_FOUND, project_id)
                 raise NotFoundError(
                     ProjectErrorMessages.PROJECT_NOT_FOUND.format(project_id),
+                    details={'project_id': project_id},
+                )
+
+            # A project can be completed only when it has no live unfinished
+            # shipments. Re-saving an already COMPLETED status stays a no-op.
+            if (
+                status == ProjectStatus.COMPLETED
+                and project.status != ProjectStatus.COMPLETED
+                and await self.shipment_repository.has_unfinished_for_project(
+                    project_id
+                )
+            ):
+                log.warning(
+                    'Project {} completion blocked: unfinished shipments exist',
+                    project_id,
+                )
+                raise ValidationError(
+                    ProjectErrorMessages.PROJECT_COMPLETION_BLOCKED,
                     details={'project_id': project_id},
                 )
 

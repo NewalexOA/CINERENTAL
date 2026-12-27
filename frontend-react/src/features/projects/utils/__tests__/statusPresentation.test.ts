@@ -9,9 +9,9 @@ import {
 
 describe('project status presentation', () => {
   it('uses one canonical tone per project status', () => {
-    expect(getProjectStatusPresentation(ProjectStatus.DRAFT)).toEqual({
-      label: 'Черновик',
-      tone: 'neutral',
+    expect(getProjectStatusPresentation(ProjectStatus.TAILS)).toEqual({
+      label: 'Хвосты',
+      tone: 'warning',
     });
     expect(getProjectStatusPresentation(ProjectStatus.ACTIVE)).toEqual({
       label: 'Активен',

@@ -74,7 +74,7 @@ function createProjectRow(project) {
         'IN_PROGRESS': 'info',
         'COMPLETED': 'success',
         'CANCELLED': 'danger',
-        'DRAFT': 'secondary',
+        'TAILS': 'warning',
         'ACTIVE': 'success'
     };
 
@@ -129,13 +129,13 @@ function createProjectRow(project) {
  */
 async function loadActiveBookings(clientId) {
     try {
-        // Load active and draft projects
-        const [activeProjects, draftProjects] = await Promise.all([
+        // Load active and tails projects
+        const [activeProjects, tailsProjects] = await Promise.all([
             api.get(`/projects/?client_id=${clientId}&project_status=ACTIVE`),
-            api.get(`/projects/?client_id=${clientId}&project_status=DRAFT`)
+            api.get(`/projects/?client_id=${clientId}&project_status=TAILS`)
         ]);
 
-        const projects = [...activeProjects, ...draftProjects];
+        const projects = [...activeProjects, ...tailsProjects];
         const container = document.getElementById('activeBookings');
         const countBadge = document.getElementById('activeProjectsCount');
         const statusElement = document.getElementById('activeStatus');

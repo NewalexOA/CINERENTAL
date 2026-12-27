@@ -127,9 +127,9 @@ describe('getPositionStatus', () => {
     ).toEqual({ label: 'В аренде', tone: 'info' });
   });
 
-  it('reports a draft project position as rented', () => {
+  it('reports a TAILS project position as rented', () => {
     expect(
-      getPositionStatus(ProjectStatus.DRAFT, BookingStatus.PENDING, undefined),
+      getPositionStatus(ProjectStatus.TAILS, BookingStatus.PENDING, undefined),
     ).toEqual({ label: 'В аренде', tone: 'info' });
   });
 

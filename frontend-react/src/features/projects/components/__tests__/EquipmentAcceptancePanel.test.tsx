@@ -445,7 +445,7 @@ describe('EquipmentAcceptancePanel', () => {
 
   it('does not migrate the legacy draft while the shipment is unavailable', async () => {
     const project = makeProject({
-      status: ProjectStatus.DRAFT,
+      status: ProjectStatus.TAILS,
       bookings: [makeBooking({ id: 1 })],
     });
     const legacyKey = legacyProjectDraftKey(project.id);

@@ -749,5 +749,5 @@ def project_test_data() -> Dict[str, Any]:
         'start_date': base_date,
         'end_date': base_date + timedelta(days=7),
         'notes': 'Test project notes',
-        'status': 'DRAFT',
+        'status': 'ACTIVE',
     }

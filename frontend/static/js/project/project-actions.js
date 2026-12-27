@@ -19,7 +19,7 @@ export async function updateProjectStatus(projectId, status) {
         showToast('Статус проекта обновлен', 'success');
     } catch (error) {
         console.error('Error updating project status:', error);
-        showToast('Ошибка при обновлении статуса', 'danger');
+        showToast(error.message || 'Ошибка при обновлении статуса', 'danger');
     }
 }
 

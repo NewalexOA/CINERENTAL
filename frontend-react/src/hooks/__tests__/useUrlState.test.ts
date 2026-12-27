@@ -231,20 +231,20 @@ describe('useUrlState', () => {
 
     it('11. restores values from localStorage when the URL has no schema params', () => {
       // Pre-populate localStorage BEFORE rendering
-      localStorageMock.setItem(STORAGE_KEY, JSON.stringify({ status: 'DRAFT', size: 50 }));
+      localStorageMock.setItem(STORAGE_KEY, JSON.stringify({ status: 'TAILS', size: 50 }));
 
       const { result } = renderHook(
         () => useUrlState(testSchema, { storageKey: STORAGE_KEY }),
         { wrapper: createWrapper('/') },
       );
 
-      expect(result.current.values.status).toBe('DRAFT');
+      expect(result.current.values.status).toBe('TAILS');
       expect(result.current.values.size).toBe(50);
     });
 
     it('12. URL params take priority over localStorage when both are present', () => {
-      // localStorage says status='DRAFT'
-      localStorageMock.setItem(STORAGE_KEY, JSON.stringify({ status: 'DRAFT' }));
+      // localStorage says status='TAILS'
+      localStorageMock.setItem(STORAGE_KEY, JSON.stringify({ status: 'TAILS' }));
 
       // URL says status='CONFIRMED'
       const { result } = renderHook(
@@ -257,7 +257,7 @@ describe('useUrlState', () => {
     });
 
     it('12a. restores from localStorage without dropping foreign query params', () => {
-      localStorageMock.setItem(STORAGE_KEY, JSON.stringify({ status: 'DRAFT' }));
+      localStorageMock.setItem(STORAGE_KEY, JSON.stringify({ status: 'TAILS' }));
 
       const { result } = renderHook(
         () => ({
@@ -267,7 +267,7 @@ describe('useUrlState', () => {
         { wrapper: createWrapper('/?utm_source=google') },
       );
 
-      expect(result.current.state.values.status).toBe('DRAFT');
+      expect(result.current.state.values.status).toBe('TAILS');
       expect(result.current.params.get('utm_source')).toBe('google');
     });
 
@@ -381,9 +381,9 @@ describe('useUrlState', () => {
       expect(result.current.values.status).toBe('ACTIVE');
 
       act(() => {
-        result.current.setParams({ status: 'DRAFT' });
+        result.current.setParams({ status: 'TAILS' });
       });
-      expect(result.current.values.status).toBe('DRAFT');
+      expect(result.current.values.status).toBe('TAILS');
 
       act(() => {
         result.current.setParams({ page: 3, size: 50 });
@@ -391,7 +391,7 @@ describe('useUrlState', () => {
       expect(result.current.values.page).toBe(3);
       expect(result.current.values.size).toBe(50);
       // status survives subsequent unrelated setParams calls
-      expect(result.current.values.status).toBe('DRAFT');
+      expect(result.current.values.status).toBe('TAILS');
     });
   });
 });

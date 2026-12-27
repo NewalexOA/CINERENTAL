@@ -91,16 +91,16 @@ class TestProjectsAPIGet:
     ) -> None:
         """Test getting projects list filtered by status."""
         # Act
-        response = await async_client.get('/api/v1/projects/?project_status=DRAFT')
+        response = await async_client.get('/api/v1/projects/?project_status=ACTIVE')
 
         # Assert
         assert response.status_code == 200
         data = response.json()
         assert isinstance(data, list)
 
-        # All projects should have DRAFT status
+        # All projects should have ACTIVE status
         for item in data:
-            assert item['status'] == 'DRAFT'
+            assert item['status'] == 'ACTIVE'
 
     @pytest.mark.asyncio
     async def test_get_project_by_id_success(
@@ -162,7 +162,7 @@ class TestProjectsAPIPost:
         assert data['name'] == 'API Test Project'
         assert data['description'] == 'Project created via API test'
         assert data['client_id'] == test_client.id
-        assert data['status'] == 'DRAFT'
+        assert data['status'] == 'ACTIVE'
         assert data['notes'] == 'Test notes'
         assert 'id' in data
         assert 'created_at' in data
@@ -921,6 +921,17 @@ class TestProjectBookingReturnDate:
             equipment.status = EquipmentStatus.RENTED
         await db_session.commit()
 
+        # Project completion requires no unfinished shipments; close the
+        # shipment first, then verify project status does not cascade to it.
+        shipment_result = await db_session.execute(
+            select(Shipment)
+            .where(Shipment.project_id == project_id)
+            .execution_options(populate_existing=True)
+        )
+        shipment_to_close = shipment_result.scalar_one()
+        shipment_to_close.status = ShipmentStatus.COMPLETED
+        await db_session.commit()
+
         shipments_response = await async_client.get(
             f'/api/v1/projects/{project_id}/shipments'
         )
@@ -1351,17 +1362,17 @@ class TestProjectsSearchAndClientFilter:
             status=ShipmentStatus.COMPLETED,
         )
 
-        draft_project = await self._make_project(
+        tails_project = await self._make_project(
             db_session,
             owner.id,
-            'Черновик проекта',
-            status=ProjectStatus.DRAFT,
+            'Хвосты проекта',
+            status=ProjectStatus.TAILS,
         )
         await self._make_shipment(
             db_session,
-            draft_project.id,
+            tails_project.id,
             contact_client_id=owner.id,
-            name='Отменённая отгрузка черновика',
+            name='Отменённая отгрузка проекта в хвостах',
             status=ShipmentStatus.CANCELLED,
         )
 
@@ -1372,7 +1383,7 @@ class TestProjectsSearchAndClientFilter:
             },
             ProjectStatus.COMPLETED: {completed_project.id},
             ProjectStatus.CANCELLED: {cancelled_project.id},
-            ProjectStatus.DRAFT: {draft_project.id},
+            ProjectStatus.TAILS: {tails_project.id},
         }
 
         for url in ('/api/v1/projects/', '/api/v1/projects/paginated'):

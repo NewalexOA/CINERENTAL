@@ -7,7 +7,7 @@ export interface ProjectStatusPresentation {
 }
 
 export const projectStatusPresentation: Record<ProjectStatus, ProjectStatusPresentation> = {
-  [ProjectStatus.DRAFT]: { label: 'Черновик', tone: 'neutral' },
+  [ProjectStatus.TAILS]: { label: 'Хвосты', tone: 'warning' },
   [ProjectStatus.ACTIVE]: { label: 'Активен', tone: 'success' },
   [ProjectStatus.COMPLETED]: { label: 'Завершен', tone: 'info' },
   [ProjectStatus.CANCELLED]: { label: 'Отменен', tone: 'neutral' },

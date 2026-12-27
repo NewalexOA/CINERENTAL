@@ -126,7 +126,7 @@ describe('NewProjectPage — simplified project creation', () => {
       start_date: null,
       end_date: null,
       description: '',
-      status: ProjectStatus.DRAFT,
+      status: ProjectStatus.ACTIVE,
     });
     expect(payload).not.toHaveProperty('bookings');
 
@@ -167,7 +167,7 @@ describe('NewProjectPage — simplified project creation', () => {
       start_date: new Date(2026, 4, 10, 9, 0, 0).toISOString(),
       end_date: new Date(2026, 4, 12, 12, 0, 0).toISOString(),
       description: 'Съёмка клипа на два дня',
-      status: ProjectStatus.DRAFT,
+      status: ProjectStatus.ACTIVE,
     });
     expect(payload).not.toHaveProperty('bookings');
   });
@@ -213,7 +213,7 @@ describe('NewProjectPage — simplified project creation', () => {
       start_date: null,
       end_date: null,
       description: '',
-      status: ProjectStatus.DRAFT,
+      status: ProjectStatus.ACTIVE,
     });
   });
 

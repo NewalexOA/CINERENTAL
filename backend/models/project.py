@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 class ProjectStatus(str, enum.Enum):
     """Project status enumeration."""
 
-    DRAFT = 'DRAFT'
+    TAILS = 'TAILS'
     ACTIVE = 'ACTIVE'
     COMPLETED = 'COMPLETED'
     CANCELLED = 'CANCELLED'
@@ -89,7 +89,7 @@ class Project(TimestampMixin, SoftDeleteMixin, Base):
     )
     status: Mapped[ProjectStatus] = mapped_column(
         project_status_enum,
-        default=ProjectStatus.DRAFT,
+        default=ProjectStatus.ACTIVE,
         nullable=False,
         index=True,
     )

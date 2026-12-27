@@ -86,11 +86,35 @@ const projectsUrlSchema = {
 } as const;
 
 const statusOrder = [
-  ProjectStatus.DRAFT,
+  ProjectStatus.TAILS,
   ProjectStatus.ACTIVE,
   ProjectStatus.COMPLETED,
   ProjectStatus.CANCELLED
 ];
+
+const PROJECT_GROUP_DEFAULTS: Record<string, boolean> = {
+  TAILS: true,
+  ACTIVE: true,
+  COMPLETED: false,
+  CANCELLED: false,
+};
+
+/**
+ * Normalize saved card-group expansion keys. Older builds stored the first
+ * group as `DRAFT`; map it to `TAILS` unless `TAILS` is already present.
+ */
+function normalizeProjectGroupExpanded(
+  stored: Record<string, boolean>,
+): Record<string, boolean> {
+  const normalized: Record<string, boolean> = { ...PROJECT_GROUP_DEFAULTS };
+  for (const key of Object.keys(PROJECT_GROUP_DEFAULTS)) {
+    if (typeof stored[key] === 'boolean') normalized[key] = stored[key];
+  }
+  if (typeof stored.TAILS !== 'boolean' && typeof stored.DRAFT === 'boolean') {
+    normalized.TAILS = stored.DRAFT;
+  }
+  return normalized;
+}
 
 function formatProjectPeriod(
   start: string | null | undefined,
@@ -239,9 +263,12 @@ export default function ProjectsPage() {
     const saved = localStorage.getItem(VIEW_STORAGE_KEY);
     return (saved === 'card' || saved === 'table') ? saved : 'table';
   });
-  const [groupExpanded, setGroupExpanded] = useLocalStorage<Record<string, boolean>>(
-    'projects-card-groups',
-    { DRAFT: true, ACTIVE: true, COMPLETED: false, CANCELLED: false }
+  const [storedGroupExpanded, setStoredGroupExpanded] = useLocalStorage<
+    Record<string, boolean>
+  >('projects-card-groups', PROJECT_GROUP_DEFAULTS);
+  const groupExpanded = useMemo(
+    () => normalizeProjectGroupExpanded(storedGroupExpanded),
+    [storedGroupExpanded],
   );
 
   useEffect(() => {
@@ -562,7 +589,14 @@ export default function ProjectsPage() {
                 projects={groupedProjects[statusKey] || []}
                 onNavigate={handleNavigate}
                 isOpen={groupExpanded[statusKey] ?? true}
-                onOpenChange={(open) => setGroupExpanded(prev => ({ ...prev, [statusKey]: open }))}
+                onOpenChange={(open) =>
+                  setStoredGroupExpanded((prev) =>
+                    normalizeProjectGroupExpanded({
+                      ...normalizeProjectGroupExpanded(prev),
+                      [statusKey]: open,
+                    }),
+                  )
+                }
               />
             ))
           )}

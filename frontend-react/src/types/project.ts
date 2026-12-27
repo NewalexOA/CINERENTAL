@@ -2,7 +2,7 @@ import { Client } from './client';
 import { Booking } from '../services/bookings';
 
 export enum ProjectStatus {
-  DRAFT = 'DRAFT',
+  TAILS = 'TAILS',
   ACTIVE = 'ACTIVE',
   COMPLETED = 'COMPLETED',
   CANCELLED = 'CANCELLED'
