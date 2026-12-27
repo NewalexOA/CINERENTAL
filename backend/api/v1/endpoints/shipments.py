@@ -286,6 +286,7 @@ def _shipment_booking_response(item: Any) -> ShipmentBookingResponse:
         category_id=item.category_id,
         start_date=item.start_date,
         end_date=item.end_date,
+        actual_return_date=item.actual_return_date,
         booking_status=(
             item.booking_status.value
             if hasattr(item.booking_status, 'value')

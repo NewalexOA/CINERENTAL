@@ -196,3 +196,11 @@ class ShipmentBookingResponse(ProjectBookingResponse):
     contact_client_id: Optional[int] = None
     contact_client_name: Optional[str] = None
     equipment_description: Optional[str] = Field(None, title='Equipment Description')
+    actual_return_date: Optional[datetime] = Field(
+        default=None,
+        title='Actual Return Date',
+        description=(
+            'Date the position was accepted back with the equipment; null '
+            'until acceptance or after acceptance is reverted'
+        ),
+    )

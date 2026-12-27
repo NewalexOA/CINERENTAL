@@ -710,7 +710,10 @@ export default function ShipmentPage() {
                 <TableHead className="h-8 py-0 w-[220px]">Период</TableHead>
                 <TableHead className="h-8 py-0 w-[180px]">Статус позиции</TableHead>
                 <TableHead className="h-8 py-0 w-[80px] text-center">Кол-во</TableHead>
-                <TableHead className="h-8 py-0 w-[60px] text-center">Действия</TableHead>
+                <TableHead
+                  className="h-8 w-10 px-0 py-0"
+                  aria-label="Удаление позиции"
+                />
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -782,17 +785,19 @@ export default function ShipmentPage() {
                       <TableCell className="py-1 text-center font-mono text-[0.625rem]">
                         {booking.quantity}
                       </TableCell>
-                      <TableCell className="py-1 text-center">
+                      <TableCell className="w-10 px-1 py-1 text-center">
                         {canModifyPositions && (
                           <Button
+                            type="button"
                             variant="ghost"
                             size="icon"
                             className="h-6 w-6 text-destructive"
                             aria-label={`Удалить позицию ${booking.equipment_name || booking.id}`}
+                            title={`Удалить позицию ${booking.equipment_name || booking.id}`}
                             data-testid={`delete-position-${booking.id}`}
                             onClick={() => setPositionToDelete(booking)}
                           >
-                            <Trash2 className="h-3 w-3" />
+                            <Trash2 className="h-3 w-3" aria-hidden="true" />
                           </Button>
                         )}
                       </TableCell>

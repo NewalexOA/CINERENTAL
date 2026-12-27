@@ -279,6 +279,63 @@ describe('ShipmentPage', () => {
       '_blank',
     );
   });
+
+  it('omits the «Действия» header and keeps the delete column compact', async () => {
+    renderPage();
+    await screen.findByText('Камера Sony');
+
+    const table = screen.getByRole('table');
+    expect(within(table).queryByText('Действия')).not.toBeInTheDocument();
+    const headers = within(table).getAllByRole('columnheader');
+    const actionHeader = headers[headers.length - 1];
+    expect(actionHeader).toHaveTextContent('');
+    expect(actionHeader).toHaveClass('w-10', 'px-0');
+    expect(actionHeader).toHaveAccessibleName('Удаление позиции');
+
+    const deleteButton = screen.getByTestId('delete-position-1');
+    expect(deleteButton).toHaveAttribute('aria-label', 'Удалить позицию Камера Sony');
+    expect(deleteButton).toHaveAttribute('title', 'Удалить позицию Камера Sony');
+    expect(deleteButton.closest('td')).toHaveClass('w-10', 'px-1');
+  });
+
+  it('shows «Возвращено, 27.12.2026» for an accepted position', async () => {
+    currentShipment = {
+      ...currentShipment,
+      bookings: [
+        {
+          ...currentShipment.bookings[0],
+          booking_status: 'COMPLETED',
+          actual_return_date: '2026-12-27T00:00:00+00:00',
+        },
+        currentShipment.bookings[1],
+      ],
+    };
+    renderPage();
+    expect(await screen.findByText('Возвращено, 27.12.2026')).toBeInTheDocument();
+    expect(screen.queryByText('Завершено')).not.toBeInTheDocument();
+  });
+
+  it('keeps «Завершено» without a return date and «В аренде» after a revert', async () => {
+    currentShipment = {
+      ...currentShipment,
+      bookings: [
+        {
+          ...currentShipment.bookings[0],
+          booking_status: 'COMPLETED',
+          actual_return_date: null,
+        },
+        {
+          ...currentShipment.bookings[1],
+          booking_status: 'ACTIVE',
+          actual_return_date: null,
+        },
+      ],
+    };
+    renderPage();
+    expect(await screen.findByText('Завершено')).toBeInTheDocument();
+    expect(screen.getByText('В аренде')).toBeInTheDocument();
+    expect(screen.queryByText(/Возвращено/)).not.toBeInTheDocument();
+  });
 });
 
 describe('ShipmentPage inline name editing', () => {

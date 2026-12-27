@@ -1943,3 +1943,71 @@ async def test_next_shipment_number_includes_deleted(
     assert created.status_code == 201, created.text
     assert created.json()['number'] == 6
     assert created.json()['name'] == 'Отгрузка №6'
+
+
+@pytest.mark.asyncio
+async def test_shipment_paginated_exposes_actual_return_date_after_acceptance(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    test_client: Client,
+    test_category: Category,
+) -> None:
+    """Paginated shipment positions carry actual_return_date through accept/revert."""
+    project = await _create_empty_project(async_client, test_client.id, with_plan=False)
+    equipment = await _make_equipment(db_session, test_category, 'Return date camera')
+    created = await _create_shipment(
+        async_client,
+        project['id'],
+        [
+            {
+                'equipment_id': equipment.id,
+                'start_date': _future(24).isoformat(),
+                'end_date': _future(48).isoformat(),
+            }
+        ],
+    )
+    assert created.status_code == 201, created.text
+    shipment_id = created.json()['id']
+    booking_id = created.json()['bookings'][0]['id']
+    url = f"/api/v1/projects/{project['id']}/shipments/{shipment_id}/bookings/paginated"
+
+    before = await async_client.get(url)
+    assert before.status_code == 200, before.text
+    before_item = before.json()['items'][0]
+    assert before_item['booking_status'] == 'ACTIVE'
+    assert before_item['actual_return_date'] is None
+
+    acceptance_date = datetime(2026, 12, 27, 0, 0, tzinfo=timezone.utc)
+    accepted = await async_client.post(
+        f"/api/v1/projects/{project['id']}/shipments/{shipment_id}/acceptance",
+        json={
+            'acceptance_date': acceptance_date.isoformat(),
+            'accepted_booking_ids': [booking_id],
+            'reverted_booking_ids': [],
+        },
+    )
+    assert accepted.status_code == 200, accepted.text
+
+    returned = await async_client.get(url)
+    assert returned.status_code == 200, returned.text
+    returned_item = returned.json()['items'][0]
+    assert returned_item['booking_status'] == 'COMPLETED'
+    assert (
+        datetime.fromisoformat(returned_item['actual_return_date']) == acceptance_date
+    )
+
+    reverted = await async_client.post(
+        f"/api/v1/projects/{project['id']}/shipments/{shipment_id}/acceptance",
+        json={
+            'acceptance_date': acceptance_date.isoformat(),
+            'accepted_booking_ids': [],
+            'reverted_booking_ids': [booking_id],
+        },
+    )
+    assert reverted.status_code == 200, reverted.text
+
+    after_revert = await async_client.get(url)
+    assert after_revert.status_code == 200, after_revert.text
+    reverted_item = after_revert.json()['items'][0]
+    assert reverted_item['booking_status'] == 'ACTIVE'
+    assert reverted_item['actual_return_date'] is None
