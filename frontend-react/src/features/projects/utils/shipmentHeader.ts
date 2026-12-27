@@ -85,10 +85,11 @@ export interface ResolvedShipmentPeriodChange {
 /**
  * Build the period payload from the picker output (minute precision).
  *
- * An end whose displayed minute did not change keeps its stored value with
- * the original seconds, and a period whose displayed minutes did not change
- * is reported as unchanged. `sameShipmentPeriod` stays exact for validation
- * (AD-5 / AD-15) and for detecting real changes of the visible value.
+ * Each boundary whose displayed minute did not change keeps its stored value
+ * with the original seconds, and a period whose displayed minutes did not
+ * change is reported as unchanged. `sameShipmentPeriod` is used only to detect
+ * a real timestamp change after restoring seconds; period validity is checked
+ * separately by `validateShipmentHeaderPeriod` (duration 1 hour .. 365 days).
  */
 export function resolveShipmentPeriodChange(
   nextStart: string | null,

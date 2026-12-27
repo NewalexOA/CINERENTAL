@@ -4,7 +4,7 @@
 
 import { api } from '../utils/api.js';
 import { showToast } from '../utils/common.js';
-import { renderProjectDetails } from './project-details.js';
+import { updateProjectData } from './project-details.js';
 
 /**
  * Update project status
@@ -15,7 +15,7 @@ export async function updateProjectStatus(projectId, status) {
     try {
         await api.patch(`/projects/${projectId}`, { status });
         const completeProjectData = await api.get(`/projects/${projectId}`);
-        renderProjectDetails(completeProjectData);
+        updateProjectData(completeProjectData);
         showToast('Статус проекта обновлен', 'success');
     } catch (error) {
         console.error('Error updating project status:', error);
@@ -25,6 +25,15 @@ export async function updateProjectStatus(projectId, status) {
             window.projectData?.status;
         if (statusSelect && currentStatus) {
             statusSelect.value = currentStatus;
+        }
+        // The rejection may be caused by a stale page (e.g. a shipment was
+        // created concurrently); reload the project so the COMPLETED lock
+        // and status badge reflect the server state.
+        try {
+            const freshProject = await api.get(`/projects/${projectId}`);
+            updateProjectData(freshProject);
+        } catch (refreshError) {
+            console.error('Error refreshing project status:', refreshError);
         }
         showToast(error.message || 'Ошибка при обновлении статуса', 'danger');
     }

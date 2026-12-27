@@ -121,7 +121,7 @@ function normalizeProjectGroupExpanded(
  * URLs; map it to the current `TAILS` value before querying the API.
  */
 function normalizeProjectStatusFilter(value: string): string {
-  return value === 'DRAFT' ? ProjectStatus.TAILS : value;
+  return value.trim().toUpperCase() === 'DRAFT' ? ProjectStatus.TAILS : value;
 }
 
 function formatProjectPeriod(

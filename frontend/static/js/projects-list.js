@@ -270,11 +270,7 @@ async function loadClients() {
         }
     } catch (error) {
         console.error('Error loading clients:', error);
-        if (typeof showToast === 'function') {
-            showToast('Ошибка загрузки списка клиентов', 'danger');
-        } else if (typeof showProjectToast === 'function') {
-            showProjectToast('Ошибка загрузки списка клиентов', 'danger');
-        }
+        showToast('Ошибка загрузки списка клиентов', 'danger');
     }
 }
 
@@ -488,11 +484,7 @@ async function loadProjectsData(page, size) {
         };
     } catch (error) {
         console.error('Error loading projects:', error);
-        if (typeof showToast === 'function') {
-            showToast('Ошибка загрузки проектов', 'danger');
-        } else if (typeof showProjectToast === 'function') {
-            showProjectToast('Ошибка загрузки проектов', 'danger');
-        }
+        showToast('Ошибка загрузки проектов', 'danger');
 
         projectsList.innerHTML = `
             <tr>
@@ -572,11 +564,6 @@ export function renderTableView(projects) {
         return projectPeriodSortValue(a.start_date) - projectPeriodSortValue(b.start_date);
     });
 
-    // Formatting functions
-    const formatDate = typeof formatProjectDate === 'function' ? formatProjectDate :
-                       (typeof window.formatDate === 'function' ? window.formatDate :
-                        d => new Date(d).toLocaleDateString());
-
     sortedProjects.forEach(project => {
         const statusColor = getStatusColor(project.status);
 
@@ -623,7 +610,7 @@ export function renderTableView(projects) {
 }
 
 // Render card view with accordion grouping
-function renderCardView(projects) {
+export function renderCardView(projects) {
     // Get group containers
     const tailsProjectsList = document.getElementById('draftProjectsList');
     const activeProjectsList = document.getElementById('activeProjectsList');
@@ -646,11 +633,6 @@ function renderCardView(projects) {
     const activeProjects = projects.filter(p => p.status === 'ACTIVE').sort((a, b) => projectPeriodSortValue(a.start_date) - projectPeriodSortValue(b.start_date));
     const completedProjects = projects.filter(p => p.status === 'COMPLETED').sort((a, b) => projectPeriodSortValue(a.start_date) - projectPeriodSortValue(b.start_date));
     const cancelledProjects = projects.filter(p => p.status === 'CANCELLED').sort((a, b) => projectPeriodSortValue(a.start_date) - projectPeriodSortValue(b.start_date));
-
-    // Date formatting
-    const formatDate = typeof formatProjectDate === 'function' ? formatProjectDate :
-                       (typeof window.formatDate === 'function' ? window.formatDate :
-                        d => new Date(d).toLocaleDateString());
 
     // Display empty group messages
     document.getElementById('emptyDraftMessage').classList.toggle('d-none', tailsProjects.length > 0);

@@ -207,4 +207,163 @@ describe('useShipmentHeaderEditor', () => {
     expect(result.current.notes).toBe('Заметки 2');
     expect(result.current.isFieldSaving('notes')).toBe(false);
   });
+
+  it('ignores a stale in-flight period PATCH success after switching shipment', async () => {
+    const first = makeShipment();
+    const second = makeShipment({
+      id: 102,
+      number: 2,
+      name: 'Отгрузка №2',
+      notes: 'Заметки 2',
+      contact_client_id: 2,
+      contact_client_name: 'Иванова Анна',
+      start_date: '2026-05-18T09:00:00Z',
+      end_date: '2026-05-20T09:00:00Z',
+    });
+    const pending = deferred<ShipmentWithBookings>();
+    const update = vi
+      .spyOn(shipmentsService, 'update')
+      .mockReturnValue(pending.promise);
+    const { result, rerender } = renderHook(
+      ({ shipment }: { shipment: ShipmentWithBookings }) =>
+        useShipmentHeaderEditor({ projectId: 10, shipment }),
+      { initialProps: { shipment: first }, wrapper: makeWrapper() },
+    );
+    const newStart = '2026-05-20T10:00:00Z';
+    const newEnd = '2026-05-22T12:00:00Z';
+
+    let savePromise!: Promise<void>;
+    act(() => {
+      savePromise = result.current.savePeriod(newStart, newEnd);
+    });
+    expect(result.current.isFieldSaving('period')).toBe(true);
+
+    rerender({ shipment: second });
+    expect(result.current.period).toEqual({
+      start: second.start_date,
+      end: second.end_date,
+    });
+    expect(result.current.isFieldSaving('period')).toBe(false);
+
+    await act(async () => {
+      pending.resolve({ ...first, start_date: newStart, end_date: newEnd });
+      await savePromise;
+    });
+
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledWith(10, 101, {
+      start_date: newStart,
+      end_date: newEnd,
+    });
+    expect(result.current.period).toEqual({
+      start: second.start_date,
+      end: second.end_date,
+    });
+    expect(result.current.isFieldSaving('period')).toBe(false);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.warning).not.toHaveBeenCalled();
+  });
+
+  it('does not toast or roll back the current shipment when a stale period PATCH fails', async () => {
+    const first = makeShipment();
+    const second = makeShipment({
+      id: 102,
+      number: 2,
+      name: 'Отгрузка №2',
+      notes: 'Заметки 2',
+      contact_client_id: 2,
+      contact_client_name: 'Иванова Анна',
+      start_date: '2026-05-18T09:00:00Z',
+      end_date: '2026-05-20T09:00:00Z',
+    });
+    const pending = deferred<ShipmentWithBookings>();
+    vi.spyOn(shipmentsService, 'update').mockReturnValue(pending.promise);
+    const { result, rerender } = renderHook(
+      ({ shipment }: { shipment: ShipmentWithBookings }) =>
+        useShipmentHeaderEditor({ projectId: 10, shipment }),
+      { initialProps: { shipment: first }, wrapper: makeWrapper() },
+    );
+
+    let savePromise!: Promise<void>;
+    act(() => {
+      savePromise = result.current.savePeriod(
+        '2026-05-20T10:00:00Z',
+        '2026-05-22T12:00:00Z',
+      );
+    });
+    rerender({ shipment: second });
+    expect(result.current.period).toEqual({
+      start: second.start_date,
+      end: second.end_date,
+    });
+
+    let rejection: unknown;
+    savePromise.catch((error) => {
+      rejection = error;
+    });
+    await act(async () => {
+      pending.reject(new Error('Старая отгрузка недоступна'));
+      await savePromise.catch(() => undefined);
+    });
+
+    expect(rejection).toBeInstanceOf(Error);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.warning).not.toHaveBeenCalled();
+    expect(result.current.period).toEqual({
+      start: second.start_date,
+      end: second.end_date,
+    });
+    expect(result.current.isFieldSaving('period')).toBe(false);
+  });
+
+  it('ignores a stale in-flight contact PATCH after switching shipment', async () => {
+    const first = makeShipment();
+    const second = makeShipment({
+      id: 102,
+      number: 2,
+      name: 'Отгрузка №2',
+      notes: 'Заметки 2',
+      contact_client_id: 3,
+      contact_client_name: 'Архивный Клиент',
+      start_date: '2026-05-18T09:00:00Z',
+      end_date: '2026-05-20T09:00:00Z',
+    });
+    const pending = deferred<ShipmentWithBookings>();
+    const update = vi
+      .spyOn(shipmentsService, 'update')
+      .mockReturnValue(pending.promise);
+    const { result, rerender } = renderHook(
+      ({ shipment }: { shipment: ShipmentWithBookings }) =>
+        useShipmentHeaderEditor({ projectId: 10, shipment }),
+      { initialProps: { shipment: first }, wrapper: makeWrapper() },
+    );
+
+    act(() => {
+      result.current.selectClient({ id: 2, name: 'Иванова Анна' });
+    });
+    expect(result.current.isFieldSaving('contact')).toBe(true);
+    expect(result.current.contactId).toBe(2);
+
+    rerender({ shipment: second });
+    expect(result.current.contactId).toBe(3);
+    expect(result.current.isFieldSaving('contact')).toBe(false);
+
+    await act(async () => {
+      pending.resolve({
+        ...first,
+        contact_client_id: 2,
+        contact_client_name: 'Иванова Анна',
+      });
+      await pending.promise;
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledWith(10, 101, { contact_client_id: 2 });
+    expect(result.current.contactId).toBe(3);
+    expect(result.current.selectedClientName).toBe('Архивный Клиент');
+    expect(result.current.isFieldSaving('contact')).toBe(false);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
 });

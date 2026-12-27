@@ -239,8 +239,8 @@ describe('ProjectAddEquipmentPage — unified add editor', () => {
     expect(
       meta.compareDocumentPosition(notesColumn) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    expect(screen.queryByLabelText('Заметки')).not.toBeInTheDocument();
-    expect(screen.queryByLabelText('Описание')).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: 'Заметки' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: 'Описание' })).not.toBeInTheDocument();
     expect(screen.queryByTestId('add-equipment-page-meta')).not.toBeInTheDocument();
   });
 

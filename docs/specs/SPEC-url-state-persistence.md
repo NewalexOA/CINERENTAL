@@ -208,6 +208,8 @@ const { page, size, status, paymentStatus, clientId, clientName: selectedClientN
 
 **Оставить без изменений**: `clientPopoverOpen`, `clientSearch`, `debouncedClientSearch`, `viewMode`.
 
+**Нормализация legacy-статуса `DRAFT`.** Схема `status` остаётся строкой, а `useUrlState` возвращает значение из URL или `localStorage['projects-filters']` без изменений. `ProjectsPage` нормализует его через `normalizeProjectStatusFilter`: значение, у которого `value.trim().toUpperCase() === 'DRAFT'` (любой регистр: `draft`, `Draft`, `DrAfT`), заменяется на `ProjectStatus.TAILS` до формирования ключа запроса и параметра `project_status` для `projectsService.getPaginated`. Если `urlState.status` отличается от нормализованного значения, эффект `ProjectsPage` вызывает `setParams({ status })`: URL перезаписывается значением `status=TAILS`, а `useUrlState.setParams` синхронизирует `localStorage['projects-filters']` без `DRAFT`. Запрос с `project_status=DRAFT` не отправляется.
+
 #### 3.3 Debounced search с ref guard
 
 Поисковый ввод требует:
@@ -244,7 +246,7 @@ useEffect(() => {
 | Элемент | Обработчик |
 |---------|-----------|
 | Поисковый input | `value={searchInput}`, `onChange → setSearchInput(e.target.value)` |
-| Фильтр статуса | `setParams({ status: val === 'all' ? '' : val, page: 1 })` |
+| Фильтр статуса | `setParams({ status: val === 'all' ? '' : val, page: 1 })`; legacy `DRAFT` (любой регистр) при чтении нормализуется в `TAILS` с перезаписью URL и localStorage |
 | Фильтр оплаты | `setParams({ paymentStatus: val === 'all' ? '' : val, page: 1 })` |
 | Выбор клиента | `setParams({ clientId: client.id, clientName: client.name, page: 1 })` |
 | Сброс клиента | `setParams({ clientId: null, clientName: null, page: 1 })` |
@@ -263,6 +265,8 @@ useEffect(() => {
 - [ ] Клик по сайдбару → фильтры из localStorage, page = 1
 - [ ] F5 → полное восстановление из URL
 - [ ] Прямая ссылка `/projects?status=ACTIVE` → URL приоритетнее localStorage
+- [ ] Legacy `status=DRAFT` (в любом регистре) из URL или `localStorage['projects-filters']` нормализуется в `TAILS` до запроса
+- [ ] После нормализации URL содержит `status=TAILS`, а `localStorage['projects-filters']` перезаписан без `DRAFT`
 
 ---
 
@@ -459,6 +463,7 @@ function renderUrlStateHook(schema, options?, initialUrl = '/') {
 | 3 | Смена фильтра сбрасывает page | Был `?page=3&status=ACTIVE`, сменил статус → `page=1` |
 | 4 | Debounced search | Ввод в поиск → URL обновляется после паузы, не на каждый символ |
 | 5 | Очистка клиента | Сброс клиентского фильтра → `clientId` и `clientName` удалены из URL |
+| 6 | Нормализация legacy `DRAFT` | URL или `localStorage['projects-filters']` со `status=DRAFT`/`draft`/`Draft` → запрос с `project_status=TAILS`, URL содержит `status=TAILS`, localStorage перезаписан без `DRAFT` |
 
 **Примечание**: Для этих тестов потребуется мокирование `projectsService` и оборачивание в `QueryClientProvider` + `MemoryRouter`.
 
@@ -531,6 +536,7 @@ function renderUrlStateHook(schema, options?, initialUrl = '/') {
 | Фильтр по статусу | `/projects?status=ACTIVE` |
 | Клиент + страница | `/projects?clientId=5&clientName=Acme%20Corp&page=2` |
 | Комбинация | `/projects?search=sony&status=ACTIVE&paymentStatus=PAID&size=50` |
+| Legacy-статус после нормализации | `/projects?status=DRAFT` → `/projects?status=TAILS` |
 
 ## 9. Поведение при навигации
 

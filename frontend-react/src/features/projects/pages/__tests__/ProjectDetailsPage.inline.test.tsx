@@ -242,7 +242,7 @@ describe('ProjectDetailsPage inline description editing', () => {
     );
     expect(updateSpy).toHaveBeenCalledTimes(1);
     expect(await screen.findByText('Новое описание')).toBeInTheDocument();
-    expect(screen.queryByLabelText('Описание')).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: 'Описание' })).not.toBeInTheDocument();
   });
 
   it('restores the previous description when the save fails', async () => {
@@ -318,7 +318,7 @@ describe('ProjectDetailsPage inline notes editing', () => {
     );
     expect(updateSpy).toHaveBeenCalledTimes(1);
     expect(await screen.findByText('Новые заметки')).toBeInTheDocument();
-    expect(screen.queryByLabelText('Заметки')).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: 'Заметки' })).not.toBeInTheDocument();
     expect(
       screen.queryByRole('button', { name: /Сохранить заметки/ }),
     ).not.toBeInTheDocument();

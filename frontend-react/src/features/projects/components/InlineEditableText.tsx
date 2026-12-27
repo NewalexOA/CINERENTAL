@@ -201,6 +201,7 @@ export function InlineEditableText({
       onClick={startEditing}
       disabled={disabled}
       data-testid={testId}
+      aria-label={disabled || !value ? label : undefined}
       title={disabled ? undefined : `Изменить: ${label}`}
       className={cn(
         'max-w-full rounded-sm text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/40 focus-visible:ring-offset-0',

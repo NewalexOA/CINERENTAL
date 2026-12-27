@@ -7,7 +7,7 @@ import { getStatusClass, getStatusText } from '../../../../../../frontend/static
 // @ts-expect-error legacy ES module outside the TypeScript project
 import { createProjectRow } from '../../../../../../frontend/static/js/client-detail.js';
 // @ts-expect-error legacy ES module outside the TypeScript project
-import { renderTableView } from '../../../../../../frontend/static/js/projects-list.js';
+import { renderCardView, renderTableView } from '../../../../../../frontend/static/js/projects-list.js';
 
 describe('legacy project status helpers', () => {
   it('maps TAILS to «Хвосты» and the warning tone', () => {
@@ -41,6 +41,52 @@ describe('legacy project status helpers', () => {
     const html = document.getElementById('projectsList')!.innerHTML;
     expect(html).toContain('<span class="badge bg-warning">Хвосты</span>');
     expect(html).not.toContain('>TAILS<');
+  });
+
+  it('renders «Хвосты» with warning classes and the payment badge in the legacy projects card view', () => {
+    document.body.innerHTML = `
+      <div id="draftProjects">
+        <div id="draftProjectsList"></div>
+        <div id="emptyDraftMessage"></div>
+      </div>
+      <div id="activeProjects">
+        <div id="activeProjectsList"></div>
+        <div id="emptyActiveMessage"></div>
+      </div>
+      <div id="completedProjects">
+        <div id="completedProjectsList"></div>
+        <div id="emptyCompletedMessage"></div>
+      </div>
+      <div id="cancelledProjects">
+        <div id="cancelledProjectsList"></div>
+        <div id="emptyCancelledMessage"></div>
+      </div>
+      <div id="cardViewEmptyState"></div>
+    `;
+    renderCardView([
+      {
+        id: 1,
+        name: 'Проект',
+        client_name: 'Клиент',
+        status: 'TAILS',
+        payment_status: 'UNPAID',
+        start_date: '2026-05-10T09:00:00Z',
+        end_date: '2026-05-17T12:00:00Z',
+      },
+    ]);
+
+    const html = document.getElementById('draftProjectsList')!.innerHTML;
+    expect(html).toContain('<span class="badge bg-warning">Хвосты</span>');
+    expect(html).not.toContain('>TAILS<');
+    expect(html).toContain(
+      '<span class="badge payment-status-badge payment-status-unpaid">Не оплачен</span>',
+    );
+    expect(
+      document.getElementById('draftProjects')!.classList.contains('d-none'),
+    ).toBe(false);
+    expect(
+      document.getElementById('emptyDraftMessage')!.classList.contains('d-none'),
+    ).toBe(true);
   });
 
   it('renders «Хвосты» and warning color on the legacy client detail row', () => {

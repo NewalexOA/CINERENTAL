@@ -27,7 +27,17 @@ export let projectData = {};
  * @param {Object} newData - New project data
  */
 export function updateProjectData(newData) {
-    projectData = newData;
+    // PATCH /projects/{id} returns ProjectResponse without shipments/bookings;
+    // keep the last known collections so the completion lock and equipment
+    // UI stay consistent until the next full reload.
+    const mergedData = { ...newData };
+    if (!Array.isArray(mergedData.shipments) && Array.isArray(projectData.shipments)) {
+        mergedData.shipments = projectData.shipments;
+    }
+    if (!Array.isArray(mergedData.bookings) && Array.isArray(projectData.bookings)) {
+        mergedData.bookings = projectData.bookings;
+    }
+    projectData = mergedData;
     // Make project data globally available
     window.projectData = projectData;
     renderProjectDetails(projectData);
@@ -237,14 +247,16 @@ export function renderProjectDetails(project) {
             if (option) {
                 option.selected = true;
             }
-            const shipments = Array.isArray(project.shipments) ? project.shipments : [];
-            const hasUnfinishedShipments = shipments.some((shipment) =>
-                ['BOOKED', 'ACTIVE', 'OVERDUE'].includes(
-                    String(shipment.status || '').toUpperCase()
-                )
-            );
             const completedOption = projectStatus.querySelector('option[value="COMPLETED"]');
-            if (completedOption) {
+            // A PATCH response (ProjectResponse) has no shipments: keep the
+            // option state rendered from the last full project response.
+            if (completedOption && Array.isArray(project.shipments)) {
+                const hasUnfinishedShipments = project.shipments.some((shipment) =>
+                    !shipment.deleted_at &&
+                    ['BOOKED', 'ACTIVE', 'OVERDUE'].includes(
+                        String(shipment.status || '').toUpperCase()
+                    )
+                );
                 const completionBlocked =
                     hasUnfinishedShipments && project.status !== 'COMPLETED';
                 completedOption.disabled = completionBlocked;
@@ -273,7 +285,9 @@ export function renderProjectDetails(project) {
 
     // Update hidden fields with project dates (keep ISO format for JavaScript processing)
     const shipments = Array.isArray(project.shipments) ? project.shipments : [];
-    const firstShipment = shipments.find((shipment) => shipment.number === 1);
+    const firstShipment = shipments.find(
+        (shipment) => shipment.number === 1 && !shipment.deleted_at
+    );
 
     // The booking-period pickers default to the first shipment's dates when
     // planned project dates are absent.

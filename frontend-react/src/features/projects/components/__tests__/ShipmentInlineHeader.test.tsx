@@ -104,6 +104,6 @@ describe('ShipmentInlineHeader', () => {
         'Забрать утром',
       ),
     );
-    expect(within(notes).queryByLabelText('Заметки')).not.toBeInTheDocument();
+    expect(within(notes).queryByRole('textbox', { name: 'Заметки' })).not.toBeInTheDocument();
   });
 });

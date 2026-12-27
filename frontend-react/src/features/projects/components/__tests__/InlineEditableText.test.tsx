@@ -76,7 +76,7 @@ describe('InlineEditableText', () => {
 
     await waitFor(() => expect(onSave).toHaveBeenCalledWith('Новые заметки'));
     await waitFor(() =>
-      expect(screen.queryByLabelText('Заметки')).not.toBeInTheDocument(),
+      expect(screen.queryByRole('textbox', { name: 'Заметки' })).not.toBeInTheDocument(),
     );
     expect(screen.getByTestId('notes')).toHaveTextContent('Старые заметки');
   });
@@ -100,7 +100,7 @@ describe('InlineEditableText', () => {
 
     expect(onSave).not.toHaveBeenCalled();
     expect(screen.getByTestId('notes')).toHaveTextContent('Старые заметки');
-    expect(screen.queryByLabelText('Заметки')).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: 'Заметки' })).not.toBeInTheDocument();
   });
 
   it('edits single-line text inline and commits on Enter', async () => {
@@ -148,6 +148,8 @@ describe('InlineEditableText', () => {
 
     const trigger = screen.getByTestId('notes');
     expect(trigger).toBeDisabled();
+    expect(trigger).toHaveAccessibleName('Заметки');
+    expect(screen.getByRole('button', { name: 'Заметки' })).toBe(trigger);
     expect(trigger).toHaveTextContent('—');
     expect(trigger).not.toHaveAttribute('title');
     expect(trigger).toHaveClass('cursor-default');

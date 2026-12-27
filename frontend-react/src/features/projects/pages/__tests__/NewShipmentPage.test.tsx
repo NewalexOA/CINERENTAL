@@ -164,7 +164,7 @@ async function setInlineNotes(value: string) {
   fireEvent.change(notes, { target: { value } });
   fireEvent.blur(notes);
   await waitFor(() =>
-    expect(screen.queryByLabelText('Заметки')).not.toBeInTheDocument(),
+    expect(screen.queryByRole('textbox', { name: 'Заметки' })).not.toBeInTheDocument(),
   );
 }
 
@@ -221,10 +221,10 @@ describe('NewShipmentPage — unified create editor', () => {
     expect(
       meta.compareDocumentPosition(notesColumn) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    expect(screen.queryByLabelText('Заметки')).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: 'Заметки' })).not.toBeInTheDocument();
     const header = screen.getByTestId('shipment-editor-header');
     expect(header.querySelectorAll('input, textarea')).toHaveLength(0);
-    expect(screen.queryByLabelText('Описание')).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: 'Описание' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Применить даты ко всем/ })).not.toBeInTheDocument();
   });
 
@@ -314,7 +314,7 @@ describe('NewShipmentPage — unified create editor', () => {
     await waitFor(() => expect(periodTrigger).toHaveTextContent('10.05.2026'));
     expect(periodTrigger).toHaveTextContent('12.05.2026');
     expect(screen.getByTestId('shipment-notes')).toHaveTextContent('Добавить заметки');
-    expect(screen.queryByLabelText('Заметки')).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: 'Заметки' })).not.toBeInTheDocument();
   });
 
   it('creates the shipment atomically with bookings, notes and without description or untouched overrides', async () => {
@@ -482,7 +482,7 @@ describe('NewShipmentPage — unified create editor', () => {
     expect(screen.getByTestId('shipment-name')).toHaveTextContent('Камера 1');
     expect(screen.getByTestId('shipment-notes')).toHaveTextContent('Важно');
     expect(screen.queryByLabelText('Название отгрузки')).not.toBeInTheDocument();
-    expect(screen.queryByLabelText('Заметки')).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: 'Заметки' })).not.toBeInTheDocument();
     expect(screen.getByText('Камера Sony')).toBeInTheDocument();
     expect(screen.queryByTestId('shipment-positions-count')).not.toBeInTheDocument();
   });

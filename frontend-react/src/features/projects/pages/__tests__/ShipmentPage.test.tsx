@@ -928,13 +928,17 @@ describe('ShipmentPage inline period editing', () => {
     };
     renderPage();
     await screen.findByText('Отгрузка №1');
-    fireEvent.click(screen.getByTestId('shipment-period'));
+    const periodTrigger = screen.getByTestId('shipment-period');
+    expect(periodTrigger).toHaveTextContent(/10\.05\.2026.*17\.05\.2026/);
+    fireEvent.click(periodTrigger);
     const periodInput = await screen.findByPlaceholderText('Выберите период');
     fireEvent.blur(periodInput);
 
     expect(shipmentsService.update).not.toHaveBeenCalled();
-    expect(currentShipment.start_date).toBe('2026-05-10T09:00:30.000Z');
-    expect(currentShipment.end_date).toBe('2026-05-17T12:00:45.000Z');
+    // The unchanged blur leaves the popover open and the displayed period intact.
+    expect(screen.getByPlaceholderText('Выберите период')).toBeInTheDocument();
+    expect(periodTrigger).toHaveTextContent(/10\.05\.2026.*17\.05\.2026/);
+    expect(screen.queryByTestId('shipment-period-saving')).not.toBeInTheDocument();
   });
 
   it('sends a PATCH with the new minute and keeps the unchanged end seconds', async () => {
@@ -964,6 +968,40 @@ describe('ShipmentPage inline period editing', () => {
       start_date: changedStart.toISOString(),
       end_date: '2026-05-17T12:00:45.000Z',
     });
+  });
+
+  it('sends a PATCH with the new end minute and keeps the unchanged start seconds', async () => {
+    currentShipment = {
+      ...currentShipment,
+      start_date: '2026-05-10T09:00:30.000Z',
+      end_date: '2026-05-17T12:00:45.000Z',
+    };
+    const storedStart = parseISO('2026-05-10T09:00:30.000Z');
+    const storedEnd = parseISO('2026-05-17T12:00:45.000Z');
+    const changedEnd = new Date(storedEnd);
+    changedEnd.setSeconds(0, 0);
+    changedEnd.setDate(changedEnd.getDate() + 1);
+    renderPage();
+    await screen.findByText('Отгрузка №1');
+    fireEvent.click(screen.getByTestId('shipment-period'));
+    const periodInput = await screen.findByPlaceholderText('Выберите период');
+    fireEvent.change(periodInput, {
+      target: {
+        value: `${format(storedStart, DATE_TIME_FORMAT)} - ${format(changedEnd, DATE_TIME_FORMAT)}`,
+      },
+    });
+    fireEvent.blur(periodInput);
+
+    await waitFor(() => expect(shipmentsService.update).toHaveBeenCalledTimes(1));
+    expect(shipmentsService.update).toHaveBeenCalledWith(10, 101, {
+      start_date: '2026-05-10T09:00:30.000Z',
+      end_date: changedEnd.toISOString(),
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('shipment-period')).toHaveTextContent(
+        /10\.05\.2026.*18\.05\.2026/,
+      ),
+    );
   });
 
   it('restores the previous period and shows a toast when the PATCH fails', async () => {

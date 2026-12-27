@@ -48,17 +48,53 @@ describe('shipmentHeader helpers', () => {
     });
   });
 
-  it('uses the changed minute and preserves the seconds of the unchanged end', () => {
+  it('uses the changed start minute and preserves the seconds of the unchanged end', () => {
+    const nextStart = '2026-05-11T10:00:00.000Z';
+    const nextEnd = '2026-05-17T12:00:00.000Z';
+    expect(validateShipmentHeaderPeriod(nextStart, nextEnd)).toBeNull();
     expect(
       resolveShipmentPeriodChange(
-        '2026-05-20T10:00:00.000Z',
-        '2026-05-17T12:00:00.000Z',
+        nextStart,
+        nextEnd,
         '2026-05-10T09:00:30.000Z',
         '2026-05-17T12:00:45.000Z',
       ),
     ).toEqual({
-      start: '2026-05-20T10:00:00.000Z',
+      start: nextStart,
       end: '2026-05-17T12:00:45.000Z',
+      changed: true,
+    });
+  });
+
+  it('preserves the seconds of the unchanged start when only the end changes', () => {
+    const nextStart = '2026-05-10T09:00:00.000Z';
+    const nextEnd = '2026-05-18T10:00:00.000Z';
+    expect(validateShipmentHeaderPeriod(nextStart, nextEnd)).toBeNull();
+    expect(
+      resolveShipmentPeriodChange(
+        nextStart,
+        nextEnd,
+        '2026-05-10T09:00:30.000Z',
+        '2026-05-17T12:00:45.000Z',
+      ),
+    ).toEqual({
+      start: '2026-05-10T09:00:30.000Z',
+      end: nextEnd,
+      changed: true,
+    });
+  });
+
+  it('builds a new period when stored originals are null', () => {
+    expect(
+      resolveShipmentPeriodChange(
+        '2026-05-10T09:00:00.000Z',
+        '2026-05-17T12:00:00.000Z',
+        null,
+        null,
+      ),
+    ).toEqual({
+      start: '2026-05-10T09:00:00.000Z',
+      end: '2026-05-17T12:00:00.000Z',
       changed: true,
     });
   });

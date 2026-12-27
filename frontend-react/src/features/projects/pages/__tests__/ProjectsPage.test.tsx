@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import ProjectsPage from '../ProjectsPage';
 import { clientsService } from '../../../../services/clients';
@@ -25,6 +25,27 @@ function project(overrides: Record<string, unknown> = {}) {
     payment_status: 'UNPAID',
     ...overrides,
   };
+}
+
+function LocationSearch() {
+  const location = useLocation();
+  return (
+    <span data-testid="location-search" hidden>
+      {location.search}
+    </span>
+  );
+}
+
+function currentStatusParam(): string | null {
+  return new URLSearchParams(
+    screen.getByTestId('location-search').textContent ?? '',
+  ).get('status');
+}
+
+function storedStatus(): string | null {
+  const raw = localStorage.getItem('projects-filters');
+  if (!raw) return null;
+  return (JSON.parse(raw) as { status?: string }).status ?? null;
 }
 
 function renderPage(
@@ -60,6 +81,7 @@ function renderPage(
           <Route path="/projects" element={<ProjectsPage />} />
           <Route path="/projects/:id" element={<div>project route</div>} />
         </Routes>
+        <LocationSearch />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -277,7 +299,7 @@ describe('ProjectsPage search and filters', () => {
     });
   });
 
-  it('maps a saved DRAFT filter to TAILS when reading localStorage', async () => {
+  it('maps a saved DRAFT filter to TAILS and rewrites localStorage and URL', async () => {
     localStorage.setItem('projects-filters', JSON.stringify({ status: 'DRAFT' }));
     renderPage([project({ id: 1, name: 'Камера' })]);
 
@@ -290,9 +312,12 @@ describe('ProjectsPage search and filters', () => {
     expect(projectsService.getPaginated).not.toHaveBeenCalledWith(
       expect.objectContaining({ project_status: 'DRAFT' }),
     );
+    await waitFor(() => expect(currentStatusParam()).toBe('TAILS'));
+    expect(storedStatus()).toBe('TAILS');
+    expect(localStorage.getItem('projects-filters')).not.toContain('DRAFT');
   });
 
-  it('maps a legacy status=DRAFT URL to TAILS', async () => {
+  it('maps a legacy status=DRAFT URL to TAILS and rewrites URL and localStorage', async () => {
     renderPage([project({ id: 1, name: 'Камера' })], {
       initialEntry: '/projects?status=DRAFT',
     });
@@ -306,6 +331,47 @@ describe('ProjectsPage search and filters', () => {
     expect(projectsService.getPaginated).not.toHaveBeenCalledWith(
       expect.objectContaining({ project_status: 'DRAFT' }),
     );
+    await waitFor(() => expect(currentStatusParam()).toBe('TAILS'));
+    expect(storedStatus()).toBe('TAILS');
+    expect(localStorage.getItem('projects-filters')).not.toContain('DRAFT');
+  });
+
+  it.each(['draft', 'Draft', 'dRaFt'])(
+    'maps a mixed-case status=%s URL to TAILS and rewrites it',
+    async (rawStatus) => {
+      renderPage([project({ id: 1, name: 'Камера' })], {
+        initialEntry: `/projects?status=${rawStatus}`,
+      });
+
+      await waitFor(() =>
+        expect(projectsService.getPaginated).toHaveBeenCalledWith(
+          expect.objectContaining({ project_status: 'TAILS' }),
+        ),
+      );
+      expect(await screen.findByText('Камера')).toBeInTheDocument();
+      expect(projectsService.getPaginated).not.toHaveBeenCalledWith(
+        expect.objectContaining({ project_status: 'DRAFT' }),
+      );
+      await waitFor(() => expect(currentStatusParam()).toBe('TAILS'));
+      expect(storedStatus()).toBe('TAILS');
+      expect(localStorage.getItem('projects-filters')).not.toContain('DRAFT');
+    },
+  );
+
+  it('maps a mixed-case saved DRAFT filter to TAILS', async () => {
+    localStorage.setItem(
+      'projects-filters',
+      JSON.stringify({ status: 'DrAfT' }),
+    );
+    renderPage([project({ id: 1, name: 'Камера' })]);
+
+    await waitFor(() =>
+      expect(projectsService.getPaginated).toHaveBeenCalledWith(
+        expect.objectContaining({ project_status: 'TAILS' }),
+      ),
+    );
+    await waitFor(() => expect(currentStatusParam()).toBe('TAILS'));
+    expect(storedStatus()).toBe('TAILS');
   });
 
   it('filters projects by the TAILS status', async () => {

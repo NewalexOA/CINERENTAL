@@ -10,33 +10,15 @@
 
 // Import API client
 import { api } from './utils/api.js';
-import { DATERANGEPICKER_LOCALE } from './utils/common.js';
+import { DATERANGEPICKER_LOCALE, showToast } from './utils/common.js';
 import { clampStartIfDateOnly, clampEndIfDateOnly, toApiIso } from './utils/datetime.js';
+import { formatProjectDateTime } from './projects-common.js';
+import { scanStorage } from './scan-storage.js';
 
 // State variables
 let selectedEquipment = [];
 let equipmentCatalog = [];
 let sessionData = null;
-
-// Helper functions for formatting - use globals or locals appropriately
-const projectFormatDate = typeof window.formatDate === 'function' ? window.formatDate :
-                  (typeof formatProjectDate === 'function' ? formatProjectDate :
-                   date => new Date(date).toLocaleDateString('ru-RU'));
-
-const toast = typeof window.showToast === 'function' ? window.showToast :
-            (typeof showProjectToast === 'function' ? showProjectToast :
-             (msg, type) => { alert(`${type.toUpperCase()}: ${msg}`); });
-
-// Helper function that uses global formatCurrency without redeclaring it
-function formatCurrencyValue(amount) {
-    if (typeof window.formatCurrency === 'function') {
-        return window.formatCurrency(amount);
-    } else if (typeof formatProjectCurrency === 'function') {
-        return formatProjectCurrency(amount);
-    } else {
-        return new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB' }).format(amount);
-    }
-}
 
 // Initialize page
 document.addEventListener('DOMContentLoaded', () => {
@@ -101,7 +83,7 @@ async function loadClients() {
         }
     } catch (error) {
         console.error('Error loading clients:', error);
-        toast('Ошибка загрузки списка клиентов', 'danger');
+        showToast('Ошибка загрузки списка клиентов', 'danger');
     }
 }
 
@@ -143,7 +125,7 @@ async function loadEquipmentCatalog() {
         // No need to render list or categories here anymore
     } catch (error) {
         console.error('Error loading equipment catalog:', error);
-        toast('Ошибка загрузки каталога оборудования', 'danger');
+        showToast('Ошибка загрузки каталога оборудования', 'danger');
     }
 }
 
@@ -299,13 +281,6 @@ function loadSessionData() {
         const sessionId = urlParams.get('session_id');
 
         if (sessionId) {
-            // Check if scanStorage is available
-            if (typeof scanStorage === 'undefined') {
-                console.warn('scanStorage is not available, trying to load from sessionStorage only');
-                loadProjectDataFromSessionStorage();
-                return;
-            }
-
             // Get scanning data from storage
             const scanSession = scanStorage.getSession(sessionId);
 
@@ -427,14 +402,14 @@ async function saveProject() {
         const result = await api.post('/projects/', payload);
 
         sessionStorage.removeItem('newProjectData');
-        toast('Проект успешно создан', 'success');
+        showToast('Проект успешно создан', 'success');
         setTimeout(() => {
             window.location.href = `/projects/${result.id}`;
         }, 1000);
     } catch (error) {
         console.error('Error creating project:', error);
         hideLoading();
-        toast(`Ошибка при создании проекта: ${error.message}`, 'danger');
+        showToast(`Ошибка при создании проекта: ${error.message}`, 'danger');
     }
 }
 
@@ -446,7 +421,7 @@ async function saveProjectAsDraft() {
 
     // Validate only required fields
     if (!form.elements.name.value) {
-        toast('Введите название проекта', 'warning');
+        showToast('Введите название проекта', 'warning');
         form.elements.name.focus();
         return;
     }
@@ -469,7 +444,7 @@ async function saveProjectAsDraft() {
         sessionStorage.removeItem('newProjectData');
 
         // Show success message
-        toast('Проект успешно создан', 'success');
+        showToast('Проект успешно создан', 'success');
 
         // Redirect to project view
         setTimeout(() => {
@@ -478,7 +453,7 @@ async function saveProjectAsDraft() {
     } catch (error) {
         console.error('Error creating project:', error);
         hideLoading();
-        toast('Ошибка при создании проекта', 'danger');
+        showToast('Ошибка при создании проекта', 'danger');
     }
 }
 
@@ -521,7 +496,7 @@ function createProjectPayload(status) {
     const bookingsWithoutDates = payload.bookings.filter(b => !b.start_date || !b.end_date);
     if (bookingsWithoutDates.length > 0) {
         console.error('Some bookings are missing dates:', bookingsWithoutDates.length, 'items');
-        toast('Ошибка: Не все позиции оборудования имеют установленные даты бронирования.', 'danger');
+        showToast('Ошибка: Не все позиции оборудования имеют установленные даты бронирования.', 'danger');
         return null;
     }
 
@@ -537,14 +512,14 @@ function validateNewProjectForm() {
 
     // Project name
     if (!form.elements.name.value) {
-        toast('Введите название проекта', 'warning');
+        showToast('Введите название проекта', 'warning');
         form.elements.name.focus();
         return false;
     }
 
     // Client selection
     if (!form.elements.client_id.value) {
-        toast('Выберите клиента', 'warning');
+        showToast('Выберите клиента', 'warning');
         form.elements.client_id.focus();
         return false;
     }
@@ -604,7 +579,7 @@ function addEquipmentItemEventListeners() {
                     selectedEquipment.splice(index, 1);
                     updateEquipmentTable();
                     saveSessionData();
-                    toast('Оборудование удалено из проекта', 'success');
+                    showToast('Оборудование удалено из проекта', 'success');
                 }
             }
         });
@@ -680,7 +655,7 @@ function addEquipmentItemEventListeners() {
 async function applyProjectDatesToAllItems() {
     const projectDates = getSelectedProjectDates();
     if (!projectDates) {
-        toast('Сначала выберите период проекта', 'warning');
+        showToast('Сначала выберите период проекта', 'warning');
         return;
     }
     const projectDateRangePicker = {
@@ -695,7 +670,7 @@ async function applyProjectDatesToAllItems() {
     const equipmentItemsToCheck = [...selectedEquipment]; // Clone array
 
     if (equipmentItemsToCheck.length === 0) {
-        toast('В проекте нет оборудования для применения дат', 'info');
+        showToast('В проекте нет оборудования для применения дат', 'info');
         return;
     }
 
@@ -748,7 +723,7 @@ async function applyProjectDatesToAllItems() {
         hideLoading(); // Hide loading after all checks
 
         if (conflictsFound.length > 0) {
-            toast(`Найдены конфликты бронирования для ${conflictsFound.length} позиций.`, 'warning');
+            showToast(`Найдены конфликты бронирования для ${conflictsFound.length} позиций.`, 'warning');
 
             displayConflictsInfo(conflictsFound, projectStartDate, projectEndDate);
         } else {
@@ -760,7 +735,7 @@ async function applyProjectDatesToAllItems() {
 
             updateEquipmentTable(); // Re-render table with new dates
             saveSessionData();
-            toast('Даты проекта успешно применены ко всем позициям', 'success');
+            showToast('Даты проекта успешно применены ко всем позициям', 'success');
             hideConflictsInfo();
         }
 
@@ -768,7 +743,7 @@ async function applyProjectDatesToAllItems() {
         // Catch potential errors in the loop setup or general logic
         hideLoading();
         console.error('General error during availability check loop:', error);
-        toast(`Произошла общая ошибка при проверке доступности: ${error.message}`, 'danger');
+        showToast(`Произошла общая ошибка при проверке доступности: ${error.message}`, 'danger');
     }
 }
 
@@ -903,7 +878,7 @@ function openEquipmentPeriodModal(index) {
             saveSessionData();
             modal.hide();
         } else {
-            toast('Выберите период бронирования', 'warning');
+            showToast('Выберите период бронирования', 'warning');
         }
     });
 

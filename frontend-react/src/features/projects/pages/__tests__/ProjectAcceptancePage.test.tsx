@@ -526,7 +526,7 @@ describe('ProjectAcceptancePage — inline header editing', () => {
     fireEvent.blur(retryNotes);
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Ошибка заметок'));
     await waitFor(() =>
-      expect(screen.queryByLabelText('Заметки')).not.toBeInTheDocument(),
+      expect(screen.queryByRole('textbox', { name: 'Заметки' })).not.toBeInTheDocument(),
     );
     expect(screen.getByTestId('shipment-notes')).toHaveTextContent('Забрать утром');
   });

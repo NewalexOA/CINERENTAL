@@ -81,6 +81,8 @@ def _prepare_schema(sync_conn: Any, schema: str) -> None:
             (11, 'CANCELLED', CURRENT_TIMESTAMP + interval '1 day',
              CURRENT_TIMESTAMP + interval '3 days'),
             (12, 'OVERDUE', CURRENT_TIMESTAMP - interval '2 days',
+             CURRENT_TIMESTAMP - interval '1 day'),
+            (13, 'COMPLETED', CURRENT_TIMESTAMP - interval '2 days',
              CURRENT_TIMESTAMP - interval '1 day')
         ''',
         '''
@@ -110,11 +112,37 @@ def _prepare_schema(sync_conn: Any, schema: str) -> None:
             -- Shipment 11: cancelled shipment with an open position.
             (10, 11, NULL, 'ACTIVE', NULL),
             -- Shipment 12: already computed OVERDUE with an open position.
-            (11, 12, NULL, 'ACTIVE', NULL)
+            (11, 12, NULL, 'ACTIVE', NULL),
+            -- Shipment 13: legacy COMPLETED with all live positions
+            -- CANCELLED without a return (legacy manual completion).
+            (12, 13, NULL, 'CANCELLED', NULL),
+            (13, 13, NULL, 'CANCELLED', NULL)
         ''',
     ]
     for statement in statements:
         sync_conn.execute(text(statement))
+
+
+async def _timeout_ms(conn: Any, setting: str) -> int:
+    """Return a PostgreSQL timeout setting as an integer number of ms."""
+    row = (
+        await conn.execute(
+            text(
+                '''SELECT setting::bigint * CASE unit
+                   WHEN 'ms' THEN 1 WHEN 's' THEN 1000
+                   WHEN 'min' THEN 60000 WHEN 'h' THEN 3600000 ELSE 1 END
+                   FROM pg_settings WHERE name = :name'''
+            ),
+            {'name': setting},
+        )
+    ).one()
+    return int(row[0])
+
+
+async def _assert_migration_timeouts(conn: Any) -> None:
+    """The migration sets both protection timeouts for its UPDATE."""
+    assert await _timeout_ms(conn, 'statement_timeout') == 60_000
+    assert await _timeout_ms(conn, 'lock_timeout') == 10_000
 
 
 def _run_migration_step(sync_conn: Any, migration: Any, step: str) -> None:
@@ -154,6 +182,7 @@ async def test_legacy_completed_backfill_is_idempotent_and_downgrade_is_noop(
                 10: 'BOOKED',  # already corrected value untouched
                 11: 'CANCELLED',  # sticky cancellation untouched
                 12: 'OVERDUE',  # already corrected value untouched
+                13: 'COMPLETED',  # legacy COMPLETED, all live CANCELLED without return
             }
             rows = (
                 await conn.execute(
@@ -161,10 +190,11 @@ async def test_legacy_completed_backfill_is_idempotent_and_downgrade_is_noop(
                 )
             ).all()
             assert {row[0]: row[1] for row in rows} == expected
-            assert (await conn.scalar(text('SHOW statement_timeout'))) == '1min'
+            await _assert_migration_timeouts(conn)
 
-            # Running upgrade again changes nothing.
+            # Running upgrade again changes nothing and is idempotent.
             await conn.execute(text("SET LOCAL statement_timeout = '0'"))
+            await conn.execute(text("SET LOCAL lock_timeout = '0'"))
             await conn.run_sync(
                 lambda sync: _run_migration_step(sync, migration, 'upgrade')
             )
@@ -174,13 +204,15 @@ async def test_legacy_completed_backfill_is_idempotent_and_downgrade_is_noop(
                 )
             ).all()
             assert {row[0]: row[1] for row in rows} == expected
+            await _assert_migration_timeouts(conn)
 
             # Downgrade is an intentional no-op: statuses stay recalculated.
             await conn.execute(text("SET LOCAL statement_timeout = '0'"))
+            await conn.execute(text("SET LOCAL lock_timeout = '0'"))
             await conn.run_sync(
                 lambda sync: _run_migration_step(sync, migration, 'downgrade')
             )
-            assert (await conn.scalar(text('SHOW statement_timeout'))) == '1min'
+            await _assert_migration_timeouts(conn)
             downgraded = (
                 await conn.execute(
                     text('SELECT id, status::text AS status FROM shipments ORDER BY id')

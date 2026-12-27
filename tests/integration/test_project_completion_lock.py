@@ -6,19 +6,19 @@ serializes with the completion check.
 """
 
 import asyncio
+from contextlib import suppress
 from datetime import datetime, timedelta, timezone
-from typing import AsyncGenerator, Callable
+from typing import AsyncGenerator, Callable, Optional
 
 import pytest
-from httpx import AsyncClient
+from httpx import AsyncClient, Response
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from backend.core.database import get_db
+from backend.exceptions.messages import ProjectErrorMessages
 from backend.main import app
 from backend.models import Client, Project, ProjectStatus, Shipment, ShipmentStatus
-
-COMPLETION_ERROR = 'Нельзя завершить проект: есть незавершённые отгрузки'
 
 LOCK_WAITERS = text(
     'SELECT count(*) FROM pg_locks '
@@ -74,43 +74,55 @@ async def test_completion_waits_for_project_lock_and_sees_concurrent_shipment(
     await db_session.refresh(project)
 
     sessions = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
+    previous_override = app.dependency_overrides.get(get_db)
+    app.dependency_overrides[get_db] = requests_override(sessions)
     locker = sessions()
+    patch_task: Optional[asyncio.Task[Response]] = None
     try:
-        await locker.execute(
-            select(Project.id).where(Project.id == project.id).with_for_update()
-        )
-        locker_xid = await locker.scalar(text('SELECT txid_current()'))
-        locker.add(
-            Shipment(
-                project_id=project.id,
-                number=1,
-                name='Отгрузка №1',
-                contact_client_id=test_client.id,
-                start_date=start_date,
-                end_date=start_date + timedelta(days=3),
-                status=ShipmentStatus.BOOKED,
+        try:
+            await locker.execute(
+                select(Project.id).where(Project.id == project.id).with_for_update()
             )
-        )
-        await locker.flush()
-
-        app.dependency_overrides[get_db] = requests_override(sessions)
-        patch_task = asyncio.create_task(
-            async_client.patch(
-                f'/api/v1/projects/{project.id}',
-                json={'status': 'COMPLETED'},
+            locker_xid = await locker.scalar(text('SELECT txid_current()'))
+            locker.add(
+                Shipment(
+                    project_id=project.id,
+                    number=1,
+                    name='Отгрузка №1',
+                    contact_client_id=test_client.id,
+                    start_date=start_date,
+                    end_date=start_date + timedelta(days=3),
+                    status=ShipmentStatus.BOOKED,
+                )
             )
-        )
+            await locker.flush()
 
-        await wait_for_lock_waiter(db_session, locker_xid)
-        await locker.commit()
+            patch_task = asyncio.create_task(
+                async_client.patch(
+                    f'/api/v1/projects/{project.id}',
+                    json={'status': 'COMPLETED'},
+                )
+            )
+
+            await wait_for_lock_waiter(db_session, locker_xid)
+            await locker.commit()
+            response = await asyncio.wait_for(patch_task, timeout=15)
+        finally:
+            if patch_task is not None and not patch_task.done():
+                patch_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await patch_task
+            if locker.in_transaction():
+                await locker.rollback()
+            await locker.close()
     finally:
-        if locker.in_transaction():
-            await locker.rollback()
-        await locker.close()
+        if previous_override is not None:
+            app.dependency_overrides[get_db] = previous_override
+        else:
+            app.dependency_overrides.pop(get_db, None)
 
-    response = await asyncio.wait_for(patch_task, timeout=15)
     assert response.status_code == 400, response.text
-    assert response.json()['detail'] == COMPLETION_ERROR
+    assert response.json()['detail'] == ProjectErrorMessages.PROJECT_COMPLETION_BLOCKED
 
     async with sessions() as check:
         stored_status = await check.scalar(

@@ -6,8 +6,10 @@ applied its earlier version may still hold such rows, so this data migration
 recalculates them idempotently: a shipment with no live positions becomes
 ``BOOKED``; a shipment with at least one open live position follows its period
 (``BOOKED``/``ACTIVE``/``OVERDUE``). A ``COMPLETED`` shipment whose live
-positions are all closed stays ``COMPLETED``, and every other status is left
-untouched, so on a fresh database the migration changes nothing.
+positions are all closed stays ``COMPLETED`` (legacy manual completion),
+including when all live positions are ``CANCELLED`` without an
+``actual_return_date``; every other status is left untouched, so on a fresh
+database the migration changes nothing.
 
 Downgrade is an intentional no-op: the previous values were the incorrect
 legacy ``COMPLETED`` rows and cannot be reconstructed safely.

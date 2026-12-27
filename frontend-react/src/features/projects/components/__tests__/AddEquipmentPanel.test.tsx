@@ -583,9 +583,9 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
     // Inline values are text until clicked: no permanently open form fields.
     expect(within(header).queryByRole('textbox')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Название отгрузки')).not.toBeInTheDocument();
-    expect(screen.queryByLabelText('Заметки')).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: 'Заметки' })).not.toBeInTheDocument();
     expect(screen.queryByPlaceholderText('Выберите период')).not.toBeInTheDocument();
-    expect(screen.queryByLabelText('Описание')).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: 'Описание' })).not.toBeInTheDocument();
     expect(
       screen.queryByRole('button', { name: /Применить даты ко всем/ }),
     ).not.toBeInTheDocument();
@@ -613,7 +613,7 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
     const notesInput = screen.getByLabelText('Заметки');
     expect(notesInput).toHaveValue('');
     fireEvent.keyDown(notesInput, { key: 'Escape' });
-    expect(screen.queryByLabelText('Заметки')).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: 'Заметки' })).not.toBeInTheDocument();
 
     const periodInput = await openHeaderPeriod();
     expect(periodInput.value).toContain('12.02.2026');
@@ -690,12 +690,12 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
     await waitFor(() =>
       expect(screen.getByTestId('shipment-notes')).toHaveTextContent('Забрать утром'),
     );
-    expect(screen.queryByLabelText('Заметки')).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: 'Заметки' })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId('shipment-notes'));
     fireEvent.blur(screen.getByLabelText('Заметки'));
     await waitFor(() =>
-      expect(screen.queryByLabelText('Заметки')).not.toBeInTheDocument(),
+      expect(screen.queryByRole('textbox', { name: 'Заметки' })).not.toBeInTheDocument(),
     );
     expect(update).toHaveBeenCalledTimes(1);
 
@@ -706,7 +706,7 @@ describe('AddEquipmentPanel — unified add header and immediate PATCH', () => {
     fireEvent.blur(retryNotes);
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Ошибка заметок'));
     await waitFor(() =>
-      expect(screen.queryByLabelText('Заметки')).not.toBeInTheDocument(),
+      expect(screen.queryByRole('textbox', { name: 'Заметки' })).not.toBeInTheDocument(),
     );
     expect(screen.getByTestId('shipment-notes')).toHaveTextContent('Забрать утром');
   });
