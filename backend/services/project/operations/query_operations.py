@@ -351,6 +351,7 @@ class QueryOperations:
                 Category.id.label('category_id'),
                 Booking.start_date,
                 Booking.end_date,
+                Booking.actual_return_date,
                 Booking.booking_status,
                 Booking.payment_status,
                 Booking.quantity,
