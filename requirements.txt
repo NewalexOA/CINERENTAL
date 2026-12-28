@@ -70,7 +70,7 @@ python-dotenv==1.2.3
     #   uvicorn
 python-multipart==0.0.32
     # via act-rental (pyproject.toml)
-pyyaml==6.0.3
+pyyaml==6.0.5
     # via uvicorn
 redis==8.1.0
     # via act-rental (pyproject.toml)
